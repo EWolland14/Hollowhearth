@@ -1,0 +1,55 @@
+{
+  "version": "0.1.0",
+  "game": {
+    "minPlayers": 3,
+    "maxPlayers": 4,
+    "traitorChance4Player": 0.25,
+    "traitorChance3Player": 0,
+    "turnTimerSeconds": 45,
+    "tableIdlePauseSeconds": 90,
+    "victoryReturnTimerSeconds": 30,
+    "bossSpawnRound": 10,
+    "startingHandSize": 2,
+    "handLimit": 6,
+    "itemCarryLimit": 5,
+    "startingArcs": 2,
+    "maxMagic": 10,
+    "defaultBaseHealth": 10,
+    "defaultBaseMagic": 3,
+    "exploreRerollArcCost": 2,
+    "unmaskArcCost": 2,
+    "unmaskWrongPenaltyHealth": 2,
+    "fallenMonsterHealth": 2,
+    "fallenMonsterAttack": 1,
+    "bossBaseHealth": 35,
+    "bossMinHealth": 20,
+    "bossMaxHealth": 50,
+    "bossAbility2Round": 14,
+    "bossSoulDrainHealPerRound": 3,
+    "traitorSharedPowerBonusMaxHealth": 1,
+    "traitorSharedPowerCampsiteHeal": 3,
+    "tbdAllowDuplicateAttackWithCard": true,
+    "tbdFreeMovementLimitPerTurn": null,
+    "tbdMonsterArcDrop": 0,
+    "tbdTraitorWinsIfBossAliveAndExplorersDead": true
+  },
+  "map": {
+    "blockSize": 3,
+    "initialGridRadius": 1,
+    "maxGridRadius": 4,
+    "bossTerritoryMinDistance": 3,
+    "dangerousTileBaseChance": 0.18,
+    "dangerousTileDamage": 2,
+    "cliffChance": 0.12,
+    "crystalChance": 0.15,
+    "crystalHarvestArcs": 1
+  },
+  "market": {
+    "pricesByRarity": {
+      "common": 2,
+      "rare": 4,
+      "legendary": 6
+    },
+    "stockSize": 4
+  }
+}

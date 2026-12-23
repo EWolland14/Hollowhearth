@@ -1,0 +1,79 @@
+[
+  {
+    "id": "ember_bolt",
+    "name": "Ember Bolt",
+    "cardId": "spell_ember_bolt",
+    "cost": { "magic": 2, "arcs": 1 },
+    "damageType": "fire",
+    "amount": 3,
+    "range": 2,
+    "description": "Fire 3 to a target within range 2.",
+    "effect": { "kind": "damage" }
+  },
+  {
+    "id": "frostward",
+    "name": "Frostward",
+    "cardId": "spell_frostward",
+    "cost": { "magic": 2, "arcs": 1 },
+    "damageType": "frost",
+    "amount": 2,
+    "range": 1,
+    "description": "Adjacent ally gains +2 defense for 1 round.",
+    "effect": { "kind": "buff_defense", "durationRounds": 1 }
+  },
+  {
+    "id": "mending_light",
+    "name": "Mending Light",
+    "cardId": "spell_mending_light",
+    "cost": { "magic": 3, "arcs": 1 },
+    "damageType": "nature",
+    "amount": 3,
+    "range": 2,
+    "description": "Restore 3 health to an ally within range 2.",
+    "effect": { "kind": "heal_ally" }
+  },
+  {
+    "id": "vine_snare",
+    "name": "Vine Snare",
+    "cardId": "spell_vine_snare",
+    "cost": { "magic": 2, "arcs": 1 },
+    "damageType": "nature",
+    "amount": 0,
+    "range": 2,
+    "description": "One monster cannot move for 2 rounds.",
+    "effect": { "kind": "root_monster", "durationRounds": 2 }
+  },
+  {
+    "id": "mirror_veil",
+    "name": "Mirror Veil",
+    "cardId": "spell_mirror_veil",
+    "cost": { "magic": 3, "arcs": 2 },
+    "damageType": "arcane",
+    "amount": 0,
+    "range": 2,
+    "description": "Redirect the next attack on an ally to a target monster.",
+    "effect": { "kind": "redirect_attack" }
+  },
+  {
+    "id": "arcane_pulse",
+    "name": "Arcane Pulse",
+    "cardId": "spell_arcane_pulse",
+    "cost": { "magic": 4, "arcs": 2 },
+    "damageType": "arcane",
+    "amount": 2,
+    "range": 1,
+    "description": "Arcane 2 to all monsters within 1 tile.",
+    "effect": { "kind": "aoe_damage" }
+  },
+  {
+    "id": "hollow_call",
+    "name": "Hollow Call",
+    "cardId": "spell_hollow_call",
+    "cost": { "magic": 3, "arcs": 2 },
+    "damageType": "arcane",
+    "amount": 1,
+    "range": 3,
+    "description": "Pull one monster 1 tile closer to the caster.",
+    "effect": { "kind": "pull_monster" }
+  }
+]

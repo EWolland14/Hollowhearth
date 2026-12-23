@@ -1,0 +1,44 @@
+[
+  {
+    "id": "storm_front",
+    "name": "Storm Front",
+    "trigger": "round_end",
+    "description": "All small monsters move 1 tile toward the nearest player.",
+    "effect": { "kind": "move_all_small_monsters", "tiles": 1, "toward": "nearest_player" }
+  },
+  {
+    "id": "lucky_find",
+    "name": "Lucky Find",
+    "trigger": "round_end",
+    "description": "Each player draws 1 item from the item pool.",
+    "effect": { "kind": "grant_item_all_players", "count": 1 }
+  },
+  {
+    "id": "night_falls",
+    "name": "Night Falls",
+    "trigger": "round_end",
+    "description": "All small monsters gain +1 max health this round.",
+    "effect": { "kind": "buff_small_monsters_health", "amount": 1 }
+  },
+  {
+    "id": "hearth_warmth",
+    "name": "Hearth Warmth",
+    "trigger": "round_end",
+    "description": "All players on the campsite restore 1 health.",
+    "effect": { "kind": "heal_campsite_players", "amount": 1 }
+  },
+  {
+    "id": "quake",
+    "name": "Quake",
+    "trigger": "round_end",
+    "description": "One random explored tile becomes dangerous.",
+    "effect": { "kind": "make_random_explored_dangerous", "count": 1 }
+  },
+  {
+    "id": "lure",
+    "name": "Lure",
+    "trigger": "round_end",
+    "description": "One random small monster grows +1 health.",
+    "effect": { "kind": "grow_random_small_monster", "amount": 1 }
+  }
+]

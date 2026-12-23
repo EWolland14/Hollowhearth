@@ -1,0 +1,27 @@
+{
+  "name": "@hollowhearth/server",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/packages/server/src/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/packages/server/src/index.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hollowhearth/engine": "*",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.2",
+    "socket.io-client": "^4.8.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "id": "campsite",
+    "name": "Campsite",
+    "description": "Home base. Upgrades and shared storage.",
+    "biomes": ["campsite"],
+    "effect": { "kind": "home_base" }
+  },
+  {
+    "id": "healing_shrine",
+    "name": "Healing Shrine",
+    "description": "Restore 3 health once per round per character.",
+    "biomes": ["frozen_span", "overgrown_terraces", "desert_sands", "sunken_ruins"],
+    "effect": { "kind": "heal", "amount": 3, "oncePerRoundPerPlayer": true }
+  },
+  {
+    "id": "market",
+    "name": "Market",
+    "description": "Buy action cards and items using arcs.",
+    "biomes": ["frozen_span", "overgrown_terraces", "lava_depths", "desert_sands", "sunken_ruins"],
+    "effect": { "kind": "market" }
+  },
+  {
+    "id": "watchtower",
+    "name": "Watchtower",
+    "description": "Reveal the 2 tiles nearest it.",
+    "biomes": ["overgrown_terraces", "frozen_span"],
+    "effect": { "kind": "reveal_nearest", "count": 2 }
+  },
+  {
+    "id": "crystal_mine",
+    "name": "Crystal Mine",
+    "description": "Gain 2 arcs and 1 magic per visit, once per round.",
+    "biomes": ["lava_depths", "frozen_span"],
+    "effect": { "kind": "gain_resources", "arcs": 2, "magic": 1, "oncePerRoundPerPlayer": true }
+  },
+  {
+    "id": "scriptorium",
+    "name": "Scriptorium",
+    "description": "Required for the wizard unlock.",
+    "biomes": ["sunken_ruins", "lava_depths"],
+    "effect": { "kind": "scriptorium_unlock" }
+  }
+]

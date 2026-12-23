@@ -1,0 +1,343 @@
+[
+  {
+    "id": "aldric_goldvane",
+    "name": "Aldric Goldvane",
+    "title": "The Gilded Paladin",
+    "role": "Tank with holy support",
+    "active": true,
+    "baseHealth": 12,
+    "baseMagic": 2,
+    "startingArcs": 2,
+    "basicAttackDamage": 1,
+    "basicAttackType": "blunt",
+    "basicAttackRange": 1,
+    "accentColor": "#1f3a68",
+    "secondaryColor": "#d4af37",
+    "look": "Gold and silver plate, spiked crown helm, navy tabard with gold filigree, glowing blue gem at chest and waist. Carries a large longsword or hammer.",
+    "activeAbility": {
+      "id": "sanctified_guard",
+      "name": "Sanctified Guard",
+      "description": "Once per round, when an adjacent ally takes damage, Aldric takes 2 of that damage instead.",
+      "effect": "redirect_adjacent_ally_damage",
+      "amount": 2,
+      "usesPerRound": 1
+    },
+    "signatureAction": {
+      "id": "holy_bulwark",
+      "name": "Holy Bulwark",
+      "description": "Place a Barrier token on an adjacent tile. Monsters cannot enter or attack through it for 2 rounds.",
+      "effect": "place_barrier",
+      "durationRounds": 2,
+      "range": 1
+    },
+    "startingItem": "sunforged_gem",
+    "exclusiveCards": ["radiant_oath", "crusaders_charge"],
+    "unlock": {
+      "id": "ward_of_the_hearth",
+      "name": "Ward of the Hearth",
+      "description": "Campsite upgrades cost 1 fewer arc.",
+      "condition": { "kind": "damage_absorbed_or_taken", "threshold": 4 },
+      "effect": { "kind": "campsite_upgrade_discount", "amount": 1 }
+    },
+    "backstory": "Sworn to defend the remnants of the Gilded Order, Aldric marched into the Hollow to hold the line around the last embers of civilization.",
+    "revealScript": "// TODO(TBD): Writer will supply Aldric's traitor reveal script."
+  },
+  {
+    "id": "kestrel_ravenshade",
+    "name": "Kestrel Ravenshade",
+    "title": "The Shadow Scout",
+    "role": "Scout",
+    "active": true,
+    "baseHealth": 8,
+    "baseMagic": 3,
+    "startingArcs": 2,
+    "basicAttackDamage": 1,
+    "basicAttackType": "blade",
+    "basicAttackRange": 1,
+    "accentColor": "#3c3b3d",
+    "secondaryColor": "#7c5838",
+    "look": "Charcoal hood and face wrap, brown leather shoulder plates, grey tabard, long dark cloak. Carries a dagger and a coil of cord.",
+    "activeAbility": {
+      "id": "keen_eyes",
+      "name": "Keen Eyes",
+      "description": "Dangerous tiles are always visible to Kestrel.",
+      "effect": "see_dangerous_tiles"
+    },
+    "signatureAction": {
+      "id": "silent_step",
+      "name": "Silent Step",
+      "description": "Move up to 2 tiles and reveal the tile you land on.",
+      "effect": "move_and_reveal",
+      "range": 2
+    },
+    "startingItem": "smoke_vial",
+    "exclusiveCards": ["shadow_veil", "hidden_pouch"],
+    "unlock": {
+      "id": "ghost_path",
+      "name": "Ghost Path",
+      "description": "Silent Step can move through cliffs once per game.",
+      "condition": { "kind": "tiles_explored", "threshold": 3 },
+      "effect": { "kind": "phase_cliff_once", "usesPerGame": 1 }
+    },
+    "backstory": "A tracker who maps forgotten passes before dawn, Kestrel reads every crack in the Hollow's stone before anyone else notices the danger.",
+    "revealScript": "// TODO(TBD): Writer will supply Kestrel's traitor reveal script."
+  },
+  {
+    "id": "seraphine_bladewind",
+    "name": "Seraphine Bladewind",
+    "title": "The Twin-Blade Duelist",
+    "role": "Duelist, fast melee",
+    "active": true,
+    "baseHealth": 9,
+    "baseMagic": 2,
+    "startingArcs": 2,
+    "basicAttackDamage": 1,
+    "basicAttackType": "blade",
+    "basicAttackRange": 1,
+    "accentColor": "#9aa0a6",
+    "secondaryColor": "#c2a67d",
+    "look": "Grey hood and face wrap, pale grey tunic, tan leather straps, tan trousers, sword on the back. Carries two curved blades.",
+    "activeAbility": {
+      "id": "whirlwind_blades",
+      "name": "Whirlwind Blades",
+      "description": "Seraphine's melee attacks strike twice, dealing damage for each hit.",
+      "effect": "double_melee_hit"
+    },
+    "signatureAction": {
+      "id": "riposte",
+      "name": "Riposte",
+      "description": "Enter a counter stance: when attacked in melee, Seraphine counters with Blade 2.",
+      "effect": "counter_stance",
+      "damageType": "blade",
+      "amount": 2
+    },
+    "startingItem": "whetstone",
+    "exclusiveCards": ["flurry", "feint"],
+    "unlock": {
+      "id": "blade_dance",
+      "name": "Blade Dance",
+      "description": "Once per round, Seraphine may attack without spending an action.",
+      "condition": { "kind": "damage_dealt", "threshold": 6 },
+      "effect": { "kind": "free_attack_per_round", "usesPerRound": 1 }
+    },
+    "backstory": "Trained in the wind-carved courts of the twin spires, Seraphine fights in relentless cadence, turning every lunge into an opening.",
+    "revealScript": "// TODO(TBD): Writer will supply Seraphine's traitor reveal script."
+  },
+  {
+    "id": "dorvan_stonefist",
+    "name": "Dorvan Stonefist",
+    "title": "The Wandering Monk",
+    "role": "Brawler",
+    "active": true,
+    "baseHealth": 12,
+    "baseMagic": 1,
+    "startingArcs": 2,
+    "basicAttackDamage": 1,
+    "basicAttackType": "blunt",
+    "basicAttackRange": 1,
+    "accentColor": "#556b2f",
+    "secondaryColor": "#3e423b",
+    "look": "Olive-and-charcoal robe, sash, top knot, grey beard, forearm tattoos. Bare hands with wraps.",
+    "activeAbility": {
+      "id": "iron_body",
+      "name": "Iron Body",
+      "description": "The first damage Dorvan takes each round is reduced by 1.",
+      "effect": "reduce_first_damage_per_round",
+      "amount": 1
+    },
+    "signatureAction": {
+      "id": "stone_strike",
+      "name": "Stone Strike",
+      "description": "Blunt 3 to an adjacent monster, knocking it back 1 tile.",
+      "effect": "damage_and_knockback",
+      "damageType": "blunt",
+      "amount": 3,
+      "knockback": 1,
+      "range": 1
+    },
+    "startingItem": "prayer_wraps",
+    "exclusiveCards": ["breath_of_stone", "earthshaker"],
+    "unlock": {
+      "id": "unbroken",
+      "name": "Unbroken",
+      "description": "Once per game, Dorvan survives a fatal hit at 1 health.",
+      "condition": { "kind": "rounds_survived", "threshold": 3 },
+      "effect": { "kind": "survive_fatal_once", "usesPerGame": 1 }
+    },
+    "backstory": "After decades of pilgrimage across shattered ridges, Dorvan's fists carry the quiet weight of mountain stone.",
+    "revealScript": "// TODO(TBD): Writer will supply Dorvan's traitor reveal script."
+  },
+  {
+    "id": "brenna_emberleaf",
+    "name": "Brenna Emberleaf",
+    "title": "The Wildwood Druid",
+    "role": "Healer, natural fit for the wizard path",
+    "active": true,
+    "baseHealth": 9,
+    "baseMagic": 4,
+    "startingArcs": 2,
+    "basicAttackDamage": 1,
+    "basicAttackType": "nature",
+    "basicAttackRange": 1,
+    "accentColor": "#2d6a4f",
+    "secondaryColor": "#e76f51",
+    "look": "Wild curly orange hair, green hooded tunic with red sash, leather pouches, tall boots. Carries a staff with a glowing red orb.",
+    "activeAbility": {
+      "id": "verdant_mend",
+      "name": "Verdant Mend",
+      "description": "At the start of her turn, Brenna restores 1 health to an adjacent ally.",
+      "effect": "turn_start_heal_adjacent_ally",
+      "amount": 1
+    },
+    "signatureAction": {
+      "id": "healing_wind",
+      "name": "Healing Wind",
+      "description": "Restore 2 health to up to 2 allies within 2 tiles.",
+      "effect": "heal_allies",
+      "amount": 2,
+      "maxTargets": 2,
+      "range": 2
+    },
+    "startingItem": "healing_herb_pouch",
+    "exclusiveCards": ["thornwall", "ember_light"],
+    "unlock": {
+      "id": "grove_keeper",
+      "name": "Grove Keeper",
+      "description": "Brenna's Healing Wind also restores 1 magic to each ally healed.",
+      "condition": { "kind": "healing_done", "threshold": 4 },
+      "effect": { "kind": "healing_wind_restores_magic", "amount": 1 }
+    },
+    "backstory": "Listening to roots buried beneath the ash, Brenna tends the spark of life that still stubbornly blooms inside the Hollow.",
+    "revealScript": "// TODO(TBD): Writer will supply Brenna's traitor reveal script."
+  },
+  {
+    "id": "corin_thornwood",
+    "name": "Corin Thornwood",
+    "title": "The Forest Ranger",
+    "role": "Archer",
+    "active": true,
+    "baseHealth": 9,
+    "baseMagic": 2,
+    "startingArcs": 2,
+    "basicAttackDamage": 1,
+    "basicAttackType": "pierce",
+    "basicAttackRange": 2,
+    "accentColor": "#4f6d3a",
+    "secondaryColor": "#8b5a2b",
+    "look": "Moss-green tattered cloak over leather armor, brown beard, quiver on the back. Carries a longbow.",
+    "activeAbility": {
+      "id": "hawk_eye",
+      "name": "Hawk Eye",
+      "description": "Ranged attacks gain +1 range (range 3).",
+      "effect": "ranged_bonus_range",
+      "amount": 1
+    },
+    "signatureAction": {
+      "id": "aimed_shot",
+      "name": "Aimed Shot",
+      "description": "Pierce 3 at range 3. Ignores cover.",
+      "effect": "ranged_attack_ignore_cover",
+      "damageType": "pierce",
+      "amount": 3,
+      "range": 3
+    },
+    "startingItem": "longbow",
+    "exclusiveCards": ["volley", "snare_trap"],
+    "unlock": {
+      "id": "eagle_sight",
+      "name": "Eagle Sight",
+      "description": "Corin can see the boss's next move 1 round early.",
+      "condition": { "kind": "ranged_attacks_made", "threshold": 3 },
+      "effect": { "kind": "preview_boss_next_move" }
+    },
+    "backstory": "A patient marksman from the border woodlands, Corin tracks colossal prey by broken boughs and disturbed frost.",
+    "revealScript": "// TODO(TBD): Writer will supply Corin's traitor reveal script."
+  },
+  {
+    "id": "ysolda_oakbrand",
+    "name": "Ysolda Oakbrand",
+    "title": "The Shield Guardian",
+    "role": "Guardian tank",
+    "active": false,
+    "baseHealth": 12,
+    "baseMagic": 1,
+    "startingArcs": 2,
+    "basicAttackDamage": 1,
+    "basicAttackType": "blunt",
+    "basicAttackRange": 1,
+    "accentColor": "#6f4e37",
+    "secondaryColor": "#8d99ae",
+    "look": "Braid, circlet, chain and leather armor, navy cloak. Round wooden shield with steel boss, spiked mace.",
+    "activeAbility": {
+      "id": "shield_wall",
+      "name": "Shield Wall",
+      "description": "Block one attack per round against an adjacent ally.",
+      "effect": "block_adjacent_ally_attack",
+      "usesPerRound": 1
+    },
+    "signatureAction": {
+      "id": "shield_bash",
+      "name": "Shield Bash",
+      "description": "Blunt 2 and stun an adjacent monster for 1 round.",
+      "effect": "damage_and_stun",
+      "damageType": "blunt",
+      "amount": 2,
+      "durationRounds": 1,
+      "range": 1
+    },
+    "startingItem": "iron_sling",
+    "exclusiveCards": [],
+    "unlock": {
+      "id": "oakbrand_reserve_tbd",
+      "name": "TBD Reserve Unlock",
+      "description": "Reserve character unlock TBD.",
+      "condition": { "kind": "rounds_survived", "threshold": 99 },
+      "effect": { "kind": "none" }
+    },
+    "backstory": "Reserve roster guardian held in waiting.",
+    "revealScript": "// TODO(TBD): Reserve character."
+  },
+  {
+    "id": "gideon_crossveil",
+    "name": "Gideon Crossveil",
+    "title": "The White Crusader",
+    "role": "Holy knight",
+    "active": false,
+    "baseHealth": 11,
+    "baseMagic": 2,
+    "startingArcs": 2,
+    "basicAttackDamage": 1,
+    "basicAttackType": "blade",
+    "basicAttackRange": 1,
+    "accentColor": "#f1f1f1",
+    "secondaryColor": "#9b1c1c",
+    "look": "White hooded tabard with black cross, steel armor, red-leather belts, visored hood. Longsword.",
+    "activeAbility": {
+      "id": "holy_sword",
+      "name": "Holy Sword",
+      "description": "Blade damage +1 against the boss.",
+      "effect": "bonus_boss_blade_damage",
+      "amount": 1
+    },
+    "signatureAction": {
+      "id": "cross_strike",
+      "name": "Cross Strike",
+      "description": "Blade 3 to an adjacent monster.",
+      "effect": "damage",
+      "damageType": "blade",
+      "amount": 3,
+      "range": 1
+    },
+    "startingItem": "iron_sling",
+    "exclusiveCards": [],
+    "unlock": {
+      "id": "crossveil_reserve_tbd",
+      "name": "TBD Reserve Unlock",
+      "description": "Reserve character unlock TBD.",
+      "condition": { "kind": "rounds_survived", "threshold": 99 },
+      "effect": { "kind": "none" }
+    },
+    "backstory": "Reserve roster crusader held in waiting.",
+    "revealScript": "// TODO(TBD): Reserve character."
+  }
+]

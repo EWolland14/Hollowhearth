@@ -1,0 +1,26 @@
+[
+  {
+    "id": "bigger_hearth",
+    "name": "Bigger Hearth",
+    "cost": { "arcs": 3 },
+    "tbdCostNote": "TODO(TBD): Confirm campsite upgrade costs.",
+    "description": "Heal all explorers on the campsite 1 health per round.",
+    "effect": { "kind": "campsite_round_heal", "amount": 1 }
+  },
+  {
+    "id": "watch_post",
+    "name": "Watch Post",
+    "cost": { "arcs": 3 },
+    "tbdCostNote": "TODO(TBD): Confirm campsite upgrade costs.",
+    "description": "Reveal 1 unexplored tile per round.",
+    "effect": { "kind": "campsite_round_reveal", "count": 1 }
+  },
+  {
+    "id": "vault",
+    "name": "Vault",
+    "cost": { "arcs": 4 },
+    "tbdCostNote": "TODO(TBD): Confirm campsite upgrade costs.",
+    "description": "Shared storage at the campsite for up to 6 items.",
+    "effect": { "kind": "shared_vault", "capacity": 6 }
+  }
+]

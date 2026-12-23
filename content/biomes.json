@@ -1,0 +1,56 @@
+[
+  {
+    "id": "campsite",
+    "name": "Campsite",
+    "palette": ["#e6a553", "#a85d2d", "#fff1d0"],
+    "monsters": [],
+    "buildings": ["barricade", "lookout", "hearth_turret"],
+    "modifier": { "kind": "hearth", "effect": "Safe starting ground with warm firelight." },
+    "decor": { "kind": "campfire", "harvest": null }
+  },
+  {
+    "id": "frozen_span",
+    "name": "Frozen Span",
+    "palette": ["#9fc7d6", "#3d6f85", "#e6f2f7"],
+    "monsters": ["frost_wolf", "ice_wraith", "glacier_brute"],
+    "buildings": ["ice_wall"],
+    "modifier": { "kind": "cold", "effect": "Exposed icy fractures chill careless explorers." },
+    "decor": { "kind": "crystal", "harvest": "arcs" }
+  },
+  {
+    "id": "overgrown_terraces",
+    "name": "Overgrown Terraces",
+    "palette": ["#6b8e4e", "#c9c0a8", "#3e5630"],
+    "monsters": ["thornback_boar", "vine_stalker", "elder_treant"],
+    "buildings": ["thornfence"],
+    "modifier": { "kind": "overgrowth", "effect": "Tangled vines conceal thorns and ancient statues." },
+    "decor": { "kind": "crystal", "harvest": "arcs" }
+  },
+  {
+    "id": "lava_depths",
+    "name": "Lava Depths",
+    "palette": ["#4a3f55", "#d95d24", "#27212e"],
+    "monsters": ["ember_imp", "magma_crawler", "ashen_golem"],
+    "buildings": ["forge_pit"],
+    "modifier": { "kind": "lava", "effect": "Runic vents and magma fissures scorch unshielded ground." },
+    "decor": { "kind": "crystal", "harvest": "arcs" }
+  },
+  {
+    "id": "desert_sands",
+    "name": "Desert Sands",
+    "palette": ["#d8b36a", "#9c7238", "#f3dfb5"],
+    "monsters": ["sand_scarab", "dune_raider", "sunscorched_colossus"],
+    "buildings": ["sun_shade"],
+    "modifier": { "kind": "heat", "effect": "Relentless heat shimmer drains exposed explorers unless shaded." },
+    "decor": { "kind": "crystal", "harvest": "arcs" }
+  },
+  {
+    "id": "sunken_ruins",
+    "name": "Sunken Ruins",
+    "palette": ["#3e6b68", "#6f8a83", "#243b3a"],
+    "monsters": ["bog_lurker", "ruin_sentry", "drowned_knight"],
+    "buildings": ["stilt_hut"],
+    "modifier": { "kind": "swamp", "effect": "Murky waters hide stone pits and bog ambushes." },
+    "decor": { "kind": "crystal", "harvest": "arcs" }
+  }
+]

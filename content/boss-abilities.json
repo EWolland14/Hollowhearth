@@ -1,0 +1,57 @@
+[
+  {
+    "id": "tremor_slam",
+    "name": "Tremor Slam",
+    "description": "Blunt 3 to all adjacent players.",
+    "damageType": "blunt",
+    "amount": 3,
+    "range": 1,
+    "kind": "aoe_adjacent"
+  },
+  {
+    "id": "hollow_roar",
+    "name": "Hollow Roar",
+    "description": "One player skips their next turn.",
+    "damageType": "arcane",
+    "amount": 0,
+    "range": 4,
+    "kind": "skip_turn"
+  },
+  {
+    "id": "bramble_surge",
+    "name": "Bramble Surge",
+    "description": "Nature 2 to all players within 2 tiles.",
+    "damageType": "nature",
+    "amount": 2,
+    "range": 2,
+    "kind": "aoe_range"
+  },
+  {
+    "id": "ember_rain",
+    "name": "Ember Rain",
+    "description": "Fire 1 to 3 random explored tiles.",
+    "damageType": "fire",
+    "amount": 1,
+    "tileCount": 3,
+    "kind": "random_tiles"
+  },
+  {
+    "id": "frost_shroud",
+    "name": "Frost Shroud",
+    "description": "Frost 2 to one player and freezes them for 1 turn.",
+    "damageType": "frost",
+    "amount": 2,
+    "range": 3,
+    "kind": "damage_and_freeze"
+  },
+  {
+    "id": "soul_drain",
+    "name": "Soul Drain",
+    "description": "Boss restores 5 health and one player loses 2 health. Also enables round-end boss healing.",
+    "damageType": "arcane",
+    "amount": 2,
+    "healAmount": 5,
+    "range": 3,
+    "kind": "drain"
+  }
+]

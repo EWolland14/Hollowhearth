@@ -1,0 +1,219 @@
+[
+  {
+    "id": "forage",
+    "name": "Forage",
+    "type": "action",
+    "rarity": "common",
+    "arcCost": 0,
+    "reusable": true,
+    "description": "Gain 1 arc.",
+    "effect": { "kind": "gain_arcs", "amount": 1 }
+  },
+  {
+    "id": "scout_ahead",
+    "name": "Scout Ahead",
+    "type": "action",
+    "rarity": "common",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "Reveal one unexplored tile adjacent to your explored area without moving.",
+    "effect": { "kind": "reveal_tile", "count": 1 }
+  },
+  {
+    "id": "quick_strike",
+    "name": "Quick Strike",
+    "type": "action",
+    "rarity": "common",
+    "arcCost": 1,
+    "reusable": true,
+    "damageType": "blade",
+    "description": "Blade 2 damage to an adjacent monster.",
+    "effect": { "kind": "damage", "amount": 2, "range": 1, "damageType": "blade" }
+  },
+  {
+    "id": "mend",
+    "name": "Mend",
+    "type": "action",
+    "rarity": "common",
+    "arcCost": 2,
+    "reusable": false,
+    "description": "Restore 2 health to yourself or an adjacent ally.",
+    "effect": { "kind": "heal", "amount": 2, "range": 1 }
+  },
+  {
+    "id": "fortify",
+    "name": "Fortify",
+    "type": "action",
+    "rarity": "common",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "Place a Barricade token on an adjacent tile. Blocks movement and attacks for 2 rounds.",
+    "effect": { "kind": "place_barrier", "durationRounds": 2, "range": 1 }
+  },
+  {
+    "id": "torchlight",
+    "name": "Torchlight",
+    "type": "action",
+    "rarity": "common",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "Reveal dangerous tiles within 2 tiles.",
+    "effect": { "kind": "reveal_dangerous", "range": 2 }
+  },
+  {
+    "id": "reroute",
+    "name": "Reroute",
+    "type": "action",
+    "rarity": "rare",
+    "arcCost": 2,
+    "reusable": false,
+    "description": "Swap the location of 2 unexplored tiles.",
+    "effect": { "kind": "swap_unexplored_tiles" }
+  },
+  {
+    "id": "grave_pact",
+    "name": "Grave Pact",
+    "type": "action",
+    "rarity": "rare",
+    "arcCost": 3,
+    "reusable": false,
+    "description": "Sacrifice 2 health to gain 2 magic.",
+    "effect": { "kind": "sacrifice_for_magic", "healthCost": 2, "magicGain": 2 }
+  },
+  {
+    "id": "radiant_oath",
+    "name": "Radiant Oath",
+    "type": "character",
+    "owner": "aldric_goldvane",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "All allies on Aldric's tile restore 1 health.",
+    "effect": { "kind": "heal_tile_allies", "amount": 1 }
+  },
+  {
+    "id": "crusaders_charge",
+    "name": "Crusader's Charge",
+    "type": "character",
+    "owner": "aldric_goldvane",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "damageType": "blunt",
+    "description": "Move up to 2 tiles, then Blunt 3 to an adjacent monster.",
+    "effect": { "kind": "charge_attack", "moveRange": 2, "amount": 3, "damageType": "blunt" }
+  },
+  {
+    "id": "shadow_veil",
+    "name": "Shadow Veil",
+    "type": "character",
+    "owner": "kestrel_ravenshade",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "Hide from monster targeting for 1 round.",
+    "effect": { "kind": "stealth_self", "durationRounds": 1 }
+  },
+  {
+    "id": "hidden_pouch",
+    "name": "Hidden Pouch",
+    "type": "character",
+    "owner": "kestrel_ravenshade",
+    "rarity": "rare",
+    "arcCost": 0,
+    "reusable": false,
+    "description": "Add 1 extra item slot.",
+    "effect": { "kind": "bonus_item_slot", "amount": 1 }
+  },
+  {
+    "id": "flurry",
+    "name": "Flurry",
+    "type": "character",
+    "owner": "seraphine_bladewind",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "damageType": "blade",
+    "description": "Three Blade 1 attacks on one adjacent monster.",
+    "effect": { "kind": "multi_damage", "hits": 3, "amount": 1, "range": 1, "damageType": "blade" }
+  },
+  {
+    "id": "feint",
+    "name": "Feint",
+    "type": "character",
+    "owner": "seraphine_bladewind",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "One monster skips its next action.",
+    "effect": { "kind": "stun_monster", "durationRounds": 1, "range": 2 }
+  },
+  {
+    "id": "breath_of_stone",
+    "name": "Breath of Stone",
+    "type": "character",
+    "owner": "dorvan_stonefist",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "Restore 2 health to Dorvan.",
+    "effect": { "kind": "heal_self", "amount": 2 }
+  },
+  {
+    "id": "earthshaker",
+    "name": "Earthshaker",
+    "type": "character",
+    "owner": "dorvan_stonefist",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "damageType": "blunt",
+    "description": "Blunt 2 to all adjacent monsters.",
+    "effect": { "kind": "aoe_damage", "amount": 2, "range": 1, "damageType": "blunt" }
+  },
+  {
+    "id": "thornwall",
+    "name": "Thornwall",
+    "type": "character",
+    "owner": "brenna_emberleaf",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "Create a Thornfence barrier on an adjacent tile.",
+    "effect": { "kind": "place_building", "buildingId": "thornfence", "range": 1 }
+  },
+  {
+    "id": "ember_light",
+    "name": "Ember Light",
+    "type": "character",
+    "owner": "brenna_emberleaf",
+    "rarity": "rare",
+    "arcCost": 0,
+    "reusable": false,
+    "description": "Gain 2 magic.",
+    "effect": { "kind": "gain_magic", "amount": 2 }
+  },
+  {
+    "id": "volley",
+    "name": "Volley",
+    "type": "character",
+    "owner": "corin_thornwood",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "damageType": "pierce",
+    "description": "Pierce 1 to all monsters within 2 tiles.",
+    "effect": { "kind": "aoe_damage", "amount": 1, "range": 2, "damageType": "pierce" }
+  },
+  {
+    "id": "snare_trap",
+    "name": "Snare Trap",
+    "type": "character",
+    "owner": "corin_thornwood",
+    "rarity": "rare",
+    "arcCost": 1,
+    "reusable": false,
+    "description": "One monster cannot move for 2 rounds.",
+    "effect": { "kind": "root_monster", "durationRounds": 2, "range": 2 }
+  }
+]
