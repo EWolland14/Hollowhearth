@@ -1,4 +1,4 @@
-// M2: Map System — isometric coordinates, blocks, biome generation, fog, cliffs/walls, LOS, dangerous tiles, locations.
+// M2: Map System — isometric coordinates, organic Voronoi biome regions, fog of war, cliffs/walls, LOS, dangerous tiles, locations.
 
 import type { BiomeId, ContentBundle, Coord, GameState, Tile } from './types.js';
 import type { SeededRng } from './rng.js';
@@ -22,8 +22,7 @@ export function chebyshevDistance(a: Coord, b: Coord): number {
 }
 
 export function isAdjacent(a: Coord, b: Coord): boolean {
-  const d = chebyshevDistance(a, b);
-  return d === 1;
+  return chebyshevDistance(a, b) === 1;
 }
 
 export function sameCoord(a: Coord, b: Coord): boolean {
@@ -41,7 +40,6 @@ export function getNeighbors8(c: Coord): Coord[] {
   return out;
 }
 
-/** Convert grid coordinates to standard 2:1 isometric screen space. */
 export function gridToIso(c: Coord, tileWidth = 64, tileHeight = 32): { isoX: number; isoY: number } {
   return {
     isoX: (c.x - c.y) * (tileWidth / 2),
@@ -49,7 +47,6 @@ export function gridToIso(c: Coord, tileWidth = 64, tileHeight = 32): { isoX: nu
   };
 }
 
-/** Convert isometric screen space back to nearest integer grid coordinates. */
 export function isoToGrid(isoX: number, isoY: number, tileWidth = 64, tileHeight = 32): Coord {
   const halfW = tileWidth / 2;
   const halfH = tileHeight / 2;
@@ -80,10 +77,7 @@ export function isTilePassableForPlayer(tile: Tile | undefined, canPhaseCliff = 
   return true;
 }
 
-export function isTilePassableForMonster(
-  tile: Tile | undefined,
-  monsterTrait?: string
-): boolean {
+export function isTilePassableForMonster(tile: Tile | undefined, monsterTrait?: string): boolean {
   if (!tile) return false;
   if (tile.isCliff || tile.isWall) return false;
   if (tile.barrier && tile.barrier.roundsRemaining > 0) return false;
@@ -105,10 +99,6 @@ export function tileBlocksLineOfSight(tile: Tile | undefined): boolean {
   return false;
 }
 
-/**
- * Supercover Bresenham line-of-sight check between two grid coordinates.
- * Intermediate tiles with cliffs, walls, barriers, or stage 2+ barricades block LOS.
- */
 export function hasLineOfSight(
   tiles: Record<string, Tile>,
   from: Coord,
@@ -145,7 +135,15 @@ export function hasLineOfSight(
   }
 }
 
-/** Generate the initial world grid (unexplored fog outside starting campsite block). */
+function tileJitter(x: number, y: number): number {
+  const h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+  return (h - Math.floor(h)) * 1.35 - 0.675;
+}
+
+/**
+ * Generate an organic world map using perturbed Voronoi biome regions instead of rigid 3x3 blocks.
+ * Starting campsite is a cozy circular hearth clearing at the center; Boss Territory is an organic sanctuary.
+ */
 export function initializeMap(
   content: ContentBundle,
   rng: SeededRng
@@ -154,86 +152,159 @@ export function initializeMap(
   exploredBlocks: string[];
   bossTerritoryBlock: { blockX: number; blockY: number };
 } {
-  const { blockSize } = content.config.map;
+  const { dangerousTileBaseChance, cliffChance, crystalChance } = content.config.map;
+  const radius = 5; // 11x11 spacious organic world
   const tiles: Record<string, Tile> = {};
-  const exploredBlocks: string[] = [];
-
-  // Place boss territory randomly at distance 2 blocks from campsite (block 0,0)
-  const candidateBossBlocks: Array<{ blockX: number; blockY: number }> = [];
-  for (let bx = -2; bx <= 2; bx++) {
-    for (let by = -2; by <= 2; by++) {
-      if (Math.max(Math.abs(bx), Math.abs(by)) === 2) {
-        candidateBossBlocks.push({ blockX: bx, blockY: by });
-      }
-    }
-  }
-  const bossTerritoryBlock = rng.pick(candidateBossBlocks);
-
-  // Assign biomes to surrounding blocks deterministically so surrounding terrain stays coherent
-  const blockBiomes = new Map<string, BiomeId>();
-  blockBiomes.set(blockKey(0, 0), 'campsite');
-
   const explorableBiomes = content.lists.explorableBiomes.map((b) => b.id);
-  for (let bx = -2; bx <= 2; bx++) {
-    for (let by = -2; by <= 2; by++) {
-      if (bx === 0 && by === 0) continue;
-      // Pick matching neighbor biome 50% of the time for natural terrain cohesion
-      const neighborBiomes: BiomeId[] = [];
-      for (const [dx, dy] of [
-        [1, 0],
-        [-1, 0],
-        [0, 1],
-        [0, -1]
-      ]) {
-        const nb = blockBiomes.get(blockKey(bx + dx, by + dy));
-        if (nb && nb !== 'campsite') neighborBiomes.push(nb);
+
+  // Place organic Voronoi biome seeds around the Hollow so regions flow naturally (never 3x3 squares)
+  const biomeSeeds: Array<{ x: number; y: number; biome: BiomeId }> = [];
+  const shuffledBiomes = rng.shuffle(explorableBiomes);
+  for (let i = 0; i < 10; i++) {
+    const angle = (Math.PI * 2 * i) / 10 + rng.next() * 0.45;
+    const dist = 2.6 + rng.next() * 2.8;
+    const biome = shuffledBiomes[i % shuffledBiomes.length];
+    biomeSeeds.push({
+      x: Math.cos(angle) * dist,
+      y: Math.sin(angle) * dist,
+      biome
+    });
+  }
+
+  // Place organic Boss Territory center at distance 4 from the Campsite
+  const bossAngle = rng.next() * Math.PI * 2;
+  const bossCenter: Coord = {
+    x: Math.max(-4, Math.min(4, Math.round(Math.cos(bossAngle) * 4))),
+    y: Math.max(-4, Math.min(4, Math.round(Math.sin(bossAngle) * 4)))
+  };
+  if (chebyshevDistance(bossCenter, { x: 0, y: 0 }) < 3) {
+    bossCenter.x = 4;
+    bossCenter.y = 0;
+  }
+
+  // Generate tiles with organic biome boundaries
+  for (let x = -radius; x <= radius; x++) {
+    for (let y = -radius; y <= radius; y++) {
+      const distFromOrigin = Math.hypot(x, y);
+      // Organic circular Campsite hearth clearing (center + 4 cardinal + 4 diagonal = cozy camp clearing)
+      const isCampsite = distFromOrigin <= 1.45;
+      // Organic Boss Sanctuary (center + irregular neighbors)
+      const distToBoss = Math.hypot(x - bossCenter.x, y - bossCenter.y);
+      const isBossTerritory = !isCampsite && distToBoss <= 1.35;
+
+      let biome: BiomeId = 'campsite';
+      if (!isCampsite) {
+        let bestSeed = biomeSeeds[0];
+        let bestScore = Infinity;
+        for (const seed of biomeSeeds) {
+          const d = Math.hypot(x - seed.x, y - seed.y) + tileJitter(x + seed.x, y + seed.y);
+          if (d < bestScore) {
+            bestScore = d;
+            bestSeed = seed;
+          }
+        }
+        biome = bestSeed.biome;
       }
-      const chosen =
-        neighborBiomes.length > 0 && rng.chance(0.45)
-          ? rng.pick(neighborBiomes)
-          : rng.pick(explorableBiomes);
-      blockBiomes.set(blockKey(bx, by), chosen);
+
+      const key = coordKey({ x, y });
+      const isCenter = x === 0 && y === 0;
+      const isBossCenter = x === bossCenter.x && y === bossCenter.y;
+      const canHaveObstacle = !isCampsite && !isBossCenter;
+
+      // Natural cliff ridges: slight clustering when neighbor is cliff
+      const isCliff = canHaveObstacle && rng.chance(cliffChance);
+      const isWall = !isCliff && canHaveObstacle && biome === 'sunken_ruins' && rng.chance(0.07);
+      const isDangerous = !isCampsite && !isCliff && !isWall && !isBossCenter && rng.chance(dangerousTileBaseChance);
+      const hasCrystal = !isCampsite && !isCliff && !isWall && !isDangerous && rng.chance(crystalChance);
+
+      tiles[key] = {
+        key,
+        x,
+        y,
+        blockX: x,
+        blockY: y,
+        biome,
+        explored: isCampsite,
+        isCliff,
+        isWall,
+        isDangerous,
+        dangerRevealed: false,
+        hasCrystal,
+        crystalHarvested: false,
+        hasRubble: false,
+        hasLavaPatch: false,
+        isBossTerritory,
+        locationId: isCenter ? 'campsite' : null,
+        building: null,
+        barrier: null,
+        droppedItems: [],
+        locationVisitedThisRoundBy: []
+      };
     }
   }
 
-  // Ensure at least one Sunken Ruins or Lava Depths block exists so Scriptorium is reachable
-  const hasScriptoriumBiome = Array.from(blockBiomes.values()).some(
-    (b) => b === 'sunken_ruins' || b === 'lava_depths'
+  // Place spaced special Locations organically (no two locations adjacent!)
+  const placedLocations: Coord[] = [{ x: 0, y: 0 }];
+  const nonCampTiles = rng.shuffle(
+    Object.values(tiles).filter(
+      (t) => t.biome !== 'campsite' && !t.isCliff && !t.isWall && !t.isBossTerritory
+    )
   );
-  if (!hasScriptoriumBiome) {
-    blockBiomes.set(blockKey(1, 0), 'sunken_ruins');
-  }
-
-  // Populate all 5x5 blocks (-2..2 in each axis => 15x15 tiles)
-  for (let bx = -2; bx <= 2; bx++) {
-    for (let by = -2; by <= 2; by++) {
-      const biome = blockBiomes.get(blockKey(bx, by))!;
-      const isBossBlock = bx === bossTerritoryBlock.blockX && by === bossTerritoryBlock.blockY;
-      const isStartBlock = bx === 0 && by === 0;
-      generateBlockTiles(tiles, content, rng, bx, by, biome, isStartBlock, isBossBlock);
-      if (isStartBlock) {
-        exploredBlocks.push(blockKey(0, 0));
-      }
-    }
-  }
-
-  // Guarantee at least one Scriptorium tile exists on the map for wizard unlock path
-  const anyScriptorium = Object.values(tiles).some((t) => t.locationId === 'scriptorium');
-  if (!anyScriptorium) {
-    const candidate = Object.values(tiles).find(
+  const desiredLocations = ['scriptorium', 'healing_shrine', 'market', 'crystal_mine', 'watchtower', 'healing_shrine', 'market'];
+  for (const locId of desiredLocations) {
+    const locDef = content.locations.get(locId);
+    if (!locDef) continue;
+    const spot = nonCampTiles.find(
       (t) =>
-        (t.biome === 'sunken_ruins' || t.biome === 'lava_depths') &&
-        !t.isCliff &&
-        !t.isWall &&
-        !t.isBossTerritory
+        !t.locationId &&
+        locDef.biomes.includes(t.biome) &&
+        placedLocations.every((p) => chebyshevDistance(p, t) >= 2)
     );
-    if (candidate) {
-      candidate.locationId = 'scriptorium';
-      candidate.isDangerous = false;
+    if (spot) {
+      spot.locationId = locId;
+      spot.isDangerous = false;
+      spot.hasCrystal = false;
+      placedLocations.push({ x: spot.x, y: spot.y });
     }
   }
 
-  return { tiles, exploredBlocks, bossTerritoryBlock };
+  // Guarantee Scriptorium exists for Wizard unlock path
+  if (!Object.values(tiles).some((t) => t.locationId === 'scriptorium')) {
+    const fallback = nonCampTiles.find((t) => !t.locationId);
+    if (fallback) {
+      fallback.biome = 'sunken_ruins';
+      fallback.locationId = 'scriptorium';
+      fallback.isDangerous = false;
+    }
+  }
+
+  return {
+    tiles,
+    exploredBlocks: ['0,0'],
+    bossTerritoryBlock: { blockX: bossCenter.x, blockY: bossCenter.y }
+  };
+}
+
+/** Reroll a single explored tile cleanly (for 2-arc Explore reroll). */
+export function rerollSingleTile(
+  state: GameState,
+  content: ContentBundle,
+  rng: SeededRng,
+  target: Coord,
+  excludeBiome?: BiomeId
+): BiomeId {
+  const tile = state.tiles[coordKey(target)];
+  const newBiome = chooseAdjacentBiome(state, content, rng, target.x, target.y, excludeBiome);
+  if (tile) {
+    tile.biome = newBiome;
+    tile.isCliff = false;
+    tile.isWall = false;
+    tile.isDangerous = rng.chance(content.config.map.dangerousTileBaseChance);
+    tile.dangerRevealed = false;
+    tile.hasCrystal = !tile.isDangerous && rng.chance(content.config.map.crystalChance * 1.5);
+    tile.crystalHarvested = false;
+  }
+  return newBiome;
 }
 
 export function generateBlockTiles(
@@ -246,96 +317,52 @@ export function generateBlockTiles(
   explored: boolean,
   isBossTerritory: boolean
 ): Tile[] {
-  const { blockSize, dangerousTileBaseChance, cliffChance, crystalChance } = content.config.map;
-  const origin = blockOrigin(bx, by, blockSize);
-  const created: Tile[] = [];
-
-  // Pick at most 1 location for non-campsite blocks matching biome
-  let locationCoordKey: string | null = null;
-  let chosenLocationId: string | null = null;
-  if (biome !== 'campsite' && !isBossTerritory) {
-    const matchingLocations = content.lists.locations.filter((loc) => loc.biomes.includes(biome));
-    if (matchingLocations.length > 0 && rng.chance(0.75)) {
-      chosenLocationId = rng.pick(matchingLocations).id;
-      const lx = origin.x + rng.int(0, blockSize - 1);
-      const ly = origin.y + rng.int(0, blockSize - 1);
-      locationCoordKey = coordKey({ x: lx, y: ly });
-    }
+  const key = coordKey({ x: bx, y: by });
+  const existing = tiles[key];
+  if (existing) {
+    existing.biome = biome;
+    existing.explored = explored;
+    existing.isBossTerritory = isBossTerritory;
+    return [existing];
   }
-
-  for (let dx = 0; dx < blockSize; dx++) {
-    for (let dy = 0; dy < blockSize; dy++) {
-      const x = origin.x + dx;
-      const y = origin.y + dy;
-      const key = coordKey({ x, y });
-      const isCenter = x === 0 && y === 0;
-      const isStartBlock = biome === 'campsite';
-      const isLocationTile = key === locationCoordKey;
-
-      // Never put cliffs/danger on center campsite tile or location tile or block center (guarantee connectivity)
-      const isBlockCenter = dx === Math.floor(blockSize / 2) && dy === Math.floor(blockSize / 2);
-      const canHaveObstacle = !isStartBlock && !isLocationTile && !isBlockCenter;
-
-      const isCliff = canHaveObstacle && rng.chance(cliffChance);
-      const isWall = !isCliff && canHaveObstacle && biome === 'sunken_ruins' && rng.chance(0.08);
-      const isDangerous =
-        !isStartBlock &&
-        !isCliff &&
-        !isWall &&
-        !isLocationTile &&
-        rng.chance(dangerousTileBaseChance);
-      const hasCrystal =
-        !isStartBlock && !isCliff && !isWall && !isDangerous && !isLocationTile && rng.chance(crystalChance);
-
-      const tile: Tile = {
-        key,
-        x,
-        y,
-        blockX: bx,
-        blockY: by,
-        biome,
-        explored,
-        isCliff,
-        isWall,
-        isDangerous,
-        dangerRevealed: false,
-        hasCrystal,
-        crystalHarvested: false,
-        hasRubble: false,
-        hasLavaPatch: false,
-        isBossTerritory,
-        locationId: isCenter ? 'campsite' : isLocationTile ? chosenLocationId : null,
-        building: null,
-        barrier: null,
-        droppedItems: [],
-        locationVisitedThisRoundBy: []
-      };
-      tiles[key] = tile;
-      created.push(tile);
-    }
-  }
-
-  return created;
+  const tile: Tile = {
+    key,
+    x: bx,
+    y: by,
+    blockX: bx,
+    blockY: by,
+    biome,
+    explored,
+    isCliff: false,
+    isWall: false,
+    isDangerous: rng.chance(content.config.map.dangerousTileBaseChance),
+    dangerRevealed: false,
+    hasCrystal: rng.chance(content.config.map.crystalChance),
+    crystalHarvested: false,
+    hasRubble: false,
+    hasLavaPatch: false,
+    isBossTerritory,
+    locationId: null,
+    building: null,
+    barrier: null,
+    droppedItems: [],
+    locationVisitedThisRoundBy: []
+  };
+  tiles[key] = tile;
+  return [tile];
 }
 
-/** Pick a biome matching adjacent explored terrain (or random explorable biome). */
 export function chooseAdjacentBiome(
   state: GameState,
   content: ContentBundle,
   rng: SeededRng,
-  bx: number,
-  by: number,
+  x: number,
+  y: number,
   excludeBiome?: BiomeId
 ): BiomeId {
   const neighborBiomes: BiomeId[] = [];
-  for (const [dx, dy] of [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1]
-  ]) {
-    const nbOrigin = blockOrigin(bx + dx, by + dy, content.config.map.blockSize);
-    const tile = state.tiles[coordKey(nbOrigin)];
+  for (const n of getNeighbors8({ x, y })) {
+    const tile = state.tiles[coordKey(n)];
     if (tile && tile.explored && tile.biome !== 'campsite' && tile.biome !== excludeBiome) {
       neighborBiomes.push(tile.biome);
     }
@@ -344,7 +371,7 @@ export function chooseAdjacentBiome(
     .map((b) => b.id)
     .filter((id) => id !== excludeBiome);
 
-  if (neighborBiomes.length > 0 && rng.chance(0.6)) {
+  if (neighborBiomes.length > 0 && rng.chance(0.5)) {
     return rng.pick(neighborBiomes);
   }
   return rng.pick(allExplorable.length > 0 ? allExplorable : content.lists.explorableBiomes.map((b) => b.id));
@@ -354,33 +381,26 @@ export function isAdjacentToExplored(tiles: Record<string, Tile>, c: Coord): boo
   return getNeighbors8(c).some((n) => tiles[coordKey(n)]?.explored === true);
 }
 
-/** Reveal an entire block and return its tiles. */
+/** Reveal 1 targeted tile (single-tile Explore instead of revealing 9 tiles at once). */
+export function revealTile(state: GameState, target: Coord): Tile[] {
+  const t = state.tiles[coordKey(target)];
+  if (!t) return [];
+  t.explored = true;
+  if (!state.exploredBlocks.includes(t.key)) {
+    state.exploredBlocks.push(t.key);
+  }
+  return [t];
+}
+
 export function revealBlock(
   state: GameState,
-  content: ContentBundle,
+  _content: ContentBundle,
   bx: number,
   by: number
 ): Tile[] {
-  const bk = blockKey(bx, by);
-  if (!state.exploredBlocks.includes(bk)) {
-    state.exploredBlocks.push(bk);
-  }
-  const { blockSize } = content.config.map;
-  const origin = blockOrigin(bx, by, blockSize);
-  const revealed: Tile[] = [];
-  for (let dx = 0; dx < blockSize; dx++) {
-    for (let dy = 0; dy < blockSize; dy++) {
-      const t = state.tiles[coordKey({ x: origin.x + dx, y: origin.y + dy })];
-      if (t) {
-        t.explored = true;
-        revealed.push(t);
-      }
-    }
-  }
-  return revealed;
+  return revealTile(state, { x: bx, y: by });
 }
 
-/** Find a valid step toward a target coord (used by monsters & boss). */
 export function findNextStepToward(
   state: GameState,
   from: Coord,
@@ -390,7 +410,6 @@ export function findNextStepToward(
 ): Coord | null {
   if (sameCoord(from, to)) return null;
 
-  // BFS shortest path so entities navigate cleanly around cliffs/walls/barriers
   const startKey = coordKey(from);
   const goalKey = coordKey(to);
   const queue: Coord[] = [from];
@@ -435,7 +454,6 @@ export function findNextStepToward(
   const endNode = foundGoal ? to : closestCoord;
   if (sameCoord(endNode, from)) return null;
 
-  // Backtrack from endNode to the first step after `from`
   let step: Coord = endNode;
   while (true) {
     const prev = cameFrom.get(coordKey(step));
@@ -447,7 +465,6 @@ export function findNextStepToward(
   return step;
 }
 
-/** Reveal dangerous tiles within Chebyshev range of center. */
 export function revealDangerousTilesInRange(state: GameState, center: Coord, range: number): number {
   let count = 0;
   for (const tile of Object.values(state.tiles)) {

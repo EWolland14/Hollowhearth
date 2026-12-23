@@ -96,17 +96,10 @@ export function spawnBoss(
   reason: string
 ): boolean {
   if (state.boss.spawned || state.boss.defeated) return false;
-  const { blockSize } = content.config.map;
-  const origin = blockOrigin(
-    state.bossTerritoryBlock.blockX,
-    state.bossTerritoryBlock.blockY,
-    blockSize
-  );
   const center: Coord = {
-    x: origin.x + Math.floor(blockSize / 2),
-    y: origin.y + Math.floor(blockSize / 2)
+    x: state.bossTerritoryBlock.blockX,
+    y: state.bossTerritoryBlock.blockY
   };
-  // Ensure boss tile is explored so everyone sees it appear
   const centerTile = state.tiles[coordKey(center)];
   if (centerTile) {
     centerTile.explored = true;
@@ -309,6 +302,12 @@ export function runBossRoundEnd(
       `${state.boss.name} stomped to (${moveTarget.x}, ${moveTarget.y}).`,
       { data: { position: moveTarget } }
     );
+    // Crushing stomp: any explorer standing directly under the Boss takes 2 Blunt damage
+    for (const p of getLivingPlayers(state)) {
+      if (p.position.x === moveTarget.x && p.position.y === moveTarget.y) {
+        damagePlayer(state, p, 2, 'blunt', content, events, `${state.boss.name} (Crushing Stomp)`);
+      }
+    }
   }
 
   // Use one unlocked ability in rotation

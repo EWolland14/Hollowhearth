@@ -1,5 +1,6 @@
-// M9 / Section 22: Audio manager with independent Sound/Music/Effects sliders & Exploration vs Boss Fight music shift.
-// TODO(TBD): Replace synthesized placeholder loops and SFX with final designer sound/music/VO assets.
+// M9 / Section 22: Atmospheric Audio Manager for Hollowhearth.
+// Uses warm filtered hearth crackle and subtle low-passed ambient drone pads (no harsh oscillators).
+// TODO(TBD): Swap procedural ambience with final recorded studio music and SFX assets when supplied.
 
 import type { UserSettings } from './settings';
 
@@ -7,12 +8,15 @@ export type MusicMood = 'silent' | 'campfire' | 'exploration' | 'boss';
 
 export class AudioManager {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private settings: UserSettings;
   private mood: MusicMood = 'silent';
-  private loopTimer: number | null = null;
-  private step = 0;
+
+  private droneOscs: OscillatorNode[] = [];
+  private droneFilter: BiquadFilterNode | null = null;
+  private crackleTimer: number | null = null;
 
   constructor(settings: UserSettings) {
     this.settings = settings;
@@ -20,14 +24,23 @@ export class AudioManager {
 
   public unlock(): void {
     if (!this.ctx) {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!Ctx) return;
       this.ctx = new Ctx();
+      this.masterGain = this.ctx.createGain();
       this.musicGain = this.ctx.createGain();
       this.sfxGain = this.ctx.createGain();
-      this.musicGain.connect(this.ctx.destination);
-      this.sfxGain.connect(this.ctx.destination);
+
+      this.musicGain.connect(this.masterGain);
+      this.sfxGain.connect(this.masterGain);
+      this.masterGain.connect(this.ctx.destination);
       this.applyVolumes();
+
+      if (this.mood !== 'silent') {
+        this.startMoodAudio(this.mood);
+      }
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -40,93 +53,151 @@ export class AudioManager {
   }
 
   private applyVolumes(): void {
-    if (!this.ctx || !this.musicGain || !this.sfxGain) return;
+    if (!this.ctx || !this.masterGain || !this.musicGain || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    this.musicGain.gain.setTargetAtTime(this.settings.soundVolume * this.settings.musicVolume * 0.14, now, 0.1);
-    this.sfxGain.gain.setTargetAtTime(this.settings.soundVolume * this.settings.effectsVolume * 0.35, now, 0.05);
+    this.masterGain.gain.setTargetAtTime(this.settings.soundVolume, now, 0.12);
+    // Keep background ambience very warm, subtle, and non-fatiguing
+    this.musicGain.gain.setTargetAtTime(this.settings.musicVolume * 0.085, now, 0.25);
+    this.sfxGain.gain.setTargetAtTime(this.settings.effectsVolume * 0.22, now, 0.06);
   }
 
   public setMusicMood(mood: MusicMood): void {
     if (this.mood === mood) return;
     this.mood = mood;
-    if (this.loopTimer !== null) {
-      window.clearInterval(this.loopTimer);
-      this.loopTimer = null;
+    if (this.ctx) {
+      this.startMoodAudio(mood);
     }
-    if (mood === 'silent') return;
-
-    const tempoMs = mood === 'boss' ? 420 : mood === 'exploration' ? 760 : 980;
-    this.loopTimer = window.setInterval(() => this.playMusicNote(), tempoMs);
   }
 
-  private playMusicNote(): void {
-    if (!this.ctx || !this.musicGain || this.ctx.state !== 'running') return;
-    // Distinct scales: Campfire (warm D major), Exploration (mystical D Dorian), Boss (intense D Phrygian)
-    const scales: Record<Exclude<MusicMood, 'silent'>, number[]> = {
-      campfire: [146.83, 185.0, 220.0, 293.66, 220.0, 185.0],
-      exploration: [146.83, 174.61, 220.0, 246.94, 261.63, 220.0],
-      boss: [110.0, 116.54, 146.83, 155.56, 116.54, 110.0, 174.61, 146.83]
-    };
-    if (this.mood === 'silent') return;
-    const notes = scales[this.mood];
-    const freq = notes[this.step % notes.length];
-    this.step += 1;
+  private stopAmbient(): void {
+    for (const o of this.droneOscs) {
+      try {
+        o.stop();
+        o.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.droneOscs = [];
+    if (this.droneFilter) {
+      try {
+        this.droneFilter.disconnect();
+      } catch {
+        // ignore
+      }
+      this.droneFilter = null;
+    }
+    if (this.crackleTimer !== null) {
+      window.clearInterval(this.crackleTimer);
+      this.crackleTimer = null;
+    }
+  }
 
-    const osc = this.ctx.createOscillator();
-    const env = this.ctx.createGain();
-    osc.type = this.mood === 'boss' ? 'sawtooth' : 'triangle';
-    osc.frequency.value = freq;
+  private startMoodAudio(mood: MusicMood): void {
+    this.stopAmbient();
+    if (!this.ctx || !this.musicGain || mood === 'silent') return;
 
-    const now = this.ctx.currentTime;
-    env.gain.setValueAtTime(0.001, now);
-    env.gain.exponentialRampToValueAtTime(0.45, now + 0.06);
-    env.gain.exponentialRampToValueAtTime(0.001, now + (this.mood === 'boss' ? 0.35 : 0.65));
+    // Warm low-passed cello-like sine fifth drone (gentle, cinematic, zero harsh buzzing)
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = mood === 'boss' ? 320 : 240;
+    filter.connect(this.musicGain);
+    this.droneFilter = filter;
 
-    osc.connect(env);
-    env.connect(this.musicGain);
-    osc.start(now);
-    osc.stop(now + 0.7);
+    const chord =
+      mood === 'campfire'
+        ? [73.42, 110.0, 146.83] // Warm open D5
+        : mood === 'exploration'
+          ? [65.41, 98.0, 146.83] // Mystical Csus2
+          : [55.0, 82.41, 116.54]; // Deep ominous A diminished drone
+
+    for (const freq of chord) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.value = 0.22;
+      osc.connect(gain);
+      gain.connect(filter);
+      osc.start();
+      this.droneOscs.push(osc);
+    }
+
+    // Soft organic campfire ember crackle in campfire & exploration moods
+    if (mood === 'campfire' || mood === 'exploration') {
+      this.crackleTimer = window.setInterval(() => {
+        if (!this.ctx || !this.musicGain || this.ctx.state !== 'running') return;
+        if (Math.random() > 0.55) return;
+        this.playSoftCrackle();
+      }, 360);
+    }
+  }
+
+  private playSoftCrackle(): void {
+    if (!this.ctx || !this.musicGain) return;
+    const len = Math.floor(this.ctx.sampleRate * 0.025);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.25));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1400 + Math.random() * 1400;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.14 + Math.random() * 0.14;
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.musicGain);
+    src.start();
   }
 
   public playSfx(kind: 'click' | 'explore' | 'combat' | 'build' | 'major' | 'error'): void {
     if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
     const env = this.ctx.createGain();
 
+    filter.type = 'lowpass';
+    filter.frequency.value = 1100;
+
     if (kind === 'combat') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(220, now);
-      osc.frequency.exponentialRampToValueAtTime(65, now + 0.18);
-    } else if (kind === 'explore') {
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(320, now);
-      osc.frequency.exponentialRampToValueAtTime(520, now + 0.22);
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.18);
+    } else if (kind === 'explore') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(293.66, now);
+      osc.frequency.exponentialRampToValueAtTime(440, now + 0.22);
     } else if (kind === 'build') {
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(180, now);
-      osc.frequency.setValueAtTime(270, now + 0.08);
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(130, now);
+      osc.frequency.exponentialRampToValueAtTime(95, now + 0.14);
     } else if (kind === 'major') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(140, now);
-      osc.frequency.exponentialRampToValueAtTime(48, now + 0.45);
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(110, now);
+      osc.frequency.exponentialRampToValueAtTime(55, now + 0.55);
     } else if (kind === 'error') {
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(150, now);
-      osc.frequency.setValueAtTime(120, now + 0.09);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(185, now);
+      osc.frequency.exponentialRampToValueAtTime(140, now + 0.15);
     } else {
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(480, now);
-      osc.frequency.exponentialRampToValueAtTime(360, now + 0.07);
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(390, now + 0.055);
     }
 
     env.gain.setValueAtTime(0.001, now);
-    env.gain.exponentialRampToValueAtTime(0.6, now + 0.02);
-    env.gain.exponentialRampToValueAtTime(0.001, now + (kind === 'major' ? 0.48 : 0.22));
+    env.gain.exponentialRampToValueAtTime(0.45, now + 0.015);
+    env.gain.exponentialRampToValueAtTime(0.001, now + (kind === 'major' ? 0.58 : 0.2));
 
-    osc.connect(env);
+    osc.connect(filter);
+    filter.connect(env);
     env.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.5);
+    osc.stop(now + 0.62);
   }
 }

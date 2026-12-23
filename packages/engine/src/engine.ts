@@ -4,21 +4,17 @@
 import { SeededRng } from './rng.js';
 import { loadDefaultContent } from './content.js';
 import {
-  blockKey,
-  blockOrigin,
   chebyshevDistance,
-  chooseAdjacentBiome,
   coordKey,
-  coordToBlock,
-  generateBlockTiles,
   getNeighbors8,
   hasLineOfSight,
   initializeMap,
   isAdjacent,
   isAdjacentToExplored,
   isTilePassableForPlayer,
-  revealBlock,
+  rerollSingleTile,
   revealDangerousTilesInRange,
+  revealTile,
   sameCoord
 } from './map.js';
 import {
@@ -202,7 +198,17 @@ export function createGame(options: CreateGameOptions): GameState {
   const players: Record<string, PlayerState> = {};
   const openActionCards = content.lists.openActionCards;
 
-  for (const setup of options.players) {
+  // Place explorers neatly around the central Campfire (0,0) so they never stack on each other or cover the fire
+  const campfireSeats: Coord[] = [
+    { x: 1, y: 0 },
+    { x: 0, y: 1 },
+    { x: -1, y: 0 },
+    { x: 0, y: -1 }
+  ];
+
+  for (let pIdx = 0; pIdx < options.players.length; pIdx++) {
+    const setup = options.players[pIdx];
+    const seat = campfireSeats[pIdx % campfireSeats.length];
     const charDef = content.characters.get(setup.characterId)!;
     const deck: CardInstance[] = [];
 
@@ -257,7 +263,7 @@ export function createGame(options: CreateGameOptions): GameState {
       id: setup.id,
       name: setup.name,
       characterId: charDef.id,
-      position: { x: 0, y: 0 },
+      position: { ...seat },
       health: charDef.baseHealth ?? content.config.game.defaultBaseHealth,
       maxHealth: charDef.baseHealth ?? content.config.game.defaultBaseHealth,
       magic: charDef.baseMagic ?? content.config.game.defaultBaseMagic,
@@ -802,17 +808,15 @@ function handleExplore(
     return { ok: false, error: 'Explore target must be adjacent to the explored area.', events };
   }
 
-  const { blockSize } = content.config.map;
-  const { blockX, blockY } = coordToBlock(target, blockSize);
-  const revealedTiles = revealBlock(state, content, blockX, blockY);
+  const revealedTiles = revealTile(state, target);
   player.stats.tilesExplored += revealedTiles.length;
   consumeGeneralAction(player, 'explore');
 
   const revealedTarget = state.tiles[coordKey(target)]!;
   state.pendingExplore = {
     playerId: player.id,
-    blockX,
-    blockY,
+    blockX: target.x,
+    blockY: target.y,
     targetCoord: { ...target },
     biome: revealedTarget.biome,
     rerolled: false
@@ -822,10 +826,10 @@ function handleExplore(
     state,
     events,
     'block_explored',
-    `${player.name} explored block (${blockX}, ${blockY}) revealing ${revealedTarget.biome}!`,
+    `${player.name} explored (${target.x}, ${target.y}) revealing ${revealedTarget.biome.replace(/_/g, ' ')}.`,
     {
       actorId: player.id,
-      data: { blockX, blockY, biome: revealedTarget.biome, tileCount: revealedTiles.length }
+      data: { blockX: target.x, blockY: target.y, biome: revealedTarget.biome, tileCount: revealedTiles.length }
     }
   );
 
@@ -840,16 +844,14 @@ function handleExplore(
   if (isAdjacent(player.position, target) && isTilePassableForPlayer(finalTile, false)) {
     player.position = { ...target };
     handleTileEntryEffects(state, player, finalTile, content, events);
-  } else if (finalTile.isBossTerritory && !state.boss.spawned) {
-    // Entering boss territory triggers spawn when player steps onto it
   }
 
-  // Spawn 1 biome monster on newly explored block (unless campsite or boss territory)
-  if (finalTile.biome !== 'campsite' && !finalTile.isBossTerritory) {
+  // Spawn a biome monster with ~40% odds on newly explored wilderness tiles so the board stays tactical
+  if (finalTile.biome !== 'campsite' && !finalTile.isBossTerritory && withRng(state, (r) => r.chance(0.42))) {
     spawnBiomeMonsterOnBlock(
       state,
       finalTile.biome,
-      revealedTiles.map((t) => ({ x: t.x, y: t.y })),
+      [{ x: finalTile.x, y: finalTile.y }],
       content,
       events
     );
@@ -885,20 +887,8 @@ function handleExploreReroll(
 
   player.arcs -= cost;
   const newBiome = withRng(state, (rng) =>
-    chooseAdjacentBiome(state, content, rng, pending.blockX, pending.blockY, pending.biome)
+    rerollSingleTile(state, content, rng, pending.targetCoord, pending.biome)
   );
-  withRng(state, (rng) => {
-    generateBlockTiles(
-      state.tiles,
-      content,
-      rng,
-      pending.blockX,
-      pending.blockY,
-      newBiome,
-      true,
-      false
-    );
-  });
   pending.biome = newBiome;
   pending.rerolled = true;
 

@@ -308,6 +308,10 @@ describe('Hollowhearth Rules Engine (M1-M7 & Section 27 Test Scenarios)', () => 
     s1.activeTurnIndex = 0;
 
     // Aldric: Holy Bulwark + Sanctified Guard + Ward of the Hearth unlock
+    s1.players.p1.position = { x: 0, y: 0 };
+    s1.players.p2.position = { x: 0, y: 0 };
+    s1.players.p3.position = { x: 0, y: 0 };
+    s1.players.p4.position = { x: 0, y: 0 };
     expect(applyIntent(s1, { type: 'signature', playerId: 'p1', target: { x: 1, y: 0 } }, content).ok).toBe(true);
     expect(s1.tiles[coordKey({ x: 1, y: 0 })].barrier).not.toBeNull();
     const hpBefore = s1.players.p1.health;
@@ -344,6 +348,7 @@ describe('Hollowhearth Rules Engine (M1-M7 & Section 27 Test Scenarios)', () => 
 
     // Corin: Aimed Shot at range 3 ignores cover
     s2.activeTurnIndex = 2;
+    s2.players.p3.position = { x: 0, y: 0 };
     s2.players.p3.usedSignatureThisTurn = false;
     s2.tiles[coordKey({ x: 1, y: 0 })].isCliff = true;
     const farMob = spawnMonster(s2, 'frost_wolf', { x: 3, y: 0 }, content, [])!;
@@ -355,6 +360,7 @@ describe('Hollowhearth Rules Engine (M1-M7 & Section 27 Test Scenarios)', () => 
   it('M6 & Scenario 12: Buildings enforce one-per-tile, monsters destroy buildings, monster growth only via cards/buildings/spells', () => {
     const s = createGame({ seed: 'bld-test', players: THREE_PLAYERS, content });
     const active = getActivePlayer(s);
+    for (const p of Object.values(s.players)) p.position = { x: 0, y: 0 };
     active.arcs = 10;
 
     // Place Barricade
@@ -411,6 +417,9 @@ describe('Hollowhearth Rules Engine (M1-M7 & Section 27 Test Scenarios)', () => 
     expect(p4View.players.find((p) => p.id === 'p4')!.traitorAbilityId).not.toBeNull();
 
     // Wrong Unmask hurts accuser by 2 HP
+    s.players.p1.position = { x: 0, y: 0 };
+    s.players.p2.position = { x: 0, y: 0 };
+    s.players.p4.position = { x: 0, y: 0 };
     s.players.p1.arcs = 6;
     const p1HpBefore = s.players.p1.health;
     expect(applyIntent(s, { type: 'unmask', playerId: 'p1', targetPlayerId: 'p2' }, content).ok).toBe(true);

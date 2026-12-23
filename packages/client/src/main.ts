@@ -142,7 +142,7 @@ class HollowhearthApp {
   private ensurePhaser(): void {
     if (this.phaserGame) return;
     this.boardScene = new HollowhearthBoardScene({
-      onTileClick: (x, y) => this.handleBoardTileClick(x, y),
+      onTileClick: (x, y, tileExplored) => this.handleBoardTileClick(x, y, tileExplored),
       onMonsterClick: (monsterId, x, y) => this.handleBoardMonsterClick(monsterId, x, y),
       onBossClick: (x, y) => this.handleBoardBossClick(x, y),
       onPlayerClick: (pid) => {
@@ -446,16 +446,13 @@ class HollowhearthApp {
     });
   }
 
-  private handleBoardTileClick(x: number, y: number): void {
+  private handleBoardTileClick(x: number, y: number, tileExplored: boolean): void {
     if (!this.gameView) return;
     this.audio.unlock();
     const mode = this.toolMode;
+    const self = this.getSelf();
 
-    if (mode.kind === 'move') {
-      this.sendIntent({ type: 'move', target: { x, y } });
-    } else if (mode.kind === 'explore') {
-      this.sendIntent({ type: 'explore', target: { x, y } });
-    } else if (mode.kind === 'build') {
+    if (mode.kind === 'build') {
       this.sendIntent({ type: 'build', buildingId: mode.buildingId, target: { x, y } });
     } else if (mode.kind === 'signature') {
       this.sendIntent({ type: 'signature', target: { x, y } });
@@ -472,32 +469,71 @@ class HollowhearthApp {
       if (enemyPlayer) {
         this.sendIntent({ type: 'attack', targetPlayerId: enemyPlayer.id, itemInstanceId: mode.itemInstanceId });
       }
+    } else {
+      // Intuitive direct board click:
+      // 1. Clicking your own current tile harvests crystal or opens location/trade drawer
+      if (self && self.position.x === x && self.position.y === y) {
+        const curTile = this.gameView.tiles.find((t) => t.x === x && t.y === y);
+        if (curTile?.hasCrystal) {
+          this.sendIntent({ type: 'harvest_crystal' });
+          return;
+        }
+        const sameTileAlly = this.gameView.players.find(
+          (p) => !p.eliminated && p.id !== self.id && p.position.x === x && p.position.y === y
+        );
+        if (sameTileAlly) {
+          this.drawer = 'trade';
+          this.render();
+          return;
+        }
+        if (curTile?.locationId) {
+          this.drawer = 'location';
+          this.render();
+          return;
+        }
+      }
+      // 2. Clicking an adjacent unexplored fog tile Explores it directly (1 tile!)
+      if (!tileExplored) {
+        this.sendIntent({ type: 'explore', target: { x, y } });
+      } else {
+        // 3. Clicking an adjacent explored tile Moves directly
+        this.sendIntent({ type: 'move', target: { x, y } });
+      }
     }
   }
 
   private handleBoardMonsterClick(monsterId: string, x: number, y: number): void {
     const mode = this.toolMode;
-    if (mode.kind === 'attack') {
-      this.sendIntent({ type: 'attack', targetMonsterId: monsterId, itemInstanceId: mode.itemInstanceId });
-    } else if (mode.kind === 'signature') {
+    if (mode.kind === 'signature') {
       this.sendIntent({ type: 'signature', targetMonsterId: monsterId, target: { x, y } });
     } else if (mode.kind === 'card') {
       this.playCardAtTile(mode.cardInstanceId, mode.cardId, x, y);
     } else if (mode.kind === 'spell') {
       this.sendIntent({ type: 'cast_spell', spellId: mode.spellId, targetMonsterId: monsterId, target: { x, y } });
+    } else {
+      // Clicking a monster directly attacks it immediately!
+      this.sendIntent({
+        type: 'attack',
+        targetMonsterId: monsterId,
+        itemInstanceId: mode.kind === 'attack' ? mode.itemInstanceId : undefined
+      });
     }
   }
 
   private handleBoardBossClick(x: number, y: number): void {
     const mode = this.toolMode;
-    if (mode.kind === 'attack') {
-      this.sendIntent({ type: 'attack', targetBoss: true, itemInstanceId: mode.itemInstanceId });
-    } else if (mode.kind === 'signature') {
+    if (mode.kind === 'signature') {
       this.sendIntent({ type: 'signature', targetBoss: true, target: { x, y } });
     } else if (mode.kind === 'card') {
       this.playCardAtTile(mode.cardInstanceId, mode.cardId, x, y);
     } else if (mode.kind === 'spell') {
       this.sendIntent({ type: 'cast_spell', spellId: mode.spellId, targetBoss: true, target: { x, y } });
+    } else {
+      this.sendIntent({
+        type: 'attack',
+        targetBoss: true,
+        itemInstanceId: mode.kind === 'attack' ? mode.itemInstanceId : undefined
+      });
     }
   }
 
@@ -810,146 +846,210 @@ class HollowhearthApp {
     `;
   }
 
+  private getCardArtUrl(cardId: string, ownerCharId?: string): string {
+    const map: Record<string, string> = {
+      forage: '/assets/props/crystal_cluster.png',
+      scout_ahead: '/assets/worlds/overgrown_terraces.jpg',
+      quick_strike: '/assets/chars/seraphine_bladewind_card.jpg',
+      mend: '/assets/props/loc_healing_shrine.png',
+      fortify: '/assets/props/bld_barricade.png',
+      torchlight: '/assets/campfire-bg.jpg',
+      reroute: '/assets/worlds/boss_territory.jpg',
+      grave_pact: '/assets/worlds/lava_depths.jpg',
+      radiant_oath: '/assets/chars/aldric_goldvane_card.jpg',
+      crusaders_charge: '/assets/chars/aldric_goldvane_card.jpg',
+      shadow_veil: '/assets/chars/kestrel_ravenshade_card.jpg',
+      hidden_pouch: '/assets/props/loc_market.png',
+      flurry: '/assets/chars/seraphine_bladewind_card.jpg',
+      feint: '/assets/chars/seraphine_bladewind_card.jpg',
+      breath_of_stone: '/assets/chars/dorvan_stonefist_card.jpg',
+      earthshaker: '/assets/chars/dorvan_stonefist_card.jpg',
+      thornwall: '/assets/chars/brenna_emberleaf_card.jpg',
+      ember_light: '/assets/chars/brenna_emberleaf_card.jpg',
+      volley: '/assets/chars/corin_thornwood_card.jpg',
+      snare_trap: '/assets/chars/corin_thornwood_card.jpg'
+    };
+    if (cardId.startsWith('spell_')) return '/assets/props/artifact_helm.png';
+    return map[cardId] ?? (ownerCharId ? `/assets/chars/${ownerCharId}_card.jpg` : '/assets/props/artifact_helm.png');
+  }
+
+  private getCardStatBadges(cardDef: any, spellDef: any): string {
+    if (spellDef) {
+      return `<span>✧ ${spellDef.cost.magic}</span><span>◎ ${spellDef.range}</span>${spellDef.amount ? `<span>⚔ ${spellDef.amount}</span>` : ''}`;
+    }
+    if (!cardDef) return '<span>✦</span>';
+    const eff = cardDef.effect ?? {};
+    const out: string[] = [];
+    if (eff.amount && ['damage', 'multi_damage', 'aoe_damage', 'charge_attack'].includes(String(eff.kind))) {
+      out.push(`<span>⚔ ${eff.hits ? `${eff.hits}x${eff.amount}` : eff.amount}</span>`);
+    }
+    if (eff.amount && String(eff.kind).includes('heal')) {
+      out.push(`<span>✚ ${eff.amount}</span>`);
+    }
+    if (eff.kind === 'gain_arcs') out.push(`<span>✦ +${eff.amount}</span>`);
+    if (eff.kind === 'gain_magic' || eff.kind === 'sacrifice_for_magic') out.push(`<span>✧ +${eff.magicGain ?? eff.amount}</span>`);
+    if (eff.range) out.push(`<span>◎ ${eff.range}</span>`);
+    if (eff.durationRounds) out.push(`<span>⛨ ${eff.durationRounds}R</span>`);
+    return out.length > 0 ? out.join('') : '<span>✦ ACTION</span>';
+  }
+
   private renderGameHud(view: ProjectedGameView): string {
     const self = this.getSelf();
+    const activePlayer = view.players.find((p) => p.id === view.activePlayerId);
     const isMyTurn = view.activePlayerId === view.viewerId && !self?.eliminated && view.phase === 'active';
     const selfChar = this.content?.characters.find((c) => c.id === self?.characterId);
     const bossPct = Math.round((view.boss.health / Math.max(1, view.boss.maxHealth)) * 100);
 
-    const turnChips = view.players
-      .map((p) => {
-        const active = p.id === view.activePlayerId;
-        return `<span class="turn-chip ${active ? 'active' : ''} ${p.eliminated ? 'eliminated' : ''}">
-          <img src="/assets/chars/${p.characterId}_card.jpg" alt="${this.esc(p.name)}" />
-          <span>${this.esc(p.name)}</span>
-          <span class="num" style="color:var(--gold-bright)">${p.health}/${p.maxHealth}</span>
-          ${p.disconnected ? ' ⚠' : ''}
-          ${p.isWizard ? ' ★' : ''}
-          ${p.traitorRevealed ? ' ☠' : ''}
-        </span>`;
-      })
-      .join('');
+    // Ornate Gloomhaven-style fanned cards: Signature Card + Hand Cards
+    const totalFanCount = (self?.hand.length ?? 0) + (selfChar ? 1 : 0);
+    const renderFanTransform = (idx: number) => {
+      const mid = (totalFanCount - 1) / 2;
+      const offset = idx - mid;
+      const rot = (offset * 3.4).toFixed(1);
+      const y = (Math.abs(offset) * Math.abs(offset) * 3.2).toFixed(1);
+      return `--fan-rot:${rot}deg;--fan-y:${y}px`;
+    };
+
+    const sigCardHtml = selfChar
+      ? `
+        <div id="act-sig"
+             class="ornate-card sig-card ${this.toolMode.kind === 'signature' ? 'selected-card' : ''} ${!isMyTurn || self?.usedSignatureThisTurn ? 'disabled-card' : ''}"
+             style="${renderFanTransform(0)}"
+             title="Signature Action">
+          <div class="card-cost-gem gold-gem"><span>★</span></div>
+          <div class="ornate-card-inner">
+            <div class="card-art-window">
+              <img src="/assets/chars/${selfChar.id}_card.jpg" alt="${this.esc(selfChar.signatureAction.name)}" />
+            </div>
+            <div class="card-title-ribbon">${this.esc(selfChar.signatureAction.name)}</div>
+            <div class="card-stat-bar">
+              <span>SIGNATURE</span>
+              ${selfChar.signatureAction.amount ? `<span>⚔ ${selfChar.signatureAction.amount}</span>` : ''}
+              ${selfChar.signatureAction.range ? `<span>◎ ${selfChar.signatureAction.range}</span>` : ''}
+            </div>
+            <div class="card-parchment">${this.esc(selfChar.signatureAction.description)}</div>
+          </div>
+          <div class="card-bottom-medallion">↻</div>
+        </div>`
+      : '';
 
     const handCards = (self?.hand ?? [])
-      .map((inst) => {
+      .map((inst, idx) => {
         const cardDef = this.content?.cards.find((c) => c.id === inst.cardId);
         const spellDef = this.content?.spells.find((s) => s.cardId === inst.cardId);
         const title = cardDef?.name ?? spellDef?.name ?? inst.cardId;
         const desc = cardDef?.description ?? spellDef?.description ?? '';
-        const costText = spellDef
-          ? `${spellDef.cost.magic}M ${spellDef.cost.arcs}A`
-          : `${cardDef?.arcCost ?? 0}A`;
+        const costNum = spellDef ? spellDef.cost.magic : (cardDef?.arcCost ?? 0);
         const isSelected = this.toolMode.kind === 'card' && this.toolMode.cardInstanceId === inst.instanceId;
+        const artUrl = this.getCardArtUrl(inst.cardId, self?.characterId);
         return `
-          <div class="hand-card ${isSelected ? 'selected-card' : ''}"
+          <div class="ornate-card ${isSelected ? 'selected-card' : ''} ${!isMyTurn ? 'disabled-card' : ''}"
                draggable="true"
                data-card-instance="${inst.instanceId}"
                data-card-id="${inst.cardId}"
-               style="--card-accent:${inst.kind === 'spell' ? '#74c2f7' : selfChar?.accentColor ?? '#d4a653'}">
-            <div class="row" style="justify-content:space-between">
-              <strong style="font-family:var(--font-heading);font-size:12px;color:var(--gold-bright)">${this.esc(title)}</strong>
-              <span class="card-cost num">${this.esc(costText)}</span>
+               style="${renderFanTransform(idx + 1)}">
+            <div class="card-cost-gem ${inst.kind === 'spell' ? '' : 'gold-gem'}"><span>${costNum}</span></div>
+            <div class="ornate-card-inner">
+              <div class="card-art-window">
+                <img src="${artUrl}" alt="${this.esc(title)}" />
+              </div>
+              <div class="card-title-ribbon">${this.esc(title)}</div>
+              <div class="card-stat-bar">${this.getCardStatBadges(cardDef, spellDef)}</div>
+              <div class="card-parchment">${this.esc(desc)}</div>
             </div>
-            <div style="font-size:11.5px;color:var(--text-body);flex:1;margin-top:2px;line-height:1.4">${this.esc(desc)}</div>
-            <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.08em">${inst.reusable ? 'Reusable' : 'Single Use'}</div>
+            <div class="card-bottom-medallion">${inst.reusable ? '↻' : '✦'}</div>
           </div>`;
       })
-      .join('');
-
-    const currentTile = self ? view.tiles.find((t) => t.x === self.position.x && t.y === self.position.y) : undefined;
-    const sameTileOthers = self
-      ? view.players.filter((p) => !p.eliminated && p.id !== self.id && p.position.x === self.position.x && p.position.y === self.position.y)
-      : [];
-
-    const recentLog = view.log
-      .slice(-8)
-      .reverse()
-      .map((l) => `<div class="log-item"><span class="num" style="color:var(--gold-heading)">R${l.round}</span> ${this.esc(l.message)}</div>`)
       .join('');
 
     return `
       ${self?.traitorBorderTint ? '<div class="traitor-tint-frame"></div>' : ''}
 
       <div class="hud-top">
-        <div class="stone-panel hud-pill">
-          <span class="carved-title num" style="font-size:15px">R${view.round}</span>
-          <div class="row-wrap">${turnChips}</div>
-          <span class="timer-num" style="color:${view.timers.turnSecondsRemaining <= 10 ? '#ff7b7b' : '#ffe294'};font-weight:700;min-width:38px;text-align:right">
-            ${Math.ceil(view.timers.turnSecondsRemaining)}s
-          </span>
+        <!-- Super small & simple Turn Pill -->
+        <div class="stone-panel mini-turn-pill">
           ${
-            view.timers.paused
-              ? `<span style="color:#ff8787;font-weight:700;font-size:12px">PAUSED</span>`
+            activePlayer
+              ? `<img class="mini-turn-avatar" src="/assets/chars/${activePlayer.characterId}_card.jpg" alt="${this.esc(activePlayer.name)}" />`
               : ''
           }
+          <div>
+            <div style="font-size:12.5px;font-weight:700;color:${isMyTurn ? '#ffe294' : 'var(--text-body)'};line-height:1.15">
+              ${isMyTurn ? 'Your Turn' : this.esc(activePlayer?.name ?? 'Waiting')}
+            </div>
+            <div class="num" style="font-size:11px;color:var(--text-muted)">
+              R${view.round} | <span style="color:${view.timers.turnSecondsRemaining <= 10 ? '#ff7b7b' : '#ffe294'}">${Math.ceil(view.timers.turnSecondsRemaining)}s</span>${view.timers.paused ? ' PAUSED' : ''}
+            </div>
+          </div>
         </div>
 
-        <div class="stone-panel hud-pill">
-          <img src="/assets/props/crystal_cluster.png" alt="Arcs" style="width:20px;height:20px;object-fit:contain" />
-          <span style="font-size:12px;color:var(--text-muted)">ARCS</span>
-          <strong class="num" style="color:#ffd166;font-size:15px">${self?.arcs ?? 0}</strong>
-          <span style="font-size:12px;color:var(--text-muted);margin-left:6px">MAGIC</span>
-          <strong class="num" style="color:#74c2f7;font-size:15px">${self?.magic ?? 0}/${self?.maxMagic ?? 10}</strong>
-          ${
-            self?.isWizard
-              ? `<span style="font-size:12px;color:#d8b4fe;margin-left:6px">SPELLS</span><strong class="num" style="color:#d8b4fe">${self.spellCount ?? 0}</strong>`
-              : ''
-          }
-        </div>
+        <!-- Compact Resources + Discreet Icon Controls -->
+        <div class="row" style="gap:8px;pointer-events:auto">
+          <div class="stone-panel resource-strip">
+            <span class="res-item" title="Health">
+              <span style="color:#f06565">♥</span>
+              <span class="num">${self?.health ?? 0}/${self?.maxHealth ?? 10}</span>
+            </span>
+            <span class="res-item" title="Arcs">
+              <img src="/assets/props/crystal_cluster.png" alt="Arcs" style="width:18px;height:18px;object-fit:contain" />
+              <span class="num" style="color:#ffd166">${self?.arcs ?? 0}</span>
+            </span>
+            <span class="res-item" title="Magic">
+              <span style="color:#74c2f7">✧</span>
+              <span class="num" style="color:#74c2f7">${self?.magic ?? 0}/${self?.maxMagic ?? 10}</span>
+            </span>
+            ${
+              self?.isWizard
+                ? `<span class="res-item" title="Spells"><span style="color:#d8b4fe">★</span><span class="num" style="color:#d8b4fe">${self.spellCount ?? 0}</span></span>`
+                : ''
+            }
+          </div>
 
-        <div class="spacer"></div>
-
-        <div class="stone-panel hud-pill" style="cursor:pointer" id="btn-boss-overview" title="Open Hunter Overview">
-          <div class="boss-ring" style="--hp-pct:${bossPct}%">
-            <div class="boss-ring-inner">
+          <div class="boss-mini-ring" style="--hp-pct:${bossPct}%" id="btn-boss-overview" title="Hunter Overview (${this.esc(view.boss.name)})">
+            <div class="boss-mini-inner">
               <img src="/assets/boss_card.jpg" alt="Boss" />
               <span class="num">${view.boss.spawned ? view.boss.health : 'R10'}</span>
             </div>
           </div>
-          <div style="font-size:12px">
-            <div class="carved-title" style="font-size:13px">${this.esc(view.boss.name)}</div>
-            <div style="color:var(--text-muted)">Weakness: <strong style="color:#ffe294">${this.esc(view.boss.weakness.toUpperCase())}</strong>${this.settings.colorBlindMode ? '<span class="cb-badge">W</span>' : ''}</div>
-          </div>
-        </div>
 
-        <div class="stone-panel hud-pill">
-          <button id="toggle-overview">OVERVIEW</button>
-          <button id="toggle-chat">CHAT</button>
-          ${self?.isTraitor ? `<button id="toggle-traitor" class="danger">TRAITOR</button>` : ''}
-          <button id="btn-settings">SETTINGS</button>
+          <button id="toggle-items" class="icon-btn" title="Items">🎒</button>
+          <button id="act-build" class="icon-btn ${this.drawer === 'build' ? 'active-tool' : ''}" title="Build">⚒</button>
+          <button id="toggle-chat" class="icon-btn" title="Chat">💬</button>
+          ${self?.isTraitor ? `<button id="toggle-traitor" class="icon-btn danger" title="Traitor">☠</button>` : ''}
+          <button id="btn-settings" class="icon-btn" title="Settings">⚙</button>
         </div>
       </div>
-
-      <div class="stone-panel left-log">${recentLog}</div>
 
       ${this.renderDrawer(view, self)}
 
       <div class="hud-bottom">
-        <div class="stone-panel action-bar">
-          ${
-            self?.eliminated
-              ? `<span style="color:#fca5a5;font-weight:700">Eliminated: Spectating Expedition</span>`
-              : `
-                <button id="act-move" class="${this.toolMode.kind === 'move' ? 'active-tool' : ''}" ${!isMyTurn ? 'disabled' : ''}>MOVE</button>
-                <button id="act-sig" class="${this.toolMode.kind === 'signature' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedSignatureThisTurn ? 'disabled' : ''}>SIGNATURE</button>
-                <button id="act-draw" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>DRAW</button>
-                <button id="act-explore" class="${this.toolMode.kind === 'explore' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>EXPLORE</button>
+        ${
+          self?.eliminated
+            ? `<div class="stone-panel" style="padding:10px 20px;margin-bottom:16px;color:#fca5a5;font-weight:700">Eliminated: Spectating Expedition</div>`
+            : `
+              <div class="side-pile">
+                <button id="act-draw" class="deck-stack-btn" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''} title="Draw 1 Card">
+                  <span style="font-size:18px;color:var(--gold-bright)">✦</span>
+                  <span style="font-size:10px">DRAW</span>
+                  <span class="num" style="font-size:11px;color:var(--text-muted)">${self?.deckCount ?? 0}</span>
+                </button>
+              </div>
+
+              <div class="card-fan">
+                ${sigCardHtml}
+                ${handCards}
+              </div>
+
+              <div class="side-pile">
                 ${
                   view.pendingExplore && !view.pendingExplore.rerolled
-                    ? `<button id="act-reroll" class="primary">REROLL</button>`
+                    ? `<button id="act-reroll">REROLL</button>`
                     : ''
                 }
-                <button id="act-build" class="${this.drawer === 'build' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>BUILD</button>
-                <button id="act-attack" class="${this.toolMode.kind === 'attack' ? 'active-tool' : ''}" ${!isMyTurn ? 'disabled' : ''}>ATTACK</button>
-                <button id="toggle-items">ITEMS</button>
-                ${currentTile?.hasCrystal ? `<button id="act-crystal" ${!isMyTurn ? 'disabled' : ''}>HARVEST</button>` : ''}
-                ${currentTile?.locationId ? `<button id="toggle-location">LOCATION</button>` : ''}
-                ${sameTileOthers.length > 0 ? `<button id="toggle-trade">TRADE</button>` : ''}
-                <button id="act-end" class="primary" ${!isMyTurn ? 'disabled' : ''}>END TURN</button>
-              `
-          }
-        </div>
-        <div class="card-fan">${handCards}</div>
+                <button id="act-end" class="primary" style="padding:14px 18px" ${!isMyTurn ? 'disabled' : ''}>END TURN</button>
+              </div>
+            `
+        }
       </div>
 
       ${view.phase === 'ended' && view.summary ? this.renderVictoryModal(view) : ''}
