@@ -119,4 +119,38 @@ describe('M8 Multiplayer Authoritative Server', () => {
     const nextState = await nextTurnP;
     expect(nextState.view.activePlayerId).not.toBe(activeId);
   });
+
+  it('supports Solo Test mode with automated bot companions taking turns', async () => {
+    srv = createHollowhearthServer({ countdownDurationSeconds: 0, tickIntervalMs: 500, botStepIntervalMs: 60 });
+    await new Promise<void>((resolve) => srv!.httpServer.listen(0, resolve));
+    const addr = srv.httpServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+    const url = `http://localhost:${port}`;
+
+    const s1 = clientIo(url, { transports: ['websocket'] });
+    sockets.push(s1);
+    await waitForEvent(s1, 'connect');
+
+    const gameP = waitForEvent(s1, 'game:state', (d) => d.status === 'playing' && d.view.players.length === 4);
+    const created = await emitAck(s1, 'room:create', {
+      playerName: 'SoloTester',
+      maxPlayers: 4,
+      withBots: true,
+      autoStart: true,
+      seed: 'solo-bot-test'
+    });
+    expect(created.ok).toBe(true);
+    const first = await gameP;
+    expect(first.view.players.length).toBe(4);
+
+    // Wait until bots finish their turns and pass turn control to the human player
+    if (first.view.activePlayerId !== created.playerId) {
+      const humanTurn = await waitForEvent(
+        s1,
+        'game:state',
+        (d) => d.view.activePlayerId === created.playerId
+      );
+      expect(humanTurn.view.activePlayerId).toBe(created.playerId);
+    }
+  });
 });

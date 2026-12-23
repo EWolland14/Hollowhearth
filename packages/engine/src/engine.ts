@@ -2567,7 +2567,7 @@ function triggerRoundEndEvent(state: GameState, content: ContentBundle, events: 
   const ev = content.events.get(eventId);
   if (!ev) return;
 
-  pushLog(state, events, 'event_card', `Event: ${ev.name} — ${ev.description}`, {
+  pushLog(state, events, 'event_card', `Event: ${ev.name}. ${ev.description}`, {
     data: { eventId: ev.id, name: ev.name }
   });
 
@@ -2649,7 +2649,7 @@ export function tickTimers(
   if (state.timers.tableIdleSecondsElapsed >= content.config.game.tableIdlePauseSeconds) {
     state.timers.paused = true;
     state.timers.pauseReason = 'table_idle';
-    pushLog(state, events, 'game_paused', 'No actions for 90 seconds — game paused until a player acts.', {
+    pushLog(state, events, 'game_paused', 'No actions for 90 seconds. Game paused until a player acts.', {
       data: { reason: 'table_idle' }
     });
     return events;
@@ -2659,7 +2659,7 @@ export function tickTimers(
   if (state.timers.turnSecondsElapsed >= content.config.game.turnTimerSeconds) {
     const active = getActivePlayer(state);
     state.timers.turnSecondsElapsed = 0;
-    pushLog(state, events, 'turn_timeout', `${active.name} did not act within 45 seconds — turn skipped!`, {
+    pushLog(state, events, 'turn_timeout', `${active.name} did not act within 45 seconds. Turn skipped!`, {
       actorId: active.id
     });
     finishPlayerTurn(state, content, events);
@@ -2699,7 +2699,7 @@ export function setPlayerConnection(
     ) {
       state.timers.paused = false;
       state.timers.pauseReason = 'none';
-      pushLog(state, events, 'game_resumed', 'All players connected — game resumed!');
+      pushLog(state, events, 'game_resumed', 'All players connected. Game resumed!');
     }
   }
   return events;

@@ -1,11 +1,14 @@
-// M8: Authoritative Room Manager for Hollowhearth (rooms, campfire lobby, game sync, timers, reconnect, chat, rematch).
+// M8: Authoritative Room Manager for Hollowhearth (rooms, campfire lobby, bot companions for solo testing, game sync, timers, reconnect, chat, rematch).
 
 import crypto from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import {
   applyIntent,
+  chooseBotIntent,
   createGame,
+  getActivePlayer,
   getPlayerView,
+  isGameEnded,
   loadDefaultContent,
   setPlayerConnection,
   tickTimers,
@@ -22,6 +25,7 @@ export interface LobbyPlayer {
   characterId: string | null;
   ready: boolean;
   connected: boolean;
+  isBot: boolean;
 }
 
 export interface ChatMessage {
@@ -52,6 +56,7 @@ export interface RoomManagerOptions {
   content?: ContentBundle;
   countdownDurationSeconds?: number;
   tickIntervalMs?: number;
+  botStepIntervalMs?: number;
 }
 
 function makeRoomCode(): string {
@@ -71,19 +76,26 @@ export class RoomManager {
   private readonly io: Server;
   private readonly countdownDurationSeconds: number;
   private tickHandle: NodeJS.Timeout | null = null;
+  private botHandle: NodeJS.Timeout | null = null;
 
   constructor(io: Server, options: RoomManagerOptions = {}) {
     this.io = io;
     this.content = options.content ?? loadDefaultContent();
     this.countdownDurationSeconds = options.countdownDurationSeconds ?? 3;
     const intervalMs = options.tickIntervalMs ?? 1000;
+    const botMs = options.botStepIntervalMs ?? 650;
     this.tickHandle = setInterval(() => this.onTick(intervalMs / 1000), intervalMs);
+    this.botHandle = setInterval(() => this.onBotTick(), botMs);
   }
 
   public dispose(): void {
     if (this.tickHandle) {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
+    }
+    if (this.botHandle) {
+      clearInterval(this.botHandle);
+      this.botHandle = null;
     }
   }
 
@@ -109,30 +121,42 @@ export class RoomManager {
           visibility?: 'public' | 'private';
           maxPlayers?: 3 | 4;
           seed?: string;
+          withBots?: boolean;
+          autoStart?: boolean;
+          characterId?: string;
         },
         ack?: (res: Record<string, unknown>) => void
       ) => {
         const playerName = (payload?.playerName || 'Explorer').trim().slice(0, 24) || 'Explorer';
-        const visibility = payload?.visibility === 'private' ? 'private' : 'public';
+        const visibility = payload?.visibility === 'private' || payload?.withBots ? 'private' : 'public';
         const maxPlayers: 3 | 4 = payload?.maxPlayers === 3 ? 3 : 4;
         const code = makeRoomCode();
         const playerId = `plr_${crypto.randomBytes(4).toString('hex')}`;
         const sessionToken = crypto.randomBytes(12).toString('hex');
+
+        const activeChars = this.content.lists.activeCharacters;
+        const requestedChar =
+          payload?.characterId && activeChars.some((c) => c.id === payload.characterId)
+            ? payload.characterId
+            : payload?.withBots
+              ? activeChars[0]?.id ?? null
+              : null;
 
         const host: LobbyPlayer = {
           id: playerId,
           sessionToken,
           socketId: socket.id,
           name: playerName,
-          characterId: null,
-          ready: false,
-          connected: true
+          characterId: requestedChar,
+          ready: Boolean(payload?.autoStart && requestedChar),
+          connected: true,
+          isBot: false
         };
 
         const room: Room = {
           id: `room_${code}`,
           code,
-          name: (payload?.roomName || `${playerName}'s Campfire`).trim().slice(0, 40),
+          name: (payload?.roomName || (payload?.withBots ? `${playerName}'s Solo Expedition` : `${playerName}'s Campfire`)).trim().slice(0, 40),
           visibility,
           maxPlayers,
           hostPlayerId: playerId,
@@ -149,7 +173,18 @@ export class RoomManager {
         socket.join(room.id);
 
         this.addSystemChat(room, `${playerName} lit the campfire (${code}).`);
-        this.broadcastLobby(room);
+
+        if (payload?.withBots) {
+          while (room.players.length < room.maxPlayers) {
+            this.addBotToRoom(room);
+          }
+        }
+
+        if (payload?.autoStart && room.players.length >= this.content.config.game.minPlayers) {
+          this.startGame(room);
+        } else {
+          this.broadcastLobby(room);
+        }
         ack?.({ ok: true, roomCode: code, playerId, sessionToken });
       }
     );
@@ -186,7 +221,8 @@ export class RoomManager {
           name: playerName,
           characterId: null,
           ready: false,
-          connected: true
+          connected: true,
+          isBot: false
         };
         room.players.push(member);
         this.socketToPlayer.set(socket.id, { roomCode: code, playerId });
@@ -195,6 +231,38 @@ export class RoomManager {
         this.addSystemChat(room, `${playerName} joined the campfire.`);
         this.broadcastLobby(room);
         ack?.({ ok: true, roomCode: code, playerId, sessionToken });
+      }
+    );
+
+    socket.on('lobby:add_bot', (_payload: unknown, ack?: (res: Record<string, unknown>) => void) => {
+      const ctx = this.getSocketContext(socket.id);
+      if (!ctx) return ack?.({ ok: false, error: 'Not in a room.' });
+      const { room } = ctx;
+      if (room.status !== 'lobby') return ack?.({ ok: false, error: 'Room is not in lobby.' });
+      if (room.players.length >= room.maxPlayers) return ack?.({ ok: false, error: 'Room is already full.' });
+      const bot = this.addBotToRoom(room);
+      if (!bot) return ack?.({ ok: false, error: 'No available character left for bot.' });
+      this.addSystemChat(room, `${bot.name} joined the campfire as a companion.`);
+      this.broadcastLobby(room);
+      ack?.({ ok: true });
+    });
+
+    socket.on(
+      'lobby:remove_bot',
+      (payload: { botId?: string }, ack?: (res: Record<string, unknown>) => void) => {
+        const ctx = this.getSocketContext(socket.id);
+        if (!ctx) return ack?.({ ok: false, error: 'Not in a room.' });
+        const { room } = ctx;
+        if (room.status !== 'lobby') return ack?.({ ok: false, error: 'Room is not in lobby.' });
+        const idx = payload?.botId
+          ? room.players.findIndex((p) => p.id === payload.botId && p.isBot)
+          : [...room.players].reverse().findIndex((p) => p.isBot);
+        if (idx < 0) return ack?.({ ok: false, error: 'No companion bot to remove.' });
+        const realIdx = payload?.botId ? idx : room.players.length - 1 - idx;
+        const [removed] = room.players.splice(realIdx, 1);
+        this.addSystemChat(room, `${removed.name} left the campfire.`);
+        this.broadcastLobby(room);
+        ack?.({ ok: true });
       }
     );
 
@@ -211,7 +279,7 @@ export class RoomManager {
           return;
         }
         const member = room.players.find(
-          (p) => p.id === payload.playerId && p.sessionToken === payload.sessionToken
+          (p) => !p.isBot && p.id === payload.playerId && p.sessionToken === payload.sessionToken
         );
         if (!member) {
           ack?.({ ok: false, error: 'Invalid reconnect session.' });
@@ -247,12 +315,26 @@ export class RoomManager {
         if (!charDef || !charDef.active) {
           return ack?.({ ok: false, error: 'Character is not available in the active roster.' });
         }
-        const takenByOther = room.players.some(
+
+        // If a bot holds this character, swap the bot to another free character so humans can pick anyone freely!
+        const holder = room.players.find(
           (p) => p.id !== player.id && p.characterId === payload.characterId
         );
-        if (takenByOther) {
-          return ack?.({ ok: false, error: 'That character is already selected by another player.' });
+        if (holder) {
+          if (holder.isBot) {
+            const taken = new Set(room.players.map((p) => p.characterId).filter(Boolean));
+            const fallback =
+              player.characterId ??
+              this.content.lists.activeCharacters.find((c) => !taken.has(c.id))?.id ??
+              null;
+            holder.characterId = fallback;
+            const fbDef = fallback ? this.content.characters.get(fallback) : undefined;
+            if (fbDef) holder.name = `${fbDef.name.split(' ')[0]} (Bot)`;
+          } else {
+            return ack?.({ ok: false, error: 'That character is already selected by another player.' });
+          }
         }
+
         player.characterId = payload.characterId;
         player.ready = false;
         this.broadcastLobby(room);
@@ -274,7 +356,6 @@ export class RoomManager {
         }
         player.ready = Boolean(payload.ready);
 
-        // Check if all 3-4 players are ready to start countdown
         const minP = this.content.config.game.minPlayers;
         const allReady =
           room.players.length >= minP &&
@@ -286,7 +367,7 @@ export class RoomManager {
           } else {
             room.status = 'countdown';
             room.countdownSeconds = this.countdownDurationSeconds;
-            this.addSystemChat(room, `All explorers ready! Departing in ${room.countdownSeconds}...`);
+            this.addSystemChat(room, `All explorers ready. Departing in ${room.countdownSeconds}...`);
           }
         } else if (!allReady && room.status === 'countdown') {
           room.status = 'lobby';
@@ -350,7 +431,7 @@ export class RoomManager {
       }
       room.seed = undefined;
       this.startGame(room);
-      this.addSystemChat(room, `${ctx.player.name} started a rematch with the same group!`);
+      this.addSystemChat(room, `${ctx.player.name} started a rematch with the same group.`);
       ack?.({ ok: true });
     });
 
@@ -361,7 +442,7 @@ export class RoomManager {
       room.status = 'lobby';
       room.game = null;
       room.countdownSeconds = 0;
-      for (const p of room.players) p.ready = false;
+      for (const p of room.players) p.ready = p.isBot;
       this.broadcastLobby(room);
       ack?.({ ok: true });
     });
@@ -378,18 +459,28 @@ export class RoomManager {
       member.connected = false;
       member.socketId = null;
 
+      const remainingHumans = room.players.filter((p) => !p.isBot && p.connected);
+      if (remainingHumans.length === 0 && room.players.some((p) => p.isBot)) {
+        // Clean up solo bot rooms when the human leaves completely
+        if (room.status === 'lobby' || room.status === 'countdown') {
+          this.rooms.delete(room.code);
+          return;
+        }
+      }
+
       if (room.game && room.status === 'playing') {
         const events = setPlayerConnection(room.game, member.id, false);
         this.addSystemChat(room, `${member.name} disconnected. Game paused until they reconnect.`);
         this.broadcastGameState(room, events);
       } else if (room.status === 'lobby' || room.status === 'countdown') {
         room.players = room.players.filter((p) => p.id !== member.id);
-        if (room.players.length === 0) {
+        const humans = room.players.filter((p) => !p.isBot);
+        if (humans.length === 0) {
           this.rooms.delete(room.code);
           return;
         }
         if (room.hostPlayerId === member.id) {
-          room.hostPlayerId = room.players[0].id;
+          room.hostPlayerId = humans[0].id;
         }
         if (room.status === 'countdown') {
           room.status = 'lobby';
@@ -399,6 +490,24 @@ export class RoomManager {
         this.broadcastLobby(room);
       }
     });
+  }
+
+  private addBotToRoom(room: Room): LobbyPlayer | null {
+    const taken = new Set(room.players.map((p) => p.characterId).filter(Boolean));
+    const available = this.content.lists.activeCharacters.find((c) => !taken.has(c.id));
+    if (!available) return null;
+    const bot: LobbyPlayer = {
+      id: `bot_${crypto.randomBytes(4).toString('hex')}`,
+      sessionToken: '',
+      socketId: null,
+      name: `${available.name.split(' ')[0]} (Bot)`,
+      characterId: available.id,
+      ready: true,
+      connected: true,
+      isBot: true
+    };
+    room.players.push(bot);
+    return bot;
   }
 
   private getSocketContext(socketId: string): { room: Room; player: LobbyPlayer } | null {
@@ -428,6 +537,37 @@ export class RoomManager {
     this.broadcastGameState(room, room.game.log);
   }
 
+  private onBotTick(): void {
+    for (const room of this.rooms.values()) {
+      if (room.status !== 'playing' || !room.game || room.game.phase !== 'active' || room.game.timers.paused) {
+        continue;
+      }
+      // Auto-accept pending trades sent to bots
+      for (const trade of [...room.game.pendingTrades]) {
+        const recipient = room.players.find((p) => p.id === trade.toPlayerId);
+        if (recipient?.isBot) {
+          const res = applyIntent(room.game, { type: 'trade_accept', playerId: recipient.id, tradeId: trade.id }, this.content);
+          if (res.ok) this.broadcastGameState(room, res.events);
+        }
+      }
+
+      const activeEnginePlayer = getActivePlayer(room.game);
+      if (!activeEnginePlayer || activeEnginePlayer.eliminated) continue;
+      const lobbyMember = room.players.find((p) => p.id === activeEnginePlayer.id);
+      if (!lobbyMember?.isBot) continue;
+
+      const intent = chooseBotIntent(room.game, this.content);
+      let res = applyIntent(room.game, intent, this.content);
+      if (!res.ok) {
+        res = applyIntent(room.game, { type: 'end_turn', playerId: lobbyMember.id }, this.content);
+      }
+      if (isGameEnded(room.game)) {
+        room.status = 'ended';
+      }
+      this.broadcastGameState(room, res.events);
+    }
+  }
+
   private onTick(deltaSeconds: number): void {
     for (const room of this.rooms.values()) {
       if (room.status === 'countdown') {
@@ -442,7 +582,6 @@ export class RoomManager {
         if (room.game.phase === 'ended') {
           room.status = 'ended';
         }
-        // Broadcast every second so turn timers stay smooth & synced
         this.broadcastGameState(room, events);
       }
     }
@@ -477,7 +616,8 @@ export class RoomManager {
         name: p.name,
         characterId: p.characterId,
         ready: p.ready,
-        connected: p.connected
+        connected: p.connected,
+        isBot: p.isBot
       })),
       chat: room.chat
     };

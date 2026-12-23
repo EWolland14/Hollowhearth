@@ -37,6 +37,7 @@ export interface LobbyStatePayload {
     characterId: string | null;
     ready: boolean;
     connected: boolean;
+    isBot?: boolean;
   }>;
   chat: ChatMsg[];
 }

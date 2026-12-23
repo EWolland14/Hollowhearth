@@ -1,4 +1,6 @@
-// M9: Hollowhearth Desktop Browser Client (Main Menu, Campfire Lobby, Phaser 3 Board, HUD, Modals).
+// M9: Hollowhearth Desktop Browser Client
+// Strict two-font stone-carved UI, Campfire Lobby matching reference art, Solo Test side dock,
+// detailed character portraits, zero em dashes, tabular numbers, and illustrated Phaser 3 board.
 
 import './styles.css';
 import Phaser from 'phaser';
@@ -24,6 +26,22 @@ import type {
 type Screen = 'menu' | 'lobby' | 'game';
 type DrawerTab = null | 'chat' | 'overview' | 'traitor' | 'build' | 'location' | 'items' | 'trade';
 
+const WARN_ICON_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffd2d2" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+
+function renderEmbersHtml(): string {
+  const sparks: string[] = [];
+  for (let i = 0; i < 18; i++) {
+    const x = 40 + ((i * 7) % 21);
+    const dur = 3.2 + (i % 5) * 0.75;
+    const delay = (i * 0.37) % 4;
+    const drift = ((i % 2 === 0 ? 1 : -1) * (12 + (i % 4) * 14));
+    sparks.push(
+      `<span class="ember-spark" style="--x:${x}%;--dur:${dur}s;--delay:${delay}s;--drift:${drift}px"></span>`
+    );
+  }
+  return `<div class="ember-layer">${sparks.join('')}</div>`;
+}
+
 class HollowhearthApp {
   private overlay = document.getElementById('ui-overlay')!;
   private phaserRoot = document.getElementById('phaser-root')!;
@@ -47,6 +65,7 @@ class HollowhearthApp {
   private playerName = 'Explorer';
 
   private drawer: DrawerTab = null;
+  private lobbyChatOpen = false;
   private toolMode: ToolMode = { kind: 'move' };
   private showSettings = false;
   private showHowToPlay = false;
@@ -84,10 +103,9 @@ class HollowhearthApp {
       this.content = contentRes as ApiContent;
       this.publicRooms = roomsRes.rooms ?? [];
     } catch {
-      this.showError('Could not connect to Hollowhearth server. Start packages/server on port 3001.');
+      this.showError('Unable to reach the Hollowhearth server. Start the server and refresh.');
     }
 
-    // Attempt reconnect if previous session exists in sessionStorage
     const saved = sessionStorage.getItem('hollowhearth.session');
     if (saved) {
       try {
@@ -104,7 +122,7 @@ class HollowhearthApp {
           });
         }
       } catch {
-        // ignore
+        // ignore invalid session payload
       }
     }
 
@@ -156,16 +174,14 @@ class HollowhearthApp {
       this.render();
     });
 
-    this.socket.on('game:state', (payload: { status: string; view: ProjectedGameView; recentEvents?: any[] }) => {
+    this.socket.on('game:state', (payload: { status: string; view: ProjectedGameView }) => {
       this.screen = 'game';
       this.ensurePhaser();
       const prevOutcome = this.gameView?.outcome ?? 'none';
       this.gameView = payload.view;
 
-      // Music shift between exploration and boss fight (Section 22)
       this.audio.setMusicMood(this.gameView.boss.spawned ? 'boss' : 'exploration');
 
-      // React to new events (SFX, screen shake/flash, unlocks, traitor cutscene)
       for (const ev of this.gameView.log) {
         if (ev.seq <= this.lastLogSeq) continue;
         this.lastLogSeq = ev.seq;
@@ -179,8 +195,27 @@ class HollowhearthApp {
         } else if (ev.type === 'boss_ability_cast') {
           this.boardScene?.triggerMajorEffect('shake');
           this.audio.playSfx('combat');
-        } else if (ev.type === 'combat_damage' || ev.type === 'boss_damaged') {
+        } else if (ev.type === 'combat_damage') {
+          const mob = this.gameView.monsters.find((m) => m.id === ev.data?.targetMonsterId);
+          const dmg = ev.data?.damage as number | undefined;
+          const weak = Boolean(ev.data?.weaknessHit);
+          if (mob && dmg) {
+            this.boardScene?.triggerMajorEffect('combat', mob.position, `-${dmg}${weak ? '!' : ''}`, weak ? '#ffe08a' : '#ff8a8a');
+          }
           this.audio.playSfx('combat');
+        } else if (ev.type === 'boss_damaged') {
+          const dmg = ev.data?.damage as number | undefined;
+          const weak = Boolean(ev.data?.weaknessHit);
+          if (this.gameView.boss.position && dmg) {
+            this.boardScene?.triggerMajorEffect('combat', this.gameView.boss.position, `-${dmg}${weak ? '!' : ''}`, '#ffe08a');
+          }
+          this.audio.playSfx('combat');
+        } else if (ev.type === 'player_damage') {
+          const victim = this.gameView.players.find((p) => p.id === ev.actorId);
+          const dmg = ev.data?.damage as number | undefined;
+          if (victim && dmg) {
+            this.boardScene?.triggerMajorEffect('combat', victim.position, `-${dmg}`, '#f06565');
+          }
         } else if (ev.type === 'block_explored') {
           this.audio.playSfx('explore');
         } else if (ev.type === 'building_placed' || ev.type === 'building_upgraded') {
@@ -188,10 +223,11 @@ class HollowhearthApp {
         } else if (ev.type === 'traitor_discovered') {
           const traitorId = ev.data?.traitorId as string | undefined;
           const traitor = this.gameView.players.find((p) => p.id === traitorId);
-          this.startTraitorCutscene(
-            traitor?.name ?? 'The Traitor',
-            String(ev.data?.revealScript ?? 'The traitor has been unmasked and transforms!')
-          );
+          const rawScript = String(ev.data?.revealScript ?? '');
+          const cleanScript = rawScript.startsWith('//')
+            ? 'The firelight fades as ancient malice uncoils beneath a trusted cloak.'
+            : rawScript;
+          this.startTraitorCutscene(traitor?.name ?? 'The Traitor', cleanScript);
           this.boardScene?.triggerMajorEffect('flash');
           this.audio.playSfx('major');
         }
@@ -261,7 +297,7 @@ class HollowhearthApp {
         if (!tile) return;
         this.playCardAtTile(instanceId, cardId, tile.x, tile.y);
       } catch {
-        // ignore
+        // ignore invalid drag payload
       }
     });
   }
@@ -279,7 +315,7 @@ class HollowhearthApp {
     this.errorTimer = window.setTimeout(() => {
       this.errorBanner = null;
       this.render();
-    }, 3600);
+    }, 3800);
     this.render();
   }
 
@@ -294,7 +330,6 @@ class HollowhearthApp {
   }
 
   private startTraitorCutscene(traitorName: string, script: string): void {
-    // Quick, non-skippable cutscene (4 seconds) per Section 16
     this.traitorCutscene = { traitorName, script, secondsLeft: 4 };
     const iv = window.setInterval(() => {
       if (!this.traitorCutscene) {
@@ -432,7 +467,6 @@ class HollowhearthApp {
 
   private handleBoardMonsterClick(monsterId: string, x: number, y: number): void {
     const mode = this.toolMode;
-    this.boardScene?.triggerMajorEffect('combat', { x, y });
     if (mode.kind === 'attack') {
       this.sendIntent({ type: 'attack', targetMonsterId: monsterId, itemInstanceId: mode.itemInstanceId });
     } else if (mode.kind === 'signature') {
@@ -446,7 +480,6 @@ class HollowhearthApp {
 
   private handleBoardBossClick(x: number, y: number): void {
     const mode = this.toolMode;
-    this.boardScene?.triggerMajorEffect('combat', { x, y });
     if (mode.kind === 'attack') {
       this.sendIntent({ type: 'attack', targetBoss: true, itemInstanceId: mode.itemInstanceId });
     } else if (mode.kind === 'signature') {
@@ -470,9 +503,9 @@ class HollowhearthApp {
       tip.className = 'tooltip-float';
       document.body.appendChild(tip);
     }
-    tip.style.left = `${Math.min(window.innerWidth - 270, this.hoverInfo.clientX + 14)}px`;
-    tip.style.top = `${Math.min(window.innerHeight - 120, this.hoverInfo.clientY + 14)}px`;
-    tip.innerHTML = `<strong style="color:#f6c978">${this.esc(this.hoverInfo.title)}</strong>${this.hoverInfo.lines
+    tip.style.left = `${Math.min(window.innerWidth - 280, this.hoverInfo.clientX + 14)}px`;
+    tip.style.top = `${Math.min(window.innerHeight - 130, this.hoverInfo.clientY + 14)}px`;
+    tip.innerHTML = `<div class="carved-title" style="font-size:13px;margin-bottom:4px">${this.esc(this.hoverInfo.title)}</div>${this.hoverInfo.lines
       .map((l) => `<div>${this.esc(l)}</div>`)
       .join('')}`;
   }
@@ -497,7 +530,7 @@ class HollowhearthApp {
     }
 
     if (this.errorBanner) {
-      parts.push(`<div class="error-banner">${this.esc(this.errorBanner)}</div>`);
+      parts.push(`<div class="error-banner">${WARN_ICON_SVG}<span>${this.esc(this.errorBanner)}</span></div>`);
     }
     if (this.unlockBanner) {
       parts.push(`<div class="unlock-banner">✦ ${this.esc(this.unlockBanner)}</div>`);
@@ -511,11 +544,11 @@ class HollowhearthApp {
     if (this.traitorCutscene) {
       parts.push(`
         <div class="modal-backdrop">
-          <div class="modal-box cutscene-box">
-            <h2 style="color:#ff6b6b;font-size:28px;margin-bottom:10px">☠ THE TRAITOR REVEALED ☠</h2>
-            <h3 style="color:#ffd166;margin-bottom:14px">${this.esc(this.traitorCutscene.traitorName)}</h3>
-            <p style="font-size:16px;line-height:1.5;color:#f5d0d0">${this.esc(this.traitorCutscene.script)}</p>
-            <p style="color:#a88;margin-top:16px;font-size:12px">Transforming into monstrous form... (${this.traitorCutscene.secondsLeft}s)</p>
+          <div class="stone-panel modal-box cutscene-box">
+            <h2 style="color:#ff7b7b;font-size:28px;margin-bottom:8px">The Traitor Revealed</h2>
+            <h3 style="color:#f3d285;margin-bottom:14px">${this.esc(this.traitorCutscene.traitorName)}</h3>
+            <p class="flavor-text" style="font-size:19px">${this.esc(this.traitorCutscene.script)}</p>
+            <p class="num" style="color:#c9a0a0;margin-top:18px;font-size:12px">Transforming in ${this.traitorCutscene.secondsLeft}s</p>
           </div>
         </div>
       `);
@@ -528,29 +561,33 @@ class HollowhearthApp {
   private renderMainMenu(): string {
     const roomsHtml =
       this.publicRooms.length === 0
-        ? `<div style="color:var(--text-muted);font-size:12px">No open public campfires yet — light one above!</div>`
+        ? `<div style="color:var(--text-muted);font-size:12.5px;padding-top:6px">No open public campfires yet. Light one above to begin.</div>`
         : this.publicRooms
             .map(
               (r) => `
-            <div class="row" style="justify-content:space-between;padding:6px 8px;background:rgba(0,0,0,0.35);border-radius:6px;margin-top:6px">
-              <span><strong>${this.esc(r.name)}</strong> (${r.playerCount}/${r.maxPlayers})</span>
-              <button data-join-code="${this.esc(r.code)}">Join</button>
+            <div class="row" style="justify-content:space-between;padding:7px 10px;background:rgba(10,8,15,0.58);border:1px solid var(--border-gold-dim);border-radius:6px;margin-top:6px">
+              <span><strong>${this.esc(r.name)}</strong> <span class="num" style="color:var(--gold-heading)">(${r.playerCount}/${r.maxPlayers})</span></span>
+              <button data-join-code="${this.esc(r.code)}">JOIN</button>
             </div>`
             )
             .join('');
 
     return `
-      <div class="campfire-screen" style="--fire-alpha: 0.42">
-        <div class="campfire-hearth"><div class="campfire-flame"></div></div>
-        <div class="menu-card">
-          <h1 class="menu-title">HOLLOWHEARTH</h1>
-          <p class="menu-subtitle">Gather by the embers. Chart the Hollow. Hunt the Titan.</p>
+      <div class="campfire-stage" style="--fire-glow:0.34">
+        <div class="campfire-vignette"></div>
+        ${renderEmbersHtml()}
 
-          <div class="menu-actions">
+        <div class="menu-shell">
+          <img class="hero-logo" src="/assets/logo.png" alt="Hollowhearth" />
+          <p class="flavor-text" style="margin:0;text-align:center;font-size:17px">
+            Gather by the embers. Chart the Hollow. Hunt the Titan.
+          </p>
+
+          <div class="stone-panel menu-box">
             <input id="mm-name" placeholder="Explorer Name" value="${this.esc(this.playerName)}" />
             <div class="row">
               <select id="mm-size" style="flex:1">
-                <option value="4">4 Players (Traitor possible)</option>
+                <option value="4">4 Players (Traitor Possible)</option>
                 <option value="3">3 Players (No Traitor)</option>
               </select>
               <select id="mm-vis" style="flex:1">
@@ -558,27 +595,37 @@ class HollowhearthApp {
                 <option value="private">Private Invite</option>
               </select>
             </div>
-            <button id="mm-create" class="primary">Play — Light a New Campfire</button>
+            <button id="mm-create" class="primary">PLAY</button>
 
-            <div class="row" style="margin-top:4px">
-              <input id="mm-code" placeholder="Enter Room Code (e.g. X7K9P2)" style="flex:1;text-transform:uppercase" />
-              <button id="mm-join">Join Code</button>
+            <div class="row" style="margin-top:2px">
+              <input id="mm-code" placeholder="Room Code" style="flex:1;text-transform:uppercase" />
+              <button id="mm-join">JOIN</button>
             </div>
 
-            <div style="text-align:left;margin-top:10px;padding-top:10px;border-top:1px solid var(--border-muted)">
+            <div style="margin-top:8px;padding-top:10px;border-top:1px solid var(--border-gold-dim)">
               <div class="row" style="justify-content:space-between">
-                <span style="font-weight:600;color:#f6c978">Public Campfires</span>
-                <button id="mm-refresh" style="padding:4px 8px;font-size:11px">Refresh</button>
+                <h4 style="font-size:13px">Public Campfires</h4>
+                <button id="mm-refresh" style="padding:5px 10px;font-size:11px">REFRESH</button>
               </div>
               ${roomsHtml}
             </div>
 
-            <div class="row" style="margin-top:10px">
-              <button id="btn-howto" style="flex:1">How to Play</button>
-              <button id="btn-settings" style="flex:1">Settings</button>
+            <div class="row" style="margin-top:6px">
+              <button id="btn-howto" style="flex:1">GUIDE</button>
+              <button id="btn-settings" style="flex:1">SETTINGS</button>
             </div>
           </div>
         </div>
+
+        <aside class="stone-panel solo-side-dock">
+          <div class="dock-badge">Solo Playtest</div>
+          <h3 style="font-size:16px">Try Hollowhearth</h3>
+          <p style="margin:0;font-size:12.5px;color:var(--text-muted)">
+            Play right now with three automated companions around the campfire.
+          </p>
+          <button id="mm-solo-lobby" class="primary">TEST GAME</button>
+          <button id="mm-quick-start">QUICK START</button>
+        </aside>
       </div>
     `;
   }
@@ -586,46 +633,64 @@ class HollowhearthApp {
   private renderLobby(lobby: LobbyStatePayload): string {
     const me = lobby.players.find((p) => p.id === this.playerId);
     const activeChars = this.content?.activeCharacters ?? [];
-    const takenIds = new Set(lobby.players.filter((p) => p.id !== this.playerId && p.characterId).map((p) => p.characterId!));
+    const humanTaken = new Set(
+      lobby.players.filter((p) => p.id !== this.playerId && !p.isBot && p.characterId).map((p) => p.characterId!)
+    );
     const selectedChar = activeChars.find((c) => c.id === me?.characterId) ?? activeChars[0];
+    const hasBot = lobby.players.some((p) => p.isBot);
 
-    const slotsHtml = Array.from({ length: lobby.maxPlayers })
-      .map((_, i) => {
-        const p = lobby.players[i];
-        if (!p) {
-          return `<div class="player-slot" style="opacity:0.55"><div class="char-avatar">?</div><div>Waiting for Explorer...</div></div>`;
-        }
-        const ch = activeChars.find((c) => c.id === p.characterId);
+    const renderCornerBanner = (idx: number) => {
+      const p = lobby.players[idx];
+      if (!p) {
         return `
-          <div class="player-slot ${p.ready ? 'ready' : ''}">
-            <div class="char-avatar" style="--accent:${ch?.accentColor ?? '#777'}">${this.esc(
-          (ch?.name ?? p.name).slice(0, 1)
-        )}</div>
-            <div style="flex:1">
-              <div><strong>${this.esc(p.name)}</strong> ${p.id === this.playerId ? '(You)' : ''}</div>
-              <div style="font-size:12px;color:var(--text-muted)">${ch ? `${this.esc(ch.name)} — ${this.esc(ch.role)}` : 'Choosing character...'}</div>
+          <div class="corner-banner" style="opacity:0.55">
+            <div class="corner-portrait" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted)">?</div>
+            <div>
+              <div style="font-weight:700;font-size:13px">Player ${idx + 1}</div>
+              <div style="font-size:11.5px;color:var(--text-muted)">Waiting to join</div>
             </div>
-            <span style="color:${p.ready ? '#ffe08a' : '#888'};font-weight:700">${p.ready ? '✦ READY' : 'Not Ready'}</span>
+          </div>`;
+      }
+      const ch = activeChars.find((c) => c.id === p.characterId);
+      const portraitSrc = ch ? `/assets/chars/${ch.id}_card.jpg` : '';
+      return `
+        <div class="corner-banner ${p.ready ? 'ready' : ''}">
+          ${
+            portraitSrc
+              ? `<img class="corner-portrait" src="${portraitSrc}" alt="${this.esc(ch.name)}" style="--accent:${ch.accentColor}" />`
+              : `<div class="corner-portrait"></div>`
+          }
+          <div style="flex:1">
+            <div style="font-weight:700;font-size:13px;color:var(--gold-bright)">${this.esc(p.name)}</div>
+            <div style="font-size:11.5px;color:var(--text-body)">${ch ? this.esc(ch.name) : 'Selecting Explorer'}</div>
+          </div>
+          <span class="num" style="font-size:11px;font-weight:700;color:${p.ready ? '#ffe294' : '#9c9285'}">${p.ready ? 'READY' : 'WAIT'}</span>
+        </div>`;
+    };
+
+    const actorsHtml = lobby.players
+      .map((p, idx) => {
+        if (!p.characterId) return '';
+        const ch = activeChars.find((c) => c.id === p.characterId);
+        if (!ch) return '';
+        const isMe = p.id === this.playerId;
+        return `
+          <div class="campfire-actor slot-${idx} ${p.ready ? 'ready' : ''}">
+            <div class="actor-tag">${isMe ? '◀ ' : ''}${this.esc(p.name)}${isMe ? ' ▶' : ''}</div>
+            <img class="standee" src="/assets/chars/${ch.id}.png" alt="${this.esc(ch.name)}" />
+            <div class="actor-shadow"></div>
           </div>`;
       })
       .join('');
 
-    const charsHtml = activeChars
+    const rosterHtml = activeChars
       .map((ch) => {
         const isMine = me?.characterId === ch.id;
-        const isTaken = takenIds.has(ch.id);
+        const isTaken = humanTaken.has(ch.id);
         return `
-          <div class="char-card ${isMine ? 'selected' : ''} ${isTaken ? 'taken' : ''}" data-pick-char="${ch.id}">
-            <div class="row" style="margin-bottom:6px">
-              <div class="char-avatar" style="--accent:${ch.accentColor}">${this.esc(ch.name[0])}</div>
-              <div>
-                <div style="font-weight:700;color:#f6e2b8">${this.esc(ch.name)}</div>
-                <div style="font-size:11px;color:var(--text-muted)">${this.esc(ch.role)}</div>
-              </div>
-            </div>
-            <div style="font-size:11.5px;color:#d6cfc2">HP ${ch.baseHealth} · Magic ${ch.baseMagic} · Arcs ${ch.startingArcs}</div>
-            <div style="font-size:11px;color:#a5d8ff;margin-top:4px"><strong>Passive:</strong> ${this.esc(ch.activeAbility.name)}</div>
-            <div style="font-size:11px;color:#ffd8a8"><strong>Signature:</strong> ${this.esc(ch.signatureAction.name)}</div>
+          <div class="roster-tile ${isMine ? 'selected' : ''} ${isTaken ? 'taken' : ''}" data-pick-char="${ch.id}" title="${this.esc(ch.name)}">
+            <img src="/assets/chars/${ch.id}_card.jpg" alt="${this.esc(ch.name)}" />
+            <div class="roster-name">${this.esc(ch.name.split(' ')[0])}</div>
           </div>`;
       })
       .join('');
@@ -633,59 +698,98 @@ class HollowhearthApp {
     const chatHtml = this.chatMessages
       .map(
         (m) =>
-          `<div style="margin-bottom:4px"><strong style="color:${m.system ? '#f6c978' : '#7dd3fc'}">${this.esc(
+          `<div style="margin-bottom:5px"><strong style="color:${m.system ? '#e8c170' : '#74c2f7'}">${this.esc(
             m.senderName
           )}:</strong> ${this.esc(m.text)}</div>`
       )
       .join('');
 
     return `
-      <div class="campfire-screen" style="--fire-alpha: ${lobby.fireBrightness}">
-        <div class="campfire-hearth"><div class="campfire-flame" style="transform:scale(${0.8 + lobby.fireBrightness * 0.45})"></div></div>
-        <h2 style="color:#f9d89c;margin-bottom:6px">${this.esc(lobby.name)} — Code: <span style="color:#fff">${this.esc(lobby.code)}</span></h2>
-        <div style="color:var(--text-muted);font-size:12px;margin-bottom:12px">
-          ${lobby.players.length}/${lobby.maxPlayers} Explorers gathered · Share code <strong>${this.esc(lobby.code)}</strong> to invite friends
+      <div class="campfire-stage" style="--fire-glow:${(0.18 + lobby.fireBrightness * 0.32).toFixed(2)}">
+        <div class="campfire-vignette"></div>
+        ${renderEmbersHtml()}
+
+        <div class="lobby-top-bar">
+          <div class="lobby-corner-group">
+            ${renderCornerBanner(0)}
+            ${renderCornerBanner(1)}
+          </div>
+
+          <div class="lobby-center-header">
+            <img src="/assets/logo.png" alt="Hollowhearth" />
+            <div>
+              <span class="room-code-pill">
+                <span>Code:</span>
+                <strong class="num" style="color:var(--gold-bright)">${this.esc(lobby.code)}</strong>
+                <span class="num" style="color:var(--text-muted)">${lobby.players.length}/${lobby.maxPlayers}</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="lobby-corner-group" style="align-items:flex-end">
+            ${renderCornerBanner(2)}
+            ${lobby.maxPlayers === 4 ? renderCornerBanner(3) : ''}
+            <div class="row" style="margin-top:4px">
+              ${lobby.players.length < lobby.maxPlayers ? `<button id="lobby-add-bot">ADD BOT</button>` : ''}
+              ${hasBot ? `<button id="lobby-rem-bot">DROP BOT</button>` : ''}
+              <button id="lobby-toggle-chat">CHAT</button>
+              <button id="btn-settings">SETTINGS</button>
+            </div>
+          </div>
         </div>
 
         ${
           lobby.status === 'countdown'
-            ? `<div class="countdown-banner">🔥 All Explorers Ready — Departing in ${lobby.countdownSeconds}... 🔥</div>`
+            ? `<div class="stone-panel countdown-overlay">
+                <h2 style="font-size:24px">Expedition Departing</h2>
+                <div class="num" style="font-size:38px;color:#ffe294;margin-top:4px">${lobby.countdownSeconds}</div>
+              </div>`
             : ''
         }
 
-        <div class="lobby-layout">
-          <div class="panel">
-            <h3 style="color:#f6c978">Choose Your Explorer</h3>
-            <div class="character-grid">${charsHtml}</div>
-            ${
-              selectedChar
-                ? `<div style="margin-top:12px;padding:10px;background:rgba(0,0,0,0.35);border-radius:8px;font-size:12.5px">
-                    <strong style="color:#ffe08a">${this.esc(selectedChar.name)}, ${this.esc(selectedChar.title)}</strong>
-                    <div style="color:var(--text-muted);margin:4px 0">${this.esc(selectedChar.backstory)}</div>
-                    <div><strong>Active:</strong> ${this.esc(selectedChar.activeAbility.name)} — ${this.esc(selectedChar.activeAbility.description)}</div>
-                    <div><strong>Signature:</strong> ${this.esc(selectedChar.signatureAction.name)} — ${this.esc(selectedChar.signatureAction.description)}</div>
-                    <div><strong>Unlock:</strong> ${this.esc(selectedChar.unlock.name)} — ${this.esc(selectedChar.unlock.description)}</div>
-                  </div>`
-                : ''
-            }
+        <div class="campfire-circle">${actorsHtml}</div>
+
+        ${
+          this.lobbyChatOpen
+            ? `<div class="stone-panel side-drawer" style="top:190px;z-index:22">
+                <div class="row" style="justify-content:space-between;margin-bottom:8px">
+                  <h3>Campfire Chat</h3>
+                  <button id="lobby-close-chat">CLOSE</button>
+                </div>
+                <div class="chat-list">${chatHtml}</div>
+                <div class="row">
+                  <input id="chat-input" placeholder="Message the party..." style="flex:1" />
+                  <button id="chat-send">SEND</button>
+                </div>
+              </div>`
+            : ''
+        }
+
+        <div class="lobby-bottom-dock">
+          <div class="stone-panel roster-strip">
+            <div class="row" style="justify-content:space-between">
+              <h3 style="font-size:15px">Choose Your Explorer</h3>
+              <button id="lobby-ready" class="${me?.ready ? '' : 'primary'}" ${!me?.characterId ? 'disabled' : ''}>
+                ${me?.ready ? 'UNREADY' : 'READY'}
+              </button>
+            </div>
+            <div class="roster-grid">${rosterHtml}</div>
           </div>
 
-          <div class="panel">
-            <h3 style="color:#f6c978;margin-bottom:10px">Campfire Party</h3>
-            ${slotsHtml}
-            <div class="row" style="margin:12px 0">
-              <button id="lobby-ready" class="${me?.ready ? '' : 'primary'}" style="flex:1" ${!me?.characterId ? 'disabled' : ''}>
-                ${me?.ready ? 'Cancel Ready' : 'Mark Ready'}
-              </button>
-              <button id="btn-settings">Settings</button>
-            </div>
-            <h4 style="margin:8px 0 6px;color:#f6c978">Campfire Chat</h4>
-            <div class="chat-list">${chatHtml}</div>
-            <div class="row">
-              <input id="chat-input" placeholder="Say something by the fire..." style="flex:1" />
-              <button id="chat-send">Send</button>
-            </div>
-          </div>
+          ${
+            selectedChar
+              ? `<div class="stone-panel dossier-panel">
+                  <div class="row" style="justify-content:space-between;align-items:baseline">
+                    <h3 style="font-size:16px">${this.esc(selectedChar.name)}, ${this.esc(selectedChar.title)}</h3>
+                    <span class="num" style="font-size:12px;color:var(--gold-bright)">HP ${selectedChar.baseHealth} | MAG ${selectedChar.baseMagic} | ARCS ${selectedChar.startingArcs}</span>
+                  </div>
+                  <div class="flavor-text" style="font-size:14px">${this.esc(selectedChar.backstory)}</div>
+                  <div style="font-size:12.5px"><strong style="color:var(--gold-heading)">Active (${this.esc(selectedChar.activeAbility.name)}):</strong> ${this.esc(selectedChar.activeAbility.description)}</div>
+                  <div style="font-size:12.5px"><strong style="color:var(--gold-heading)">Signature (${this.esc(selectedChar.signatureAction.name)}):</strong> ${this.esc(selectedChar.signatureAction.description)}</div>
+                  <div style="font-size:12.5px"><strong style="color:var(--gold-heading)">Unlock (${this.esc(selectedChar.unlock.name)}):</strong> ${this.esc(selectedChar.unlock.description)}</div>
+                </div>`
+              : ''
+          }
         </div>
       </div>
     `;
@@ -701,7 +805,9 @@ class HollowhearthApp {
       .map((p) => {
         const active = p.id === view.activePlayerId;
         return `<span class="turn-chip ${active ? 'active' : ''} ${p.eliminated ? 'eliminated' : ''}">
-          ${this.esc(p.name)} (${p.health}/${p.maxHealth})
+          <img src="/assets/chars/${p.characterId}_card.jpg" alt="${this.esc(p.name)}" />
+          <span>${this.esc(p.name)}</span>
+          <span class="num" style="color:var(--gold-bright)">${p.health}/${p.maxHealth}</span>
           ${p.disconnected ? ' ⚠' : ''}
           ${p.isWizard ? ' ★' : ''}
           ${p.traitorRevealed ? ' ☠' : ''}
@@ -717,20 +823,20 @@ class HollowhearthApp {
         const desc = cardDef?.description ?? spellDef?.description ?? '';
         const costText = spellDef
           ? `${spellDef.cost.magic}M ${spellDef.cost.arcs}A`
-          : `${cardDef?.arcCost ?? 0} Arcs`;
+          : `${cardDef?.arcCost ?? 0}A`;
         const isSelected = this.toolMode.kind === 'card' && this.toolMode.cardInstanceId === inst.instanceId;
         return `
           <div class="hand-card ${isSelected ? 'selected-card' : ''}"
                draggable="true"
                data-card-instance="${inst.instanceId}"
                data-card-id="${inst.cardId}"
-               style="--card-accent:${inst.kind === 'spell' ? '#60a5fa' : selfChar?.accentColor ?? '#c99b49'}">
+               style="--card-accent:${inst.kind === 'spell' ? '#74c2f7' : selfChar?.accentColor ?? '#d4a653'}">
             <div class="row" style="justify-content:space-between">
-              <strong style="font-size:12px;color:#fce7b8">${this.esc(title)}</strong>
-              <span class="card-cost">${this.esc(costText)}</span>
+              <strong style="font-family:var(--font-heading);font-size:12px;color:var(--gold-bright)">${this.esc(title)}</strong>
+              <span class="card-cost num">${this.esc(costText)}</span>
             </div>
-            <div style="font-size:11px;color:#d6cfc2;flex:1;margin-top:2px">${this.esc(desc)}</div>
-            <div style="font-size:10px;color:var(--text-muted)">${inst.reusable ? '↻ Reusable' : '✦ Single-Use'}</div>
+            <div style="font-size:11.5px;color:var(--text-body);flex:1;margin-top:2px;line-height:1.4">${this.esc(desc)}</div>
+            <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.08em">${inst.reusable ? 'Reusable' : 'Single Use'}</div>
           </div>`;
       })
       .join('');
@@ -743,80 +849,87 @@ class HollowhearthApp {
     const recentLog = view.log
       .slice(-8)
       .reverse()
-      .map((l) => `<div class="log-item"><span style="color:#f6c978">R${l.round}</span> ${this.esc(l.message)}</div>`)
+      .map((l) => `<div class="log-item"><span class="num" style="color:var(--gold-heading)">R${l.round}</span> ${this.esc(l.message)}</div>`)
       .join('');
 
     return `
       ${self?.traitorBorderTint ? '<div class="traitor-tint-frame"></div>' : ''}
 
       <div class="hud-top">
-        <div class="hud-pill">
-          <strong class="display-font" style="color:#f6c978">R${view.round}</strong>
+        <div class="stone-panel hud-pill">
+          <span class="carved-title num" style="font-size:15px">R${view.round}</span>
           <div class="row-wrap">${turnChips}</div>
-          <span style="color:${view.timers.turnSecondsRemaining <= 10 ? '#ff7b7b' : '#ffe08a'};font-weight:700">
-            ⏱ ${Math.ceil(view.timers.turnSecondsRemaining)}s
+          <span class="timer-num" style="color:${view.timers.turnSecondsRemaining <= 10 ? '#ff7b7b' : '#ffe294'};font-weight:700;min-width:38px;text-align:right">
+            ${Math.ceil(view.timers.turnSecondsRemaining)}s
           </span>
           ${
             view.timers.paused
-              ? `<span style="color:#ff8787;font-weight:700">PAUSED (${view.timers.pauseReason})</span>`
+              ? `<span style="color:#ff8787;font-weight:700;font-size:12px">PAUSED</span>`
               : ''
           }
         </div>
 
-        <div class="hud-pill">
-          <span style="color:#ffd166;font-weight:700">✦ Arcs: ${self?.arcs ?? 0}</span>
-          <span style="color:#7dd3fc;font-weight:700">✧ Magic: ${self?.magic ?? 0}/${self?.maxMagic ?? 10}</span>
-          ${self?.isWizard ? `<span style="color:#c084fc;font-weight:700">★ Spells: ${self.spellCount ?? 0}</span>` : ''}
+        <div class="stone-panel hud-pill">
+          <span style="font-size:12px;color:var(--text-muted)">ARCS</span>
+          <strong class="num" style="color:#ffd166;font-size:15px">${self?.arcs ?? 0}</strong>
+          <span style="font-size:12px;color:var(--text-muted);margin-left:6px">MAGIC</span>
+          <strong class="num" style="color:#74c2f7;font-size:15px">${self?.magic ?? 0}/${self?.maxMagic ?? 10}</strong>
+          ${
+            self?.isWizard
+              ? `<span style="font-size:12px;color:#d8b4fe;margin-left:6px">SPELLS</span><strong class="num" style="color:#d8b4fe">${self.spellCount ?? 0}</strong>`
+              : ''
+          }
         </div>
 
         <div class="spacer"></div>
 
-        <div class="hud-pill" style="cursor:pointer" id="btn-boss-overview" title="Open Hunter Overview">
+        <div class="stone-panel hud-pill" style="cursor:pointer" id="btn-boss-overview" title="Open Hunter Overview">
           <div class="boss-ring" style="--hp-pct:${bossPct}%">
-            <div class="boss-ring-inner">${view.boss.spawned ? view.boss.health : 'R10'}</div>
+            <div class="boss-ring-inner">
+              <img src="/assets/boss_card.jpg" alt="Boss" />
+              <span class="num">${view.boss.spawned ? view.boss.health : 'R10'}</span>
+            </div>
           </div>
           <div style="font-size:12px">
-            <div style="font-weight:700;color:#fca5a5">${this.esc(view.boss.name)}</div>
-            <div style="color:var(--text-muted)">Weak: ${this.esc(view.boss.weakness.toUpperCase())}${this.settings.colorBlindMode ? '<span class="cb-badge">W</span>' : ''}</div>
+            <div class="carved-title" style="font-size:13px">${this.esc(view.boss.name)}</div>
+            <div style="color:var(--text-muted)">Weakness: <strong style="color:#ffe294">${this.esc(view.boss.weakness.toUpperCase())}</strong>${this.settings.colorBlindMode ? '<span class="cb-badge">W</span>' : ''}</div>
           </div>
         </div>
 
-        <div class="hud-pill">
-          <button id="toggle-overview">Overview</button>
-          <button id="toggle-chat">Chat</button>
-          ${self?.isTraitor ? `<button id="toggle-traitor" class="danger">Traitor</button>` : ''}
-          <button id="btn-settings">⚙</button>
+        <div class="stone-panel hud-pill">
+          <button id="toggle-overview">OVERVIEW</button>
+          <button id="toggle-chat">CHAT</button>
+          ${self?.isTraitor ? `<button id="toggle-traitor" class="danger">TRAITOR</button>` : ''}
+          <button id="btn-settings">SETTINGS</button>
         </div>
       </div>
 
-      <div class="left-log">${recentLog}</div>
+      <div class="stone-panel left-log">${recentLog}</div>
 
       ${this.renderDrawer(view, self)}
 
       <div class="hud-bottom">
-        <div class="action-bar">
+        <div class="stone-panel action-bar">
           ${
             self?.eliminated
-              ? `<span style="color:#fca5a5;font-weight:700">You were eliminated and are spectating as a Fallen spirit.</span>`
+              ? `<span style="color:#fca5a5;font-weight:700">Eliminated: Spectating Expedition</span>`
               : `
-                <button id="act-move" class="${this.toolMode.kind === 'move' ? 'active-tool' : ''}" ${!isMyTurn ? 'disabled' : ''}>Move</button>
-                <button id="act-sig" class="${this.toolMode.kind === 'signature' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedSignatureThisTurn ? 'disabled' : ''}>
-                  ✦ ${this.esc(selfChar?.signatureAction.name ?? 'Signature')}
-                </button>
-                <button id="act-draw" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>Draw (D)</button>
-                <button id="act-explore" class="${this.toolMode.kind === 'explore' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>Explore (E)</button>
+                <button id="act-move" class="${this.toolMode.kind === 'move' ? 'active-tool' : ''}" ${!isMyTurn ? 'disabled' : ''}>MOVE</button>
+                <button id="act-sig" class="${this.toolMode.kind === 'signature' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedSignatureThisTurn ? 'disabled' : ''}>SIGNATURE</button>
+                <button id="act-draw" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>DRAW</button>
+                <button id="act-explore" class="${this.toolMode.kind === 'explore' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>EXPLORE</button>
                 ${
                   view.pendingExplore && !view.pendingExplore.rerolled
-                    ? `<button id="act-reroll" class="primary">Reroll Block (2A)</button>`
+                    ? `<button id="act-reroll" class="primary">REROLL</button>`
                     : ''
                 }
-                <button id="act-build" class="${this.drawer === 'build' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>Build (B)</button>
-                <button id="act-attack" class="${this.toolMode.kind === 'attack' ? 'active-tool' : ''}" ${!isMyTurn ? 'disabled' : ''}>Attack (A)</button>
-                <button id="toggle-items">Items (${self?.items.length ?? 0})</button>
-                ${currentTile?.hasCrystal ? `<button id="act-crystal" ${!isMyTurn ? 'disabled' : ''}>Harvest Crystal</button>` : ''}
-                ${currentTile?.locationId ? `<button id="toggle-location">Location: ${this.esc(currentTile.locationId.replace('_', ' '))}</button>` : ''}
-                ${sameTileOthers.length > 0 ? `<button id="toggle-trade">Trade / Unmask</button>` : ''}
-                <button id="act-end" class="primary" ${!isMyTurn ? 'disabled' : ''}>End Turn (Space)</button>
+                <button id="act-build" class="${this.drawer === 'build' ? 'active-tool' : ''}" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''}>BUILD</button>
+                <button id="act-attack" class="${this.toolMode.kind === 'attack' ? 'active-tool' : ''}" ${!isMyTurn ? 'disabled' : ''}>ATTACK</button>
+                <button id="toggle-items">ITEMS</button>
+                ${currentTile?.hasCrystal ? `<button id="act-crystal" ${!isMyTurn ? 'disabled' : ''}>HARVEST</button>` : ''}
+                ${currentTile?.locationId ? `<button id="toggle-location">LOCATION</button>` : ''}
+                ${sameTileOthers.length > 0 ? `<button id="toggle-trade">TRADE</button>` : ''}
+                <button id="act-end" class="primary" ${!isMyTurn ? 'disabled' : ''}>END TURN</button>
               `
           }
         </div>
@@ -835,21 +948,21 @@ class HollowhearthApp {
       const msgs = this.chatMessages
         .map(
           (m) =>
-            `<div style="margin-bottom:4px"><strong style="color:${m.system ? '#f6c978' : '#7dd3fc'}">${this.esc(
+            `<div style="margin-bottom:5px"><strong style="color:${m.system ? '#e8c170' : '#74c2f7'}">${this.esc(
               m.senderName
             )}:</strong> ${this.esc(m.text)}</div>`
         )
         .join('');
       return `
-        <div class="side-drawer">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <h3 style="color:#f6c978">Party Chat</h3>
-            <button data-close-drawer>✕</button>
+        <div class="stone-panel side-drawer">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3>Party Chat</h3>
+            <button data-close-drawer>CLOSE</button>
           </div>
           <div class="chat-list">${msgs}</div>
           <div class="row">
             <input id="chat-input" placeholder="Message party..." style="flex:1" />
-            <button id="chat-send">Send</button>
+            <button id="chat-send">SEND</button>
           </div>
         </div>`;
     }
@@ -857,31 +970,37 @@ class HollowhearthApp {
     if (this.drawer === 'overview') {
       const b = view.boss;
       return `
-        <div class="side-drawer">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <h3 style="color:#f6c978">Hunter Overview</h3>
-            <button data-close-drawer>✕</button>
+        <div class="stone-panel side-drawer">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3>Hunter Overview</h3>
+            <button data-close-drawer>CLOSE</button>
           </div>
-          <h4 style="color:#fca5a5;margin:4px 0">${this.esc(b.name)}</h4>
-          <p style="font-size:12.5px;color:var(--text-muted)">${this.esc(b.bio)}</p>
-          <div style="margin:8px 0"><strong>Health:</strong> ${b.health} / ${b.maxHealth}</div>
-          <div style="margin:8px 0"><strong>Current Weakness:</strong> <span style="color:#ffe08a">${this.esc(b.weakness.toUpperCase())}</span></div>
-          <div style="margin:8px 0"><strong>Unlocked Abilities (${b.unlockedAbilities.length}/${b.totalAbilities}):</strong>
+          <div class="row" style="margin-bottom:10px;align-items:flex-start">
+            <img src="/assets/boss_card.jpg" alt="Boss" style="width:76px;height:76px;object-fit:cover;border-radius:8px;border:1.5px solid var(--border-gold)" />
+            <div>
+              <h4 style="font-size:15px">${this.esc(b.name)}</h4>
+              <div class="num" style="font-size:13px;color:var(--gold-bright)">HP: ${b.health} / ${b.maxHealth}</div>
+              <div style="font-size:12.5px">Weakness: <strong style="color:#ffe294">${this.esc(b.weakness.toUpperCase())}</strong></div>
+            </div>
+          </div>
+          <p class="flavor-text" style="margin:6px 0 10px">${this.esc(b.bio)}</p>
+          <div style="margin:8px 0">
+            <strong style="color:var(--gold-heading)">Unlocked Abilities (<span class="num">${b.unlockedAbilities.length}/${b.totalAbilities}</span>)</strong>
             ${
               b.unlockedAbilities.length === 0
-                ? '<div style="color:var(--text-muted);font-size:12px">Revealed when Boss awakens (Round 10 or Territory entry).</div>'
+                ? '<div style="color:var(--text-muted);font-size:12px;margin-top:4px">Revealed when the Boss awakens on Round 10 or on Territory entry.</div>'
                 : b.unlockedAbilities
-                    .map((a) => `<div style="margin-top:4px;font-size:12px">• <strong>${this.esc(a.name)}:</strong> ${this.esc(a.description)}</div>`)
+                    .map((a) => `<div style="margin-top:5px;font-size:12.5px"><strong>${this.esc(a.name)}:</strong> ${this.esc(a.description)}</div>`)
                     .join('')
             }
           </div>
-          <div style="margin-top:10px;border-top:1px solid var(--border-muted);padding-top:8px">
-            <strong style="color:#f6c978">Past Explorer Journal Hints</strong>
-            ${b.journalHints.map((h) => `<div style="font-size:12px;color:#d6cfc2;margin-top:4px">${this.esc(h)}</div>`).join('')}
+          <div style="margin-top:12px;border-top:1px solid var(--border-gold-dim);padding-top:10px">
+            <strong style="color:var(--gold-heading)">Explorer Journal Hints</strong>
+            ${b.journalHints.map((h) => `<div class="flavor-text" style="font-size:14px;margin-top:5px">${this.esc(h)}</div>`).join('')}
           </div>
-          <div style="margin-top:10px;border-top:1px solid var(--border-muted);padding-top:8px">
-            <strong style="color:#f6c978">Possible Traitor Abilities In Play</strong>
-            <div style="font-size:12px;color:var(--text-muted)">${view.traitorAbilityPoolInPlay.join(', ')}</div>
+          <div style="margin-top:12px;border-top:1px solid var(--border-gold-dim);padding-top:10px">
+            <strong style="color:var(--gold-heading)">Possible Traitor Abilities</strong>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:3px">${view.traitorAbilityPoolInPlay.join(', ')}</div>
           </div>
         </div>`;
     }
@@ -890,27 +1009,24 @@ class HollowhearthApp {
       const ab = this.content?.traitorAbilities.find((a) => a.id === self.traitorAbilityId);
       const others = view.players.filter((p) => !p.eliminated && p.id !== self.id);
       return `
-        <div class="side-drawer" style="border-color:#ef4444">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <h3 style="color:#ff6b6b">☠ Traitor Panel (Secret)</h3>
-            <button data-close-drawer>✕</button>
+        <div class="stone-panel side-drawer" style="border-color:#e04545">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3 style="color:#ff8080">Traitor Panel</h3>
+            <button data-close-drawer>CLOSE</button>
           </div>
-          <p style="font-size:12px;color:#fca5a5">Eliminate all other explorers to win. If the Boss dies, you lose!</p>
+          <p class="flavor-text" style="margin-top:0">Eliminate every explorer to claim the Hollow. If the Boss falls, you lose.</p>
           ${
             ab
-              ? `<div style="padding:8px;background:rgba(120,20,30,0.35);border-radius:8px;margin-bottom:10px">
-                  <strong>Your Ability: ${this.esc(ab.name)} (${ab.arcCost} Arcs)</strong>
-                  <div style="font-size:12px;margin:4px 0">${this.esc(ab.description)}</div>
+              ? `<div style="padding:10px;background:rgba(120,20,30,0.34);border:1px solid rgba(240,100,100,0.4);border-radius:8px;margin-bottom:10px">
+                  <strong style="color:#ffd1d1">${this.esc(ab.name)} (<span class="num">${ab.arcCost}A</span>)</strong>
+                  <div style="font-size:12.5px;margin:5px 0">${this.esc(ab.description)}</div>
                   ${
                     ab.id === 'stealth'
-                      ? `<button id="tr-use-stealth" class="danger">Activate Stealth (${ab.arcCost}A)</button>`
+                      ? `<button id="tr-use-stealth" class="danger">STEALTH</button>`
                       : ab.id === 'sabotage'
-                        ? `<button id="tr-use-sabotage" class="danger">Select Adjacent Building to Sabotage</button>`
+                        ? `<button id="tr-use-sabotage" class="danger">SABOTAGE</button>`
                         : others
-                            .map(
-                              (o) =>
-                                `<button data-tr-target="${o.id}" class="danger" style="margin:3px">Use on ${this.esc(o.name)}</button>`
-                            )
+                            .map((o) => `<button data-tr-target="${o.id}" class="danger" style="margin:3px">${this.esc(o.name)}</button>`)
                             .join('')
                   }
                 </div>`
@@ -930,22 +1046,22 @@ class HollowhearthApp {
       const list = (this.content?.buildings ?? [])
         .map(
           (b) => `
-          <div style="padding:7px;border:1px solid var(--border-muted);border-radius:8px;margin-bottom:6px">
+          <div style="padding:9px;border:1px solid var(--border-gold-dim);border-radius:8px;margin-bottom:8px;background:rgba(10,8,15,0.45)">
             <div class="row" style="justify-content:space-between">
-              <strong>${this.esc(b.name)}</strong>
-              <span class="card-cost">${b.cost.arcs} Arcs</span>
+              <strong style="color:var(--gold-bright)">${this.esc(b.name)}</strong>
+              <span class="card-cost num">${b.cost.arcs}A</span>
             </div>
-            <div style="font-size:11.5px;color:var(--text-muted)">${b.biome ? `Biome: ${b.biome}` : 'Any Biome'}</div>
-            <div style="font-size:11.5px;margin:3px 0">S1: ${this.esc(b.stages[0].description)}</div>
-            <button data-select-build="${b.id}" style="margin-top:4px">Place / Upgrade (Ghost Preview)</button>
+            <div style="font-size:11.5px;color:var(--text-muted)">${b.biome ? `Biome: ${b.biome.replace(/_/g, ' ')}` : 'Any Biome'}</div>
+            <div style="font-size:12px;margin:4px 0">Stage 1: ${this.esc(b.stages[0].description)}</div>
+            <button data-select-build="${b.id}" style="margin-top:4px">PLACE</button>
           </div>`
         )
         .join('');
       return `
-        <div class="side-drawer">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <h3 style="color:#f6c978">Build / Upgrade</h3>
-            <button data-close-drawer>✕</button>
+        <div class="stone-panel side-drawer">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3>Build Structures</h3>
+            <button data-close-drawer>CLOSE</button>
           </div>
           ${list}
         </div>`;
@@ -960,22 +1076,22 @@ class HollowhearthApp {
                 const def = this.content?.items.find((i) => i.id === inst.itemId);
                 const isWeapon = def?.effect.kind === 'weapon';
                 return `
-                  <div style="padding:7px;border:1px solid var(--border-muted);border-radius:8px;margin-bottom:6px">
-                    <strong>${this.esc(def?.name ?? inst.itemId)}</strong>
-                    <div style="font-size:12px;color:var(--text-muted)">${this.esc(def?.description ?? '')}</div>
+                  <div style="padding:9px;border:1px solid var(--border-gold-dim);border-radius:8px;margin-bottom:8px;background:rgba(10,8,15,0.45)">
+                    <strong style="color:var(--gold-bright)">${this.esc(def?.name ?? inst.itemId)}</strong>
+                    <div style="font-size:12px;color:var(--text-muted);margin:3px 0">${this.esc(def?.description ?? '')}</div>
                     ${
                       isWeapon
-                        ? `<button data-use-weapon="${inst.instanceId}" style="margin-top:5px">Attack with Weapon</button>`
-                        : `<button data-use-item="${inst.instanceId}" style="margin-top:5px">Use Item</button>`
+                        ? `<button data-use-weapon="${inst.instanceId}" style="margin-top:4px">ATTACK</button>`
+                        : `<button data-use-item="${inst.instanceId}" style="margin-top:4px">USE</button>`
                     }
                   </div>`;
               })
               .join('');
       return `
-        <div class="side-drawer">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <h3 style="color:#f6c978">Equipped Items</h3>
-            <button data-close-drawer>✕</button>
+        <div class="stone-panel side-drawer">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3>Equipped Items</h3>
+            <button data-close-drawer>CLOSE</button>
           </div>
           ${itemsHtml}
         </div>`;
@@ -985,36 +1101,34 @@ class HollowhearthApp {
       const tile = view.tiles.find((t) => t.x === self.position.x && t.y === self.position.y);
       const isCamp = tile?.biome === 'campsite';
       return `
-        <div class="side-drawer">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <h3 style="color:#f6c978">${this.esc((tile?.locationId ?? 'Location').replace('_', ' ').toUpperCase())}</h3>
-            <button data-close-drawer>✕</button>
+        <div class="stone-panel side-drawer">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3>${this.esc((tile?.locationId ?? 'Location').replace(/_/g, ' '))}</h3>
+            <button data-close-drawer>CLOSE</button>
           </div>
           ${
             isCamp
-              ? `<div>Campsite HP: ${view.campsite.health}/${view.campsite.maxHealth}</div>
-                 <h4 style="color:#f6c978;margin:10px 0 6px">Campsite Upgrades</h4>
+              ? `<div class="num" style="margin-bottom:8px">Campsite HP: ${view.campsite.health}/${view.campsite.maxHealth}</div>
                  ${(this.content?.campsiteUpgrades ?? [])
                    .map((u) => {
                      const owned = view.campsite.upgrades.includes(u.id);
-                     return `<div style="padding:7px;border:1px solid var(--border-muted);border-radius:8px;margin-bottom:6px">
-                       <strong>${this.esc(u.name)}</strong> (${u.cost.arcs}A)
-                       <div style="font-size:12px;color:var(--text-muted)">${this.esc(u.description)}</div>
-                       <button data-camp-upgrade="${u.id}" ${owned ? 'disabled' : ''}>${owned ? 'Built' : 'Build Upgrade'}</button>
+                     return `<div style="padding:9px;border:1px solid var(--border-gold-dim);border-radius:8px;margin-bottom:8px">
+                       <strong style="color:var(--gold-bright)">${this.esc(u.name)}</strong> (<span class="num">${u.cost.arcs}A</span>)
+                       <div style="font-size:12px;color:var(--text-muted);margin:3px 0">${this.esc(u.description)}</div>
+                       <button data-camp-upgrade="${u.id}" ${owned ? 'disabled' : ''}>${owned ? 'BUILT' : 'UPGRADE'}</button>
                      </div>`;
                    })
                    .join('')}`
               : tile?.locationId === 'market'
-                ? `<h4 style="color:#f6c978;margin-bottom:6px">Market Stock</h4>
-                   ${view.marketStock
-                     .map(
-                       (s) => `<div class="row" style="justify-content:space-between;margin-bottom:6px">
-                         <span>${this.esc(s.refId.replace(/_/g, ' '))} (${s.price}A)</span>
-                         <button data-market-buy="${s.id}">Buy</button>
-                       </div>`
-                     )
-                     .join('')}`
-                : `<button id="act-visit-loc" class="primary">Use Location</button>`
+                ? view.marketStock
+                    .map(
+                      (s) => `<div class="row" style="justify-content:space-between;margin-bottom:8px">
+                        <span>${this.esc(s.refId.replace(/_/g, ' '))} (<span class="num">${s.price}A</span>)</span>
+                        <button data-market-buy="${s.id}">BUY</button>
+                      </div>`
+                    )
+                    .join('')
+                : `<button id="act-visit-loc" class="primary">ACTIVATE</button>`
           }
         </div>`;
     }
@@ -1024,34 +1138,33 @@ class HollowhearthApp {
         (p) => !p.eliminated && p.id !== self.id && p.position.x === self.position.x && p.position.y === self.position.y
       );
       return `
-        <div class="side-drawer">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <h3 style="color:#f6c978">Same-Tile Actions</h3>
-            <button data-close-drawer>✕</button>
+        <div class="stone-panel side-drawer">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3>Tile Actions</h3>
+            <button data-close-drawer>CLOSE</button>
           </div>
           ${sameTile
             .map(
-              (p) => `<div style="padding:8px;border:1px solid var(--border-muted);border-radius:8px;margin-bottom:8px">
-                <strong>${this.esc(p.name)}</strong>
-                <div class="row" style="margin-top:6px">
-                  <button data-trade-arc="${p.id}">Offer 1 Arc</button>
-                  <button data-unmask="${p.id}" class="danger">Unmask (2A)</button>
+              (p) => `<div style="padding:9px;border:1px solid var(--border-gold-dim);border-radius:8px;margin-bottom:8px">
+                <strong style="color:var(--gold-bright)">${this.esc(p.name)}</strong>
+                <div class="row" style="margin-top:8px">
+                  <button data-trade-arc="${p.id}">GIVE ARC</button>
+                  <button data-unmask="${p.id}" class="danger">UNMASK</button>
                 </div>
               </div>`
             )
             .join('')}
           ${
             view.pendingTrades.length > 0
-              ? `<h4 style="color:#f6c978">Pending Trades</h4>` +
+              ? `<h4 style="margin-top:10px">Pending Offers</h4>` +
                 view.pendingTrades
                   .map(
-                    (t) => `<div style="margin-top:6px">
-                      Offer: ${t.arcs}A, ${t.cardInstanceIds.length} card(s)
+                    (t) => `<div class="row" style="margin-top:6px;justify-content:space-between">
+                      <span class="num">${t.arcs}A, ${t.cardInstanceIds.length} card(s)</span>
                       ${
                         t.toPlayerId === self.id
-                          ? `<button data-trade-accept="${t.id}" class="primary">Accept</button>
-                             <button data-trade-decline="${t.id}">Decline</button>`
-                          : '(Waiting)'
+                          ? `<div class="row"><button data-trade-accept="${t.id}" class="primary">ACCEPT</button><button data-trade-decline="${t.id}">DECLINE</button></div>`
+                          : '<span style="color:var(--text-muted)">Waiting</span>'
                       }
                     </div>`
                   )
@@ -1069,17 +1182,21 @@ class HollowhearthApp {
     const ch = this.content?.characters.find((c) => c.id === p?.characterId);
     if (!p || !ch) return '';
     return `
-      <div class="modal-backdrop" id="close-inspect-bg">
-        <div class="modal-box" style="max-width:440px">
-          <div class="row" style="justify-content:space-between">
-            <h3 style="color:#f6c978">${this.esc(p.name)} — ${this.esc(ch.name)}</h3>
-            <button id="close-inspect">✕</button>
+      <div class="modal-backdrop">
+        <div class="stone-panel modal-box" style="max-width:480px">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3>${this.esc(p.name)}: ${this.esc(ch.name)}</h3>
+            <button id="close-inspect">CLOSE</button>
           </div>
-          <p style="color:var(--text-muted);font-size:13px">${this.esc(ch.backstory)}</p>
-          <div>HP: ${p.health}/${p.maxHealth} · Magic: ${p.magic}/${p.maxMagic} · Arcs: ${p.arcs}</div>
-          <div style="margin-top:6px"><strong>Active:</strong> ${this.esc(ch.activeAbility.name)} — ${this.esc(ch.activeAbility.description)}</div>
-          <div style="margin-top:4px"><strong>Signature:</strong> ${this.esc(ch.signatureAction.name)} — ${this.esc(ch.signatureAction.description)}</div>
-          <div style="margin-top:4px"><strong>Role:</strong> ${p.isWizard ? 'Wizard ★' : 'Explorer'}</div>
+          <div class="row" style="align-items:flex-start;gap:14px">
+            <img src="/assets/chars/${ch.id}_card.jpg" alt="${this.esc(ch.name)}" style="width:110px;border-radius:8px;border:2px solid ${ch.accentColor}" />
+            <div style="flex:1">
+              <div class="num" style="color:var(--gold-bright);margin-bottom:6px">HP ${p.health}/${p.maxHealth} | MAG ${p.magic}/${p.maxMagic} | ARCS ${p.arcs}</div>
+              <p class="flavor-text" style="margin:0 0 8px">${this.esc(ch.backstory)}</p>
+              <div style="font-size:12.5px"><strong>Active:</strong> ${this.esc(ch.activeAbility.name)}. ${this.esc(ch.activeAbility.description)}</div>
+              <div style="font-size:12.5px;margin-top:4px"><strong>Signature:</strong> ${this.esc(ch.signatureAction.name)}. ${this.esc(ch.signatureAction.description)}</div>
+            </div>
+          </div>
         </div>
       </div>`;
   }
@@ -1088,19 +1205,18 @@ class HollowhearthApp {
     const sum = view.summary!;
     const headline =
       sum.outcome === 'explorers_win'
-        ? '🏆 VICTORY FOR THE EXPLORERS!'
+        ? 'Victory For The Explorers'
         : sum.outcome === 'traitor_win'
-          ? '☠ THE TRAITOR CLAIMS THE HOLLOW'
-          : '🔥 THE HOLLOW CONSUMED THE PARTY';
+          ? 'The Traitor Claims The Hollow'
+          : 'The Hollow Consumed The Party';
 
     if (this.victoryPhase === 'scene') {
       return `
         <div class="modal-backdrop">
-          <div class="modal-box" style="text-align:center">
-            <div class="campfire-hearth" style="margin:0 auto 12px"><div class="campfire-flame"></div></div>
-            <h1 style="color:#ffe08a;font-size:30px">${headline}</h1>
-            <p style="color:var(--text-muted);margin-top:10px">${this.esc(sum.outcomeReason ?? '')}</p>
-            <p style="font-size:12px;color:#999;margin-top:14px">Preparing expedition summary...</p>
+          <div class="stone-panel modal-box" style="text-align:center">
+            <img src="/assets/logo.png" alt="Hollowhearth" style="width:280px;margin-bottom:8px" />
+            <h1 style="font-size:30px">${headline}</h1>
+            <p class="flavor-text" style="margin-top:10px">${this.esc(sum.outcomeReason ?? '')}</p>
           </div>
         </div>`;
     }
@@ -1110,32 +1226,32 @@ class HollowhearthApp {
         const isMvp = p.id === sum.mvpPlayerId;
         return `
           <tr>
-            <td><strong>${this.esc(p.name)}</strong> ${isMvp ? '🏆 MVH' : ''} ${p.wasTraitor ? '☠ Traitor' : ''} ${p.wasWizard ? '★ Wizard' : ''}</td>
-            <td>${p.stats.damageDealt}</td>
-            <td>${p.stats.damageTaken}</td>
-            <td>${p.stats.buildingsBuilt}</td>
-            <td>${p.stats.arcsEarned}</td>
-            <td>${p.stats.cardsPlayed}</td>
-            <td>${p.stats.itemsUsed}</td>
-            <td>${p.stats.turnsTaken}</td>
+            <td><strong>${this.esc(p.name)}</strong> ${isMvp ? '★ MVH' : ''} ${p.wasTraitor ? '☠ Traitor' : ''} ${p.wasWizard ? '✦ Wizard' : ''}</td>
+            <td class="num">${p.stats.damageDealt}</td>
+            <td class="num">${p.stats.damageTaken}</td>
+            <td class="num">${p.stats.buildingsBuilt}</td>
+            <td class="num">${p.stats.arcsEarned}</td>
+            <td class="num">${p.stats.cardsPlayed}</td>
+            <td class="num">${p.stats.itemsUsed}</td>
+            <td class="num">${p.stats.turnsTaken}</td>
           </tr>`;
       })
       .join('');
 
     return `
       <div class="modal-backdrop">
-        <div class="modal-box" style="width:min(760px,95vw)">
-          <h2 style="color:#ffe08a">${headline}</h2>
-          <p style="color:var(--text-muted)">${this.esc(sum.outcomeReason ?? '')} · Survived ${sum.roundsPlayed} rounds</p>
+        <div class="stone-panel modal-box" style="width:min(780px,95vw)">
+          <h2>${headline}</h2>
+          <p class="flavor-text" style="margin:6px 0">${this.esc(sum.outcomeReason ?? '')} Survived <span class="num">${sum.roundsPlayed}</span> rounds.</p>
           <table class="summary-table">
             <thead>
-              <tr><th>Explorer</th><th>Dmg Dealt</th><th>Dmg Taken</th><th>Built</th><th>Arcs</th><th>Cards</th><th>Items</th><th>Turns</th></tr>
+              <tr><th>Explorer</th><th>Dealt</th><th>Taken</th><th>Built</th><th>Arcs</th><th>Cards</th><th>Items</th><th>Turns</th></tr>
             </thead>
             <tbody>${rows}</tbody>
           </table>
-          <div class="row" style="justify-content:flex-end;margin-top:14px">
-            <button id="btn-return-lobby">Return to Campfire (${this.victoryReturnCountdown}s)</button>
-            <button id="btn-rematch" class="primary">Rematch with Same Group</button>
+          <div class="row" style="justify-content:flex-end;margin-top:16px">
+            <button id="btn-return-lobby">CAMPFIRE (<span class="num">${this.victoryReturnCountdown}s</span>)</button>
+            <button id="btn-rematch" class="primary">REMATCH</button>
           </div>
         </div>
       </div>`;
@@ -1144,23 +1260,23 @@ class HollowhearthApp {
   private renderSettingsModal(): string {
     return `
       <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="row" style="justify-content:space-between;margin-bottom:12px">
-            <h2 style="color:#f6c978">Settings & Accessibility</h2>
-            <button id="close-settings">✕</button>
+        <div class="stone-panel modal-box">
+          <div class="row" style="justify-content:space-between;margin-bottom:14px">
+            <h2>Settings And Accessibility</h2>
+            <button id="close-settings">CLOSE</button>
           </div>
 
           <div style="display:grid;gap:12px">
             <label class="row" style="justify-content:space-between">
-              <span>Master Sound (${Math.round(this.settings.soundVolume * 100)}%)</span>
+              <span>Master Sound (<span class="num">${Math.round(this.settings.soundVolume * 100)}%</span>)</span>
               <input id="set-sound" type="range" min="0" max="1" step="0.05" value="${this.settings.soundVolume}" />
             </label>
             <label class="row" style="justify-content:space-between">
-              <span>Music Volume (${Math.round(this.settings.musicVolume * 100)}%)</span>
+              <span>Music Volume (<span class="num">${Math.round(this.settings.musicVolume * 100)}%</span>)</span>
               <input id="set-music" type="range" min="0" max="1" step="0.05" value="${this.settings.musicVolume}" />
             </label>
             <label class="row" style="justify-content:space-between">
-              <span>Effects Volume (${Math.round(this.settings.effectsVolume * 100)}%)</span>
+              <span>Effects Volume (<span class="num">${Math.round(this.settings.effectsVolume * 100)}%</span>)</span>
               <input id="set-sfx" type="range" min="0" max="1" step="0.05" value="${this.settings.effectsVolume}" />
             </label>
             <label class="row" style="justify-content:space-between">
@@ -1179,14 +1295,14 @@ class HollowhearthApp {
               </select>
             </label>
             <label class="row" style="justify-content:space-between">
-              <span>Color-Blind Mode (Shapes & Patterns)</span>
+              <span>Color Blind Mode (Shapes And Patterns)</span>
               <input id="set-cb" type="checkbox" ${this.settings.colorBlindMode ? 'checked' : ''} />
             </label>
           </div>
 
-          <h3 style="color:#f6c978;margin:18px 0 8px">Keyboard Shortcuts</h3>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12.5px">
-            ${KEYBOARD_SHORTCUTS.map((s) => `<div><strong>${this.esc(s.key)}</strong> — ${this.esc(s.label)}</div>`).join('')}
+          <h3 style="margin:20px 0 8px">Keyboard Shortcuts</h3>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12.5px">
+            ${KEYBOARD_SHORTCUTS.map((s) => `<div><strong class="num" style="color:var(--gold-bright)">${this.esc(s.key)}</strong>: ${this.esc(s.label)}</div>`).join('')}
           </div>
         </div>
       </div>`;
@@ -1195,18 +1311,18 @@ class HollowhearthApp {
   private renderHowToPlayModal(): string {
     return `
       <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="row" style="justify-content:space-between;margin-bottom:10px">
-            <h2 style="color:#f6c978">How to Play Hollowhearth</h2>
-            <button id="close-howto">✕</button>
+        <div class="stone-panel modal-box">
+          <div class="row" style="justify-content:space-between;margin-bottom:12px">
+            <h2>Field Guide To The Hollow</h2>
+            <button id="close-howto">CLOSE</button>
           </div>
-          <ul style="line-height:1.6;color:#e5ded2">
-            <li><strong>Goal:</strong> Gather 3–4 explorers, explore the Hollow block by block, build defenses, and defeat the procedurally built Boss!</li>
-            <li><strong>Your Turn (45s):</strong> Move freely across explored tiles, then take <strong>1 Signature Action</strong> + <strong>1 General Action</strong> (Draw, Explore, Build, or Attack) in any order.</li>
-            <li><strong>Drag Cards:</strong> Drag cards from your bottom hand directly onto tiles or monsters on the isometric map.</li>
-            <li><strong>Boss Spawn:</strong> The Boss awakens on Round 10, or immediately if any explorer enters the Boss Territory. At half health it transforms and shifts weakness!</li>
-            <li><strong>Wizard Unlock:</strong> Hold the <em>Arcane Tome</em> AND visit a <em>Scriptorium</em> to unlock powerful spells.</li>
-            <li><strong>Traitor (4P only, ~25%):</strong> One explorer may secretly be a Traitor trying to eliminate everyone else. Use <em>Unmask</em> on the same tile if you suspect someone!</li>
+          <ul style="line-height:1.7;color:var(--text-body);padding-left:20px">
+            <li><strong style="color:var(--gold-heading)">Goal:</strong> Gather 3 or 4 explorers, push outward block by block, build defenses, and slay the Boss Titan.</li>
+            <li><strong style="color:var(--gold-heading)">Your Turn:</strong> Move freely across explored tiles, then perform 1 Signature Action and 1 General Action (Draw, Explore, Build, or Attack) in any order within 45 seconds.</li>
+            <li><strong style="color:var(--gold-heading)">Drag Cards:</strong> Drag cards from your bottom hand directly onto tiles or monsters on the isometric board.</li>
+            <li><strong style="color:var(--gold-heading)">Boss Awakening:</strong> The Boss spawns on Round 10, or immediately when any explorer enters the Boss Territory. At half health it transforms and shifts weakness.</li>
+            <li><strong style="color:var(--gold-heading)">Wizard Path:</strong> Hold the Arcane Tome and visit a Scriptorium to unlock seven spells.</li>
+            <li><strong style="color:var(--gold-heading)">Hidden Traitor:</strong> In 4-player games, one explorer may secretly be a Traitor. Stand on the same tile and use Unmask if you suspect betrayal.</li>
           </ul>
         </div>
       </div>`;
@@ -1227,11 +1343,38 @@ class HollowhearthApp {
       });
     });
 
+    // Side Playtest Dock: TEST GAME (Campfire Lobby with 3 Bot Companions) & QUICK START (Instant live board)
+    byId('mm-solo-lobby')?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || 'Explorer';
+      this.socket.emit(
+        'room:create',
+        { playerName: this.playerName, maxPlayers: 4, visibility: 'private', withBots: true, autoStart: false },
+        (res: any) => {
+          if (!res?.ok) return this.showError(res?.error || 'Could not start solo lobby.');
+          this.saveSession(res.roomCode, res.playerId, res.sessionToken);
+        }
+      );
+    });
+
+    byId('mm-quick-start')?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || 'Explorer';
+      this.socket.emit(
+        'room:create',
+        { playerName: this.playerName, maxPlayers: 4, visibility: 'private', withBots: true, autoStart: true },
+        (res: any) => {
+          if (!res?.ok) return this.showError(res?.error || 'Could not start solo game.');
+          this.saveSession(res.roomCode, res.playerId, res.sessionToken);
+        }
+      );
+    });
+
     byId('mm-join')?.addEventListener('click', () => {
       this.audio.unlock();
       this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || 'Explorer';
       const code = (byId('mm-code') as HTMLInputElement)?.value.trim().toUpperCase();
-      if (!code) return this.showError('Enter a room code.');
+      if (!code) return this.showError('Enter a room code to join.');
       this.joinRoom(code);
     });
 
@@ -1249,7 +1392,7 @@ class HollowhearthApp {
       });
     });
 
-    // Lobby
+    // Lobby controls
     this.overlay.querySelectorAll<HTMLElement>('[data-pick-char]').forEach((card) => {
       card.addEventListener('click', () => {
         this.audio.unlock();
@@ -1266,6 +1409,28 @@ class HollowhearthApp {
       this.socket.emit('lobby:set_ready', { ready: !me?.ready }, (res: any) => {
         if (!res?.ok && res?.error) this.showError(res.error);
       });
+    });
+
+    byId('lobby-add-bot')?.addEventListener('click', () => {
+      this.socket.emit('lobby:add_bot', {}, (res: any) => {
+        if (!res?.ok && res?.error) this.showError(res.error);
+      });
+    });
+
+    byId('lobby-rem-bot')?.addEventListener('click', () => {
+      this.socket.emit('lobby:remove_bot', {}, (res: any) => {
+        if (!res?.ok && res?.error) this.showError(res.error);
+      });
+    });
+
+    byId('lobby-toggle-chat')?.addEventListener('click', () => {
+      this.lobbyChatOpen = !this.lobbyChatOpen;
+      this.render();
+    });
+
+    byId('lobby-close-chat')?.addEventListener('click', () => {
+      this.lobbyChatOpen = false;
+      this.render();
     });
 
     // Chat
@@ -1410,7 +1575,7 @@ class HollowhearthApp {
       });
     });
 
-    // Hand cards (click to select OR drag to map)
+    // Hand cards (click to select OR drag onto isometric map)
     this.overlay.querySelectorAll<HTMLElement>('[data-card-instance]').forEach((el) => {
       const instanceId = el.dataset.cardInstance!;
       const cardId = el.dataset.cardId!;
@@ -1419,8 +1584,12 @@ class HollowhearthApp {
       });
       el.addEventListener('click', () => {
         const def = this.content?.cards.find((c) => c.id === cardId);
-        // Self-targeted instant cards play immediately on click
-        if (def && ['gain_arcs', 'heal_self', 'heal_tile_allies', 'reveal_dangerous', 'sacrifice_for_magic', 'gain_magic', 'stealth_self', 'bonus_item_slot', 'aoe_damage'].includes(String(def.effect.kind))) {
+        if (
+          def &&
+          ['gain_arcs', 'heal_self', 'heal_tile_allies', 'reveal_dangerous', 'sacrifice_for_magic', 'gain_magic', 'stealth_self', 'bonus_item_slot', 'aoe_damage'].includes(
+            String(def.effect.kind)
+          )
+        ) {
           this.sendIntent({ type: 'play_card', cardInstanceId: instanceId });
         } else {
           this.toolMode = { kind: 'card', cardInstanceId: instanceId, cardId };
