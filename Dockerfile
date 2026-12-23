@@ -20,6 +20,7 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=8080
+ENV FIRESTORE_DATABASE_ID=hollowhearth-db
 
 COPY package.json package-lock.json ./
 COPY packages/engine/package.json packages/engine/

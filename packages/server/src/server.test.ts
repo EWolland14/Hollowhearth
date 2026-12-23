@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { io as clientIo, type Socket } from 'socket.io-client';
+import { createGame, damageBoss, getGameSummary, loadDefaultContent, spawnBoss } from '@hollowhearth/engine';
 import { createHollowhearthServer, type HollowhearthServer } from './index.js';
+import { HollowhearthDatabase } from './db.js';
 
 function emitAck<T = any>(socket: Socket, event: string, payload?: unknown): Promise<T> {
   return new Promise((resolve) => {
@@ -152,5 +154,54 @@ describe('M8 Multiplayer Authoritative Server', () => {
       );
       expect(humanTurn.view.activePlayerId).toBe(created.playerId);
     }
+  });
+
+  it('persists historical scoring, explorer profiles, bestiary discoveries, redacted replays, and balance telemetry in hollowhearth-db', async () => {
+    const db = new HollowhearthDatabase({ databaseName: 'hollowhearth-db', inMemoryOnly: true });
+    srv = createHollowhearthServer({ db, countdownDurationSeconds: 0 });
+    await new Promise<void>((resolve) => srv!.httpServer.listen(0, resolve));
+    const addr = srv.httpServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+    const baseUrl = `http://localhost:${port}`;
+
+    // Simulate a completed expedition
+    const content = loadDefaultContent();
+    const state = createGame({
+      seed: 'db-history-seed-77',
+      players: [
+        { id: 'p1', name: 'Emmett', characterId: 'aldric_goldvane' },
+        { id: 'p2', name: 'KestrelBot', characterId: 'kestrel_ravenshade' },
+        { id: 'p3', name: 'BrennaBot', characterId: 'brenna_emberleaf' }
+      ],
+      content
+    });
+    spawnBoss(state, content, [], 'test');
+    damageBoss(state, state.players.p1, 999, 'fire', content, [], 'test');
+    const summary = getGameSummary(state);
+
+    const saved = await db.recordCompletedMatch(state, summary, new Set(['p2', 'p3']));
+    expect(saved.seed).toBe('db-history-seed-77');
+    expect(saved.outcome).toBe('explorers_win');
+
+    // Verify all 4 REST endpoints
+    const matchesRes = await fetch(`${baseUrl}/api/history/matches`).then((r) => r.json());
+    expect(matchesRes.ok).toBe(true);
+    expect(matchesRes.database).toBe('hollowhearth-db');
+    expect(matchesRes.matches.length).toBe(1);
+    expect(matchesRes.matches[0].mvpPlayerName).toBe('Emmett');
+
+    const profilesRes = await fetch(`${baseUrl}/api/history/explorers`).then((r) => r.json());
+    expect(profilesRes.profiles.length).toBe(1); // Only human explorer tracked
+    expect(profilesRes.profiles[0].displayName).toBe('Emmett');
+    expect(profilesRes.profiles[0].explorersWins).toBe(1);
+    expect(profilesRes.profiles[0].mvhAwards).toBe(1);
+
+    const bestiaryRes = await fetch(`${baseUrl}/api/history/bestiary`).then((r) => r.json());
+    expect(bestiaryRes.discoveries.some((d: any) => d.category === 'biome' && d.id === 'campsite')).toBe(true);
+    expect(bestiaryRes.discoveries.some((d: any) => d.category === 'boss_part')).toBe(true);
+
+    const telemetryRes = await fetch(`${baseUrl}/api/history/telemetry`).then((r) => r.json());
+    expect(telemetryRes.telemetry.totalMatches).toBe(1);
+    expect(telemetryRes.telemetry.outcomes.explorers_win).toBe(1);
   });
 });

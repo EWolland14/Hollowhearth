@@ -7,6 +7,7 @@ import {
   chooseBotIntent,
   createGame,
   getActivePlayer,
+  getGameSummary,
   getPlayerView,
   isGameEnded,
   loadDefaultContent,
@@ -16,6 +17,7 @@ import {
   type GameState,
   type PlayerIntent
 } from '@hollowhearth/engine';
+import type { HollowhearthDatabase } from './db.js';
 
 export interface LobbyPlayer {
   id: string;
@@ -50,10 +52,12 @@ export interface Room {
   chat: ChatMessage[];
   game: GameState | null;
   seed?: string;
+  matchRecorded?: boolean;
 }
 
 export interface RoomManagerOptions {
   content?: ContentBundle;
+  db?: HollowhearthDatabase;
   countdownDurationSeconds?: number;
   tickIntervalMs?: number;
   botStepIntervalMs?: number;
@@ -71,6 +75,7 @@ function makeRoomCode(): string {
 
 export class RoomManager {
   public readonly content: ContentBundle;
+  public readonly db?: HollowhearthDatabase;
   public readonly rooms = new Map<string, Room>();
   private readonly socketToPlayer = new Map<string, { roomCode: string; playerId: string }>();
   private readonly io: Server;
@@ -81,6 +86,7 @@ export class RoomManager {
   constructor(io: Server, options: RoomManagerOptions = {}) {
     this.io = io;
     this.content = options.content ?? loadDefaultContent();
+    this.db = options.db;
     this.countdownDurationSeconds = options.countdownDurationSeconds ?? 3;
     const intervalMs = options.tickIntervalMs ?? 1000;
     const botMs = options.botStepIntervalMs ?? 650;
@@ -394,6 +400,7 @@ export class RoomManager {
         }
         if (ctx.room.game.phase === 'ended') {
           ctx.room.status = 'ended';
+          this.persistCompletedMatch(ctx.room);
         }
         this.broadcastGameState(ctx.room, res.events);
         ack?.({ ok: true });
@@ -533,8 +540,19 @@ export class RoomManager {
     });
     room.status = 'playing';
     room.countdownSeconds = 0;
+    room.matchRecorded = false;
     this.broadcastLobby(room);
     this.broadcastGameState(room, room.game.log);
+  }
+
+  private persistCompletedMatch(room: Room): void {
+    if (!this.db || !room.game || room.matchRecorded) return;
+    room.matchRecorded = true;
+    const summary = getGameSummary(room.game);
+    const botIds = new Set(room.players.filter((p) => p.isBot).map((p) => p.id));
+    void this.db.recordCompletedMatch(room.game, summary, botIds).catch((err) => {
+      console.error('[hollowhearth-db] Failed to record completed match:', err);
+    });
   }
 
   private onBotTick(): void {
@@ -563,6 +581,7 @@ export class RoomManager {
       }
       if (isGameEnded(room.game)) {
         room.status = 'ended';
+        this.persistCompletedMatch(room);
       }
       this.broadcastGameState(room, res.events);
     }
@@ -581,6 +600,7 @@ export class RoomManager {
         const events = tickTimers(room.game, deltaSeconds, this.content);
         if (room.game.phase === 'ended') {
           room.status = 'ended';
+          this.persistCompletedMatch(room);
         }
         this.broadcastGameState(room, events);
       }

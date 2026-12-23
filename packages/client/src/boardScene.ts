@@ -1,6 +1,6 @@
 // M9: Illustrated Phaser 3 Isometric Board Scene for Hollowhearth.
-// Features hand-textured biome tiles from reference maps, character standees, Boss Titan sprite,
-// smooth movement interpolation, combat slash/floating damage animations, tile slide-in, and ambient embers.
+// Renders hand-textured biome tiles, detailed 3D-painterly sprites for buildings, locations,
+// crystals, small monsters, all 6 character standees, and the Boss Titan with rich animations.
 
 import Phaser from 'phaser';
 import type { ApiContent, ProjectedGameView, ProjectedTile, ToolMode } from './types';
@@ -47,6 +47,65 @@ const BIOME_KEYS = [
   'boss_territory'
 ];
 
+const PROP_ASSETS: Record<string, string> = {
+  prop_crystal: '/assets/props/crystal_cluster.png',
+  prop_artifact_helm: '/assets/props/artifact_helm.png',
+  bld_barricade: '/assets/props/bld_barricade.png',
+  bld_forge_pit: '/assets/props/bld_forge_pit.png',
+  bld_hearth_turret: '/assets/props/bld_hearth_turret.png',
+  bld_ice_wall: '/assets/props/bld_ice_wall.png',
+  loc_campsite: '/assets/props/loc_campsite.png',
+  loc_healing_shrine: '/assets/props/loc_healing_shrine.png',
+  loc_market: '/assets/props/loc_market.png',
+  loc_crystal_mine: '/assets/props/loc_crystal_mine.png',
+  mob_sunken_ruins: '/assets/props/mob_sunken_ruins.png',
+  mob_frozen_span: '/assets/props/mob_frozen_span.png',
+  mob_lava_depths: '/assets/props/mob_lava_depths.png',
+  mob_overgrown_terraces: '/assets/props/mob_overgrown_terraces.png',
+  mob_desert_sands: '/assets/props/mob_desert_sands.png',
+  mob_fallen: '/assets/props/mob_fallen.png'
+};
+
+function buildingTextureKey(buildingId: string): string {
+  switch (buildingId) {
+    case 'forge_pit':
+      return 'bld_forge_pit';
+    case 'hearth_turret':
+      return 'bld_hearth_turret';
+    case 'ice_wall':
+      return 'bld_ice_wall';
+    case 'sun_shade':
+      return 'loc_market';
+    default:
+      return 'bld_barricade';
+  }
+}
+
+function locationTextureKey(locationId: string): string {
+  switch (locationId) {
+    case 'campsite':
+      return 'loc_campsite';
+    case 'healing_shrine':
+      return 'loc_healing_shrine';
+    case 'market':
+      return 'loc_market';
+    case 'crystal_mine':
+      return 'loc_crystal_mine';
+    case 'watchtower':
+      return 'bld_barricade';
+    case 'scriptorium':
+      return 'prop_artifact_helm';
+    default:
+      return 'loc_healing_shrine';
+  }
+}
+
+function monsterTextureKey(mob: { biome?: string; isFallen?: boolean }): string {
+  if (mob.isFallen) return 'mob_fallen';
+  const key = `mob_${mob.biome ?? 'sunken_ruins'}`;
+  return PROP_ASSETS[key] ? key : 'mob_sunken_ruins';
+}
+
 export interface BoardCallbacks {
   onTileClick: (x: number, y: number) => void;
   onMonsterClick: (monsterId: string, x: number, y: number) => void;
@@ -74,15 +133,18 @@ export class HollowhearthBoardScene extends Phaser.Scene {
 
   private tileLayer!: Phaser.GameObjects.Container;
   private propGfx!: Phaser.GameObjects.Graphics;
+  private propSpriteLayer!: Phaser.GameObjects.Container;
   private entityLayer!: Phaser.GameObjects.Container;
   private overlayGfx!: Phaser.GameObjects.Graphics;
   private fxLayer!: Phaser.GameObjects.Container;
   private ambientLayer!: Phaser.GameObjects.Container;
 
   private tileSprites = new Map<string, Phaser.GameObjects.Image>();
+  private propSprites = new Map<string, Phaser.GameObjects.Image>();
   private entitySprites = new Map<string, Phaser.GameObjects.Image>();
   private entityLabels = new Map<string, Phaser.GameObjects.Text>();
   private propLabels: Phaser.GameObjects.Text[] = [];
+  private ghostSprite: Phaser.GameObjects.Image | null = null;
   private ambientSparks: Array<{ obj: Phaser.GameObjects.Arc; vx: number; vy: number; baseAlpha: number }> = [];
 
   private smoothPositions = new Map<string, SmoothPos>();
@@ -115,6 +177,10 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       this.load.image(`char_${cid}`, `/assets/chars/${cid}.png`);
     }
     this.load.image('boss_titan', '/assets/boss_titan.png');
+
+    for (const [key, url] of Object.entries(PROP_ASSETS)) {
+      this.load.image(key, url);
+    }
   }
 
   public create(): void {
@@ -124,12 +190,15 @@ export class HollowhearthBoardScene extends Phaser.Scene {
 
     this.tileLayer = this.add.container(0, 0);
     this.propGfx = this.add.graphics();
+    this.propSpriteLayer = this.add.container(0, 0);
     this.entityLayer = this.add.container(0, 0);
     this.overlayGfx = this.add.graphics();
     this.fxLayer = this.add.container(0, 0);
     this.ambientLayer = this.add.container(0, 0).setScrollFactor(0);
 
-    // Spawn subtle ambient floating embers/motes across screen
+    this.ghostSprite = this.add.image(0, 0, 'bld_barricade').setOrigin(0.5, 0.84).setVisible(false);
+    this.fxLayer.add(this.ghostSprite);
+
     for (let i = 0; i < 24; i++) {
       const spark = this.add.circle(
         Phaser.Math.Between(0, window.innerWidth),
@@ -225,7 +294,6 @@ export class HollowhearthBoardScene extends Phaser.Scene {
 
     const now = performance.now();
     if (view) {
-      // Detect newly explored tiles for slide-in tween + dust burst
       if (this.previouslyExplored.size > 0) {
         for (const tile of view.tiles) {
           if (tile.explored && !this.previouslyExplored.has(tile.key)) {
@@ -236,18 +304,10 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
       this.previouslyExplored = new Set(view.tiles.filter((t) => t.explored).map((t) => t.key));
 
-      // Track smooth movement interpolation for players, monsters, and Boss
-      for (const p of view.players) {
-        this.trackMove(`p_${p.id}`, p.position, now, 260);
-      }
-      for (const m of view.monsters) {
-        this.trackMove(`m_${m.id}`, m.position, now, 240);
-      }
-      if (view.boss.spawned && view.boss.position) {
-        this.trackMove('boss', view.boss.position, now, 340);
-      }
+      for (const p of view.players) this.trackMove(`p_${p.id}`, p.position, now, 260);
+      for (const m of view.monsters) this.trackMove(`m_${m.id}`, m.position, now, 240);
+      if (view.boss.spawned && view.boss.position) this.trackMove('boss', view.boss.position, now, 340);
 
-      // Smoothly pan camera to follow active character on turn switch
       if (view.activePlayerId !== this.lastActivePlayerId && this.assetsReady) {
         this.lastActivePlayerId = view.activePlayerId;
         const active = view.players.find((p) => p.id === view.activePlayerId);
@@ -257,7 +317,6 @@ export class HollowhearthBoardScene extends Phaser.Scene {
         }
       }
 
-      // Gradual lighting & atmospheric palette shift
       if (this.cameras?.main) {
         const bg = view.boss.spawned
           ? view.boss.halfHealthTransformed
@@ -323,8 +382,7 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       this.cameras.main.flash(360, 235, 95, 55);
     } else if (kind === 'combat' && coord) {
       const iso = this.gridToIso(coord.x, coord.y);
-      // Crescent slash + glowing impact ring
-      const ring = this.add.circle(iso.x, iso.y - 16, 12, 0xffd166, 0.78);
+      const ring = this.add.circle(iso.x, iso.y - 18, 12, 0xffd166, 0.78);
       ring.setStrokeStyle(3, 0xffffff, 0.95);
       this.fxLayer.add(ring);
       this.tweens.add({
@@ -336,15 +394,14 @@ export class HollowhearthBoardScene extends Phaser.Scene {
         onComplete: () => ring.destroy()
       });
 
-      // Spark particles bursting outward
       for (let i = 0; i < 8; i++) {
         const angle = (Math.PI * 2 * i) / 8 + Math.random() * 0.3;
-        const p = this.add.circle(iso.x, iso.y - 16, 3, 0xffb74d, 0.95);
+        const p = this.add.circle(iso.x, iso.y - 18, 3, 0xffb74d, 0.95);
         this.fxLayer.add(p);
         this.tweens.add({
           targets: p,
-          x: iso.x + Math.cos(angle) * 34,
-          y: iso.y - 16 + Math.sin(angle) * 24,
+          x: iso.x + Math.cos(angle) * 36,
+          y: iso.y - 18 + Math.sin(angle) * 24,
           alpha: 0,
           scale: 0.2,
           duration: 340,
@@ -353,7 +410,7 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
 
       if (floatingText) {
-        this.spawnFloatingText(iso.x, iso.y - 44, floatingText, color);
+        this.spawnFloatingText(iso.x, iso.y - 48, floatingText, color);
       }
     }
   }
@@ -477,7 +534,7 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
       if (tile.isCliff || tile.isWall) lines.push('Blocks movement and line of sight');
       if (tile.isDangerousVisible) lines.push('Dangerous ground (2 damage)');
-      if (tile.hasCrystal) lines.push('Crystal vein (harvest for Arcs)');
+      if (tile.hasCrystal) lines.push('Amethyst Crystal (harvest for Arcs)');
       if (tile.isBossTerritory) lines.push('Boss Territory');
       this.callbacks.onHoverInfo({
         title: `Tile (${tile.x}, ${tile.y})`,
@@ -528,22 +585,18 @@ export class HollowhearthBoardScene extends Phaser.Scene {
     this.callbacks.onTileClick(grid.x, grid.y);
   }
 
-  /** Synchronize persistent Phaser Image sprites for tiles, player standees, and Boss Titan. */
   private syncSprites(): void {
     if (!this.view) return;
 
     const sortedTiles = [...this.view.tiles].sort((a, b) => a.x + a.y - (b.x + b.y));
-    const activeTileKeys = new Set<string>();
+    const activePropKeys = new Set<string>();
 
     for (let i = 0; i < sortedTiles.length; i++) {
       const tile = sortedTiles[i];
-      activeTileKeys.add(tile.key);
-
       let texKey = tile.isBossTerritory ? 'tile_boss_fog' : 'tile_fog';
       if (tile.explored) {
         const bKey = tile.isBossTerritory ? 'boss_territory' : tile.biome;
-        const variant = hashTileVariant(tile.x, tile.y);
-        texKey = `tile_${bKey}_${variant}`;
+        texKey = `tile_${bKey}_${hashTileVariant(tile.x, tile.y)}`;
       }
 
       let spr = this.tileSprites.get(tile.key);
@@ -556,10 +609,61 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
       spr.setScale(TILE_W / 120);
       spr.setDepth(i);
+
+      if (!tile.explored) continue;
+
+      // Illustrated Location landmark sprite
+      if (tile.locationId) {
+        const pKey = `loc_${tile.key}`;
+        activePropKeys.add(pKey);
+        const lTex = locationTextureKey(tile.locationId);
+        let pSpr = this.propSprites.get(pKey);
+        if (!pSpr) {
+          pSpr = this.add.image(0, 0, lTex).setOrigin(0.5, 0.78);
+          this.propSpriteLayer.add(pSpr);
+          this.propSprites.set(pKey, pSpr);
+        } else if (pSpr.texture.key !== lTex) {
+          pSpr.setTexture(lTex);
+        }
+      }
+
+      // Illustrated Building sprite (stages 1-3)
+      if (tile.building) {
+        const bKey = `bld_${tile.key}`;
+        activePropKeys.add(bKey);
+        const bTex = buildingTextureKey(tile.building.buildingId);
+        let bSpr = this.propSprites.get(bKey);
+        if (!bSpr) {
+          bSpr = this.add.image(0, 0, bTex).setOrigin(0.5, 0.85);
+          this.propSpriteLayer.add(bSpr);
+          this.propSprites.set(bKey, bSpr);
+        } else if (bSpr.texture.key !== bTex) {
+          bSpr.setTexture(bTex);
+        }
+      }
+
+      // Illustrated Amethyst Crystal Cluster sprite
+      if (tile.hasCrystal) {
+        const cKey = `crys_${tile.key}`;
+        activePropKeys.add(cKey);
+        let cSpr = this.propSprites.get(cKey);
+        if (!cSpr) {
+          cSpr = this.add.image(0, 0, 'prop_crystal').setOrigin(0.5, 0.85);
+          this.propSpriteLayer.add(cSpr);
+          this.propSprites.set(cKey, cSpr);
+        }
+      }
     }
     this.tileLayer.sort('depth');
 
-    // Sync Character Standee sprites
+    for (const [k, spr] of this.propSprites.entries()) {
+      if (!activePropKeys.has(k)) {
+        spr.destroy();
+        this.propSprites.delete(k);
+      }
+    }
+
+    // Sync Character Standees, Illustrated Monsters, and Boss Titan
     const activeEntityKeys = new Set<string>();
     for (const p of this.view.players) {
       const key = `p_${p.id}`;
@@ -591,7 +695,36 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
     }
 
-    // Sync Boss Titan Standee sprite
+    for (const mob of this.view.monsters) {
+      const key = `m_${mob.id}`;
+      activeEntityKeys.add(key);
+      const mTex = monsterTextureKey(mob);
+      let spr = this.entitySprites.get(key);
+      if (!spr) {
+        spr = this.add.image(0, 0, mTex).setOrigin(0.5, 0.9);
+        this.entityLayer.add(spr);
+        this.entitySprites.set(key, spr);
+      } else if (spr.texture.key !== mTex) {
+        spr.setTexture(mTex);
+      }
+
+      let lbl = this.entityLabels.get(key);
+      if (!lbl) {
+        lbl = this.add
+          .text(0, 0, '', {
+            fontFamily: 'JetBrains Mono, monospace',
+            fontSize: '10.5px',
+            fontStyle: 'bold',
+            color: '#ffd9d9',
+            stroke: '#0c0810',
+            strokeThickness: 3.5
+          })
+          .setOrigin(0.5, 1);
+        this.entityLayer.add(lbl);
+        this.entityLabels.set(key, lbl);
+      }
+    }
+
     if (this.view.boss.spawned && !this.view.boss.defeated && this.view.boss.position) {
       activeEntityKeys.add('boss');
       let bSpr = this.entitySprites.get('boss');
@@ -617,7 +750,6 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
     }
 
-    // Remove stale sprites
     for (const [key, spr] of this.entitySprites.entries()) {
       if (!activeEntityKeys.has(key)) {
         spr.destroy();
@@ -654,84 +786,74 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
 
       if (tile.explored) {
-        this.drawTileProps(tile, iso.x, iso.y + slideY, time);
+        this.positionAndDrawTileProps(tile, iso.x, iso.y + slideY, time);
       }
     }
+    this.propSpriteLayer.sort('depth');
 
-    // Hover highlight diamond
+    // Hover highlight & illustrated Ghost Building Preview
+    if (this.ghostSprite) this.ghostSprite.setVisible(false);
     if (this.hoveredTile) {
       const hPos = this.gridToIso(this.hoveredTile.x, this.hoveredTile.y);
       this.drawDiamond(this.overlayGfx, hPos.x, hPos.y, TILE_W / 2 - 2, TILE_H / 2 - 1, 0xf3d285, 0.14, 0xf3d285, 0.9, 2.2);
 
-      // Ghost building preview
-      if (this.toolMode.kind === 'build') {
+      if (this.toolMode.kind === 'build' && this.ghostSprite) {
         const hTile = this.view.tiles.find(
           (t) => t.x === this.hoveredTile!.x && t.y === this.hoveredTile!.y
         );
         if (hTile && hTile.explored) {
-          this.overlayGfx.fillStyle(0x4cc382, 0.36);
-          this.overlayGfx.lineStyle(2.5, 0x8ef5ba, 0.95);
-          this.overlayGfx.fillRoundedRect(hPos.x - 18, hPos.y - 34, 36, 30, 5);
-          this.overlayGfx.strokeRoundedRect(hPos.x - 18, hPos.y - 34, 36, 30, 5);
+          const gTex = buildingTextureKey(this.toolMode.buildingId);
+          this.ghostSprite.setTexture(gTex);
+          this.ghostSprite.setPosition(hPos.x, hPos.y + 8);
+          this.ghostSprite.setScale(58 / Math.max(1, this.ghostSprite.height));
+          this.ghostSprite.setTint(0x7ef5b5);
+          this.ghostSprite.setAlpha(0.62);
+          this.ghostSprite.setVisible(true);
         }
       }
     }
 
-    // Boss planned next move highlight (Corin Eagle Sight or Stage 3 Lookout)
     if (this.view.boss.plannedNextMove) {
       const bp = this.gridToIso(this.view.boss.plannedNextMove.x, this.view.boss.plannedNextMove.y);
       this.drawDiamond(this.overlayGfx, bp.x, bp.y, TILE_W / 2 - 5, TILE_H / 2 - 3, 0xe04545, 0.24, 0xff7575, 0.95, 2.5);
     }
 
-    // Render Small Monsters with illustrated dark-fantasy tokens & hover health bars
+    // Position Illustrated Small Monsters
     for (const mob of this.view.monsters) {
       const pos = this.getInterpolatedIso(`m_${mob.id}`, mob.position, now);
-      const bob = Math.sin(time * 0.005 + mob.position.x) * 2.5;
+      const bob = Math.sin(time * 0.0046 + mob.position.x) * 2.4;
       const mx = pos.x;
       const my = pos.y + pos.hopY;
 
-      // Ground shadow
-      this.overlayGfx.fillStyle(0x000000, 0.48);
-      this.overlayGfx.fillEllipse(mx, pos.y + 6, 36, 15);
+      this.overlayGfx.fillStyle(0x000000, 0.5);
+      this.overlayGfx.fillEllipse(mx, pos.y + 5, 38, 15);
+      this.overlayGfx.lineStyle(2, mob.isFallen ? 0xc084fc : 0xe04545, 0.85);
+      this.overlayGfx.strokeEllipse(mx, pos.y + 4, 34, 14);
 
-      // Token body with carved crimson/violet crest
-      const fillCol = mob.isFallen ? 0x7c3aed : 0xb92b2b;
-      const rimCol = mob.isFallen ? 0xd8b4fe : 0xff9e7d;
-      this.overlayGfx.fillStyle(fillCol, 1);
-      this.overlayGfx.lineStyle(3, 0x110c14, 1);
-      this.overlayGfx.fillCircle(mx, my - 16 + bob, 16);
-      this.overlayGfx.strokeCircle(mx, my - 16 + bob, 16);
-      this.overlayGfx.lineStyle(1.5, rimCol, 0.9);
-      this.overlayGfx.strokeCircle(mx, my - 16 + bob, 12.5);
+      const mSpr = this.entitySprites.get(`m_${mob.id}`);
+      if (mSpr) {
+        const targetH = mob.maxHealth >= 7 ? 74 : 62;
+        mSpr.setPosition(mx, my + bob + 4);
+        mSpr.setScale(targetH / Math.max(1, mSpr.height));
+        mSpr.setDepth(pos.y + 95);
+      }
 
-      // Horned skull/fang motif inside token
-      this.overlayGfx.fillStyle(0xfff3e0, 0.95);
-      this.overlayGfx.fillCircle(mx - 4.5, my - 18 + bob, 2.3);
-      this.overlayGfx.fillCircle(mx + 4.5, my - 18 + bob, 2.3);
-      this.overlayGfx.fillTriangle(mx - 6, my - 27 + bob, mx - 12, my - 35 + bob, mx - 2, my - 29 + bob);
-      this.overlayGfx.fillTriangle(mx + 6, my - 27 + bob, mx + 12, my - 35 + bob, mx + 2, my - 29 + bob);
-
-      // Health bar above monster
+      const barY = my + bob - (mob.maxHealth >= 7 ? 76 : 64);
       const pct = Math.max(0, mob.health / Math.max(1, mob.maxHealth));
       this.overlayGfx.fillStyle(0x110d16, 0.94);
-      this.overlayGfx.fillRect(mx - 20, my - 44 + bob, 40, 7);
-      this.overlayGfx.fillStyle(0xe04545, 1);
-      this.overlayGfx.fillRect(mx - 19, my - 43 + bob, 38 * pct, 5);
+      this.overlayGfx.fillRect(mx - 22, barY, 44, 7);
+      this.overlayGfx.fillStyle(mob.isFallen ? 0xa855f7 : 0xe04545, 1);
+      this.overlayGfx.fillRect(mx - 21, barY + 1, 42 * pct, 5);
 
-      const mLbl = this.add
-        .text(mx, my - 52 + bob, `${mob.name.split(' ')[0]} ${mob.health}/${mob.maxHealth}`, {
-          fontFamily: 'JetBrains Mono, monospace',
-          fontSize: '10.5px',
-          fontStyle: 'bold',
-          color: '#ffd9d9',
-          stroke: '#0c0810',
-          strokeThickness: 3.5
-        })
-        .setOrigin(0.5);
-      this.propLabels.push(mLbl);
+      const mLbl = this.entityLabels.get(`m_${mob.id}`);
+      if (mLbl) {
+        mLbl.setText(`${mob.name.split(' ')[0]} ${mob.health}/${mob.maxHealth}`);
+        mLbl.setPosition(mx, barY - 3);
+        mLbl.setDepth(pos.y + 96);
+      }
     }
 
-    // Position Character Standees (offset cleanly if sharing a tile)
+    // Position Character Standees
     const tileBuckets = new Map<string, number>();
     for (const p of this.view.players) {
       const bKey = `${p.position.x},${p.position.y}`;
@@ -739,7 +861,7 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       tileBuckets.set(bKey, idx + 1);
 
       const pos = this.getInterpolatedIso(`p_${p.id}`, p.position, now);
-      const ox = idx === 0 ? 0 : (idx % 2 === 1 ? -1 : 1) * 18;
+      const ox = idx === 0 ? 0 : (idx % 2 === 1 ? -1 : 1) * 19;
       const oy = idx > 1 ? 10 : 0;
       const px = pos.x + ox;
       const py = pos.y + oy;
@@ -749,15 +871,13 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       const accent = hexToInt(charDef?.accentColor ?? '#d4a653');
       const isActive = p.id === this.view.activePlayerId && !p.eliminated;
 
-      // Ground pedestal base + drop shadow
-      this.overlayGfx.fillStyle(0x000000, 0.52);
+      this.overlayGfx.fillStyle(0x000000, 0.54);
       this.overlayGfx.fillEllipse(px, py + 4, 36, 15);
       this.overlayGfx.fillStyle(accent, 0.9);
       this.overlayGfx.lineStyle(2, 0x110d16, 1);
       this.overlayGfx.fillEllipse(px, py + 2, 28, 12);
       this.overlayGfx.strokeEllipse(px, py + 2, 28, 12);
 
-      // Active turn glowing 45-second timer ring around active character
       if (isActive) {
         const pct = Math.max(0, Math.min(1, this.view.timers.turnSecondsRemaining / 45));
         this.overlayGfx.lineStyle(3.5, 0xf3d285, 0.96);
@@ -766,7 +886,6 @@ export class HollowhearthBoardScene extends Phaser.Scene {
         this.overlayGfx.strokePath();
       }
 
-      // Secret crimson Traitor aura ring (only visible to traitor or after discovery)
       if (p.traitorBorderTint || p.traitorRevealed) {
         this.overlayGfx.lineStyle(2.5, 0xef4444, 0.95);
         this.overlayGfx.strokeEllipse(px, py + 2, 34, 15);
@@ -774,10 +893,9 @@ export class HollowhearthBoardScene extends Phaser.Scene {
 
       const spr = this.entitySprites.get(`p_${p.id}`);
       if (spr) {
-        const targetH = 68;
-        const scale = targetH / Math.max(1, spr.height);
+        const targetH = 72;
         spr.setPosition(px, py + pos.hopY + bob + 2);
-        spr.setScale(scale);
+        spr.setScale(targetH / Math.max(1, spr.height));
         spr.setAngle(p.eliminated ? 84 : 0);
         spr.setAlpha(p.eliminated ? 0.5 : 1);
         spr.setDepth(py + 100);
@@ -787,7 +905,7 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       if (lbl) {
         lbl.setText(`${p.name.slice(0, 10)} ${p.health}/${p.maxHealth}${p.isWizard ? ' ★' : ''}`);
         lbl.setColor(p.id === this.view.viewerId ? '#ffe599' : '#f3eee5');
-        lbl.setPosition(px, py + pos.hopY + bob - 68);
+        lbl.setPosition(px, py + pos.hopY + bob - 72);
         lbl.setDepth(py + 101);
       }
     }
@@ -798,7 +916,6 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       const pulse = Math.sin(time * 0.004) * 3;
       const transformed = this.view.boss.halfHealthTransformed;
 
-      // Ground dark-arcane boss aura
       this.overlayGfx.fillStyle(transformed ? 0xdc2626 : 0x7c3aed, 0.34);
       this.overlayGfx.fillEllipse(pos.x, pos.y + 6, transformed ? 76 : 62, transformed ? 34 : 26);
       this.overlayGfx.lineStyle(3, transformed ? 0xffb703 : 0xf43f5e, 0.95);
@@ -806,7 +923,7 @@ export class HollowhearthBoardScene extends Phaser.Scene {
 
       const bSpr = this.entitySprites.get('boss');
       if (bSpr) {
-        const targetH = transformed ? 114 : 98;
+        const targetH = transformed ? 118 : 102;
         bSpr.setPosition(pos.x, pos.y + pos.hopY + pulse + 6);
         bSpr.setScale(targetH / Math.max(1, bSpr.height));
         bSpr.setTint(transformed ? 0xffc6b8 : 0xffffff);
@@ -816,7 +933,7 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       const bLbl = this.entityLabels.get('boss');
       if (bLbl) {
         bLbl.setText(`${this.view.boss.name} (${this.view.boss.health}/${this.view.boss.maxHealth})`);
-        bLbl.setPosition(pos.x, pos.y + pos.hopY + pulse - (transformed ? 116 : 100));
+        bLbl.setPosition(pos.x, pos.y + pos.hopY + pulse - (transformed ? 120 : 104));
         bLbl.setDepth(pos.y + 151);
       }
     }
@@ -824,23 +941,82 @@ export class HollowhearthBoardScene extends Phaser.Scene {
     this.entityLayer.sort('depth');
   }
 
-  private drawTileProps(tile: ProjectedTile, cx: number, cy: number, time: number): void {
-    // Campsite roaring animated fire pit on (0,0)
-    if (tile.locationId === 'campsite') {
-      const flick = Math.sin(time * 0.015) * 3;
-      this.propGfx.fillStyle(0xff9c2a, 0.24 + Math.sin(time * 0.01) * 0.05);
-      this.propGfx.fillEllipse(cx, cy, 74, 36);
-      this.propGfx.fillStyle(0x4a3f38, 1);
-      this.propGfx.lineStyle(2, 0x120f16, 1);
-      this.propGfx.fillEllipse(cx, cy + 2, 34, 16);
-      this.propGfx.strokeEllipse(cx, cy + 2, 34, 16);
-      this.propGfx.fillStyle(0xf97316, 0.95);
-      this.propGfx.fillTriangle(cx - 10, cy + 2, cx, cy - 18 - flick, cx + 10, cy + 2);
-      this.propGfx.fillStyle(0xfef08a, 0.95);
-      this.propGfx.fillTriangle(cx - 5, cy + 2, cx, cy - 10 - flick * 0.6, cx + 5, cy + 2);
+  private positionAndDrawTileProps(tile: ProjectedTile, cx: number, cy: number, time: number): void {
+    // Location landmark sprite + subtle glow
+    if (tile.locationId) {
+      const lSpr = this.propSprites.get(`loc_${tile.key}`);
+      if (lSpr) {
+        const isCamp = tile.locationId === 'campsite';
+        const targetH = isCamp ? 54 : 56;
+        lSpr.setPosition(cx, cy + (isCamp ? 14 : 6));
+        lSpr.setScale(targetH / Math.max(1, lSpr.height));
+        lSpr.setDepth(cy + 10);
+      }
+      if (tile.locationId === 'campsite') {
+        const flick = Math.sin(time * 0.015) * 3;
+        this.propGfx.fillStyle(0xff9c2a, 0.22 + Math.sin(time * 0.01) * 0.05);
+        this.propGfx.fillEllipse(cx, cy, 82, 40);
+        this.propGfx.fillStyle(0xfef08a, 0.85);
+        this.propGfx.fillTriangle(cx - 5, cy - 2, cx, cy - 16 - flick, cx + 5, cy - 2);
+      } else {
+        const tagMap: Record<string, string> = {
+          healing_shrine: 'SHRINE',
+          market: 'MARKET',
+          watchtower: 'TOWER',
+          crystal_mine: 'MINE',
+          scriptorium: 'SCRIPTORIUM'
+        };
+        const locLbl = this.add
+          .text(cx, cy + 16, tagMap[tile.locationId] ?? tile.locationId.toUpperCase(), {
+            fontFamily: 'Cinzel, serif',
+            fontSize: '9.5px',
+            fontStyle: 'bold',
+            color: '#f3d285',
+            backgroundColor: 'rgba(15,12,20,0.82)',
+            padding: { x: 4, y: 2 }
+          })
+          .setOrigin(0.5);
+        this.propLabels.push(locLbl);
+      }
     }
 
-    // Elevated isometric cliff spire / ruin wall matching reference maps
+    // Illustrated Building sprite (scales & glows by Stage 1..3)
+    if (tile.building) {
+      const bSpr = this.propSprites.get(`bld_${tile.key}`);
+      if (bSpr) {
+        const targetH = 48 + tile.building.stage * 9;
+        bSpr.setPosition(cx, cy + 8);
+        bSpr.setScale(targetH / Math.max(1, bSpr.height));
+        bSpr.setTint(tile.building.stage === 3 ? 0xd9fff8 : tile.building.stage === 2 ? 0xfff0c2 : 0xffffff);
+        bSpr.setDepth(cy + 20);
+      }
+      const bLbl = this.add
+        .text(cx, cy - 42 - tile.building.stage * 8, `${tile.building.buildingId.slice(0, 4).toUpperCase()} S${tile.building.stage}`, {
+          fontFamily: 'JetBrains Mono, monospace',
+          fontSize: '9.5px',
+          fontStyle: 'bold',
+          color: '#fff6da',
+          stroke: '#0d0a12',
+          strokeThickness: 3
+        })
+        .setOrigin(0.5);
+      this.propLabels.push(bLbl);
+    }
+
+    // Illustrated Amethyst Crystal Cluster sprite with subtle breathing glow
+    if (tile.hasCrystal) {
+      const cSpr = this.propSprites.get(`crys_${tile.key}`);
+      if (cSpr) {
+        const pulse = 1 + Math.sin(time * 0.005 + tile.x) * 0.04;
+        cSpr.setPosition(cx + 16, cy + 4);
+        cSpr.setScale((38 / Math.max(1, cSpr.height)) * pulse);
+        cSpr.setDepth(cy + 15);
+      }
+      this.propGfx.fillStyle(0xa855f7, 0.22 + Math.sin(time * 0.006 + tile.y) * 0.08);
+      this.propGfx.fillEllipse(cx + 16, cy + 2, 28, 12);
+    }
+
+    // Elevated cliffs / walls
     if (tile.isCliff || tile.isWall) {
       const rockMain = tile.biome === 'frozen_span' ? 0x628fa3 : tile.isWall ? 0x5c5b58 : 0x4b434d;
       const rockDark = tile.biome === 'frozen_span' ? 0x3b6073 : 0x2c2730;
@@ -865,7 +1041,6 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       this.propGfx.fillTriangle(cx - 18, cy - 30, cx + 2, cy - 36, cx - 2, cy - 16);
     }
 
-    // Visible dangerous cracks (jagged dark chasm / glowing lava fissure)
     if (tile.isDangerousVisible) {
       const crackColor = tile.biome === 'lava_depths' ? 0xff6b2b : 0x180f18;
       this.propGfx.lineStyle(3.5, crackColor, 0.95);
@@ -874,17 +1049,6 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       this.propGfx.lineStyle(1.4, 0xf05252, 0.9);
       this.propGfx.lineBetween(cx - 16, cy - 5, cx - 2, cy + 2);
       this.propGfx.lineBetween(cx - 2, cy + 2, cx + 14, cy - 4);
-    }
-
-    // Crystal cluster decor
-    if (tile.hasCrystal) {
-      const pulse = 0.78 + Math.sin(time * 0.006 + tile.x) * 0.2;
-      this.propGfx.fillStyle(0x38bdf8, pulse);
-      this.propGfx.lineStyle(1.6, 0xe0f2fe, 0.95);
-      this.propGfx.fillTriangle(cx + 16, cy - 18, cx + 9, cy + 2, cx + 23, cy + 2);
-      this.propGfx.strokeTriangle(cx + 16, cy - 18, cx + 9, cy + 2, cx + 23, cy + 2);
-      this.propGfx.fillTriangle(cx + 24, cy - 11, cx + 19, cy + 3, cx + 29, cy + 3);
-      this.propGfx.strokeTriangle(cx + 24, cy - 11, cx + 19, cy + 3, cx + 29, cy + 3);
     }
 
     if (tile.hasRubble) {
@@ -897,54 +1061,6 @@ export class HollowhearthBoardScene extends Phaser.Scene {
     if (tile.barrier) {
       this.propGfx.lineStyle(3, 0x74c2f7, 0.95);
       this.propGfx.strokeEllipse(cx, cy - 2, 54, 26);
-    }
-
-    // 3-Stage Architectural Buildings
-    if (tile.building) {
-      const stageColors = [0xc9935a, 0xe8c170, 0x3ec4b6];
-      const stageH = 16 + tile.building.stage * 9;
-      const bColor = stageColors[tile.building.stage - 1] ?? 0xc9935a;
-      this.propGfx.fillStyle(bColor, 0.96);
-      this.propGfx.lineStyle(2.2, 0x141019, 1);
-      this.propGfx.fillRoundedRect(cx - 17, cy - stageH, 34, stageH, 4);
-      this.propGfx.strokeRoundedRect(cx - 17, cy - stageH, 34, stageH, 4);
-      // Crenellations on roof
-      this.propGfx.fillStyle(0x1b1724, 0.55);
-      this.propGfx.fillRect(cx - 13, cy - stageH + 4, 26, 4);
-
-      const bLbl = this.add
-        .text(cx, cy - stageH - 9, `${tile.building.buildingId.slice(0, 4).toUpperCase()} S${tile.building.stage}`, {
-          fontFamily: 'JetBrains Mono, monospace',
-          fontSize: '9.5px',
-          fontStyle: 'bold',
-          color: '#fff6da',
-          stroke: '#0d0a12',
-          strokeThickness: 3
-        })
-        .setOrigin(0.5);
-      this.propLabels.push(bLbl);
-    }
-
-    // Non-campsite Locations (carved golden emblem pill)
-    if (tile.locationId && tile.locationId !== 'campsite') {
-      const tagMap: Record<string, string> = {
-        healing_shrine: 'SHRINE',
-        market: 'MARKET',
-        watchtower: 'TOWER',
-        crystal_mine: 'MINE',
-        scriptorium: 'SCRIPTORIUM'
-      };
-      const locLbl = this.add
-        .text(cx, cy + 12, tagMap[tile.locationId] ?? tile.locationId.toUpperCase(), {
-          fontFamily: 'Cinzel, serif',
-          fontSize: '9.5px',
-          fontStyle: 'bold',
-          color: '#f3d285',
-          backgroundColor: 'rgba(15,12,20,0.78)',
-          padding: { x: 4, y: 2 }
-        })
-        .setOrigin(0.5);
-      this.propLabels.push(locLbl);
     }
 
     if (this.colorBlindMode) {

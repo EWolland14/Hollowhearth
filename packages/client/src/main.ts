@@ -69,6 +69,16 @@ class HollowhearthApp {
   private toolMode: ToolMode = { kind: 'move' };
   private showSettings = false;
   private showHowToPlay = false;
+  private showChronicles = false;
+  private chroniclesTab: 'history' | 'careers' | 'codex' | 'balance' = 'history';
+  private chroniclesData: {
+    database: string;
+    backend: string;
+    matches: any[];
+    profiles: any[];
+    discoveries: any[];
+    telemetry: any;
+  } | null = null;
   private inspectedPlayerId: string | null = null;
 
   private errorBanner: string | null = null;
@@ -541,6 +551,9 @@ class HollowhearthApp {
     if (this.showHowToPlay) {
       parts.push(this.renderHowToPlayModal());
     }
+    if (this.showChronicles) {
+      parts.push(this.renderChroniclesModal());
+    }
     if (this.traitorCutscene) {
       parts.push(`
         <div class="modal-backdrop">
@@ -611,6 +624,7 @@ class HollowhearthApp {
             </div>
 
             <div class="row" style="margin-top:6px">
+              <button id="btn-chronicles" style="flex:1">CHRONICLES</button>
               <button id="btn-howto" style="flex:1">GUIDE</button>
               <button id="btn-settings" style="flex:1">SETTINGS</button>
             </div>
@@ -732,6 +746,7 @@ class HollowhearthApp {
             <div class="row" style="margin-top:4px">
               ${lobby.players.length < lobby.maxPlayers ? `<button id="lobby-add-bot">ADD BOT</button>` : ''}
               ${hasBot ? `<button id="lobby-rem-bot">DROP BOT</button>` : ''}
+              <button id="btn-chronicles">CHRONICLES</button>
               <button id="lobby-toggle-chat">CHAT</button>
               <button id="btn-settings">SETTINGS</button>
             </div>
@@ -870,6 +885,7 @@ class HollowhearthApp {
         </div>
 
         <div class="stone-panel hud-pill">
+          <img src="/assets/props/crystal_cluster.png" alt="Arcs" style="width:20px;height:20px;object-fit:contain" />
           <span style="font-size:12px;color:var(--text-muted)">ARCS</span>
           <strong class="num" style="color:#ffd166;font-size:15px">${self?.arcs ?? 0}</strong>
           <span style="font-size:12px;color:var(--text-muted);margin-left:6px">MAGIC</span>
@@ -1241,8 +1257,13 @@ class HollowhearthApp {
     return `
       <div class="modal-backdrop">
         <div class="stone-panel modal-box" style="width:min(780px,95vw)">
-          <h2>${headline}</h2>
-          <p class="flavor-text" style="margin:6px 0">${this.esc(sum.outcomeReason ?? '')} Survived <span class="num">${sum.roundsPlayed}</span> rounds.</p>
+          <div class="row" style="gap:14px;margin-bottom:8px">
+            <img src="/assets/props/artifact_helm.png" alt="Crest" style="width:48px;height:56px;object-fit:contain" />
+            <div>
+              <h2>${headline}</h2>
+              <p class="flavor-text" style="margin:4px 0 0">${this.esc(sum.outcomeReason ?? '')} Survived <span class="num">${sum.roundsPlayed}</span> rounds.</p>
+            </div>
+          </div>
           <table class="summary-table">
             <thead>
               <tr><th>Explorer</th><th>Dealt</th><th>Taken</th><th>Built</th><th>Arcs</th><th>Cards</th><th>Items</th><th>Turns</th></tr>
@@ -1304,6 +1325,203 @@ class HollowhearthApp {
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12.5px">
             ${KEYBOARD_SHORTCUTS.map((s) => `<div><strong class="num" style="color:var(--gold-bright)">${this.esc(s.key)}</strong>: ${this.esc(s.label)}</div>`).join('')}
           </div>
+        </div>
+      </div>`;
+  }
+
+  private async openChronicles(): Promise<void> {
+    this.showChronicles = true;
+    this.render();
+    try {
+      const [mRes, pRes, bRes, tRes] = await Promise.all([
+        fetch('/api/history/matches?limit=25').then((r) => r.json()),
+        fetch('/api/history/explorers?limit=30').then((r) => r.json()),
+        fetch('/api/history/bestiary').then((r) => r.json()),
+        fetch('/api/history/telemetry').then((r) => r.json())
+      ]);
+      this.chroniclesData = {
+        database: mRes.database ?? 'hollowhearth-db',
+        backend: mRes.backend ?? 'local',
+        matches: mRes.matches ?? [],
+        profiles: pRes.profiles ?? [],
+        discoveries: bRes.discoveries ?? [],
+        telemetry: tRes.telemetry ?? null
+      };
+      this.render();
+    } catch {
+      this.showError('Unable to load expedition chronicles from database.');
+    }
+  }
+
+  private renderChroniclesModal(): string {
+    const data = this.chroniclesData;
+    const tab = this.chroniclesTab;
+
+    let bodyHtml = `<div style="padding:20px;text-align:center;color:var(--text-muted)">Loading Hollowhearth Chronicles...</div>`;
+
+    if (data) {
+      if (tab === 'history') {
+        bodyHtml =
+          data.matches.length === 0
+            ? `<div class="flavor-text" style="padding:18px;text-align:center">No completed expeditions recorded yet. Finish a match to inscribe it into the Chronicles.</div>`
+            : data.matches
+                .map((m) => {
+                  const outcomeLabel =
+                    m.outcome === 'explorers_win'
+                      ? 'Explorers Victory'
+                      : m.outcome === 'traitor_win'
+                        ? 'Traitor Victory'
+                        : 'Monsters Victory';
+                  const outcomeCol =
+                    m.outcome === 'explorers_win' ? '#4cc382' : m.outcome === 'traitor_win' ? '#f06565' : '#f0953c';
+                  const playerRow = (m.players ?? [])
+                    .map(
+                      (p: any) =>
+                        `<span style="font-size:11.5px;padding:2px 7px;border-radius:4px;background:rgba(0,0,0,0.45);border:1px solid var(--border-gold-dim)">${this.esc(
+                          p.name
+                        )} <span class="num" style="color:var(--gold-bright)">${p.stats.damageDealt} DMG</span></span>`
+                    )
+                    .join(' ');
+                  return `
+                    <div style="padding:12px;border:1px solid var(--border-gold-dim);border-radius:8px;margin-bottom:10px;background:rgba(10,8,15,0.52)">
+                      <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                        <div>
+                          <strong style="color:${outcomeCol};font-family:var(--font-heading)">${outcomeLabel}</strong>
+                          <span style="color:var(--text-muted);font-size:12px;margin-left:8px">${this.esc(m.bossName)}</span>
+                        </div>
+                        <div class="row">
+                          <span class="num" style="font-size:12px;color:var(--text-muted)">R${m.roundsPlayed}</span>
+                          <button data-replay-seed="${this.esc(m.seed)}" style="padding:5px 9px;font-size:10.5px">REPLAY SEED</button>
+                        </div>
+                      </div>
+                      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px">
+                        Seed: <span class="num" style="color:var(--text-body)">${this.esc(m.seed)}</span> | MVH: <strong style="color:var(--gold-bright)">${this.esc(m.mvpPlayerName ?? 'None')}</strong>
+                      </div>
+                      <div class="row-wrap">${playerRow}</div>
+                    </div>`;
+                })
+                .join('');
+      } else if (tab === 'careers') {
+        bodyHtml =
+          data.profiles.length === 0
+            ? `<div class="flavor-text" style="padding:18px;text-align:center">Complete a game to begin tracking Explorer Career records.</div>`
+            : `<table class="summary-table">
+                <thead>
+                  <tr><th>Explorer</th><th>Games</th><th>Wins</th><th>MVH</th><th>Wizard</th><th>Total Dmg</th><th>Best Dmg</th><th>Built</th></tr>
+                </thead>
+                <tbody>
+                  ${data.profiles
+                    .map(
+                      (p) => `<tr>
+                        <td><strong>${this.esc(p.displayName)}</strong></td>
+                        <td class="num">${p.matchesPlayed}</td>
+                        <td class="num">${p.explorersWins + p.traitorWins}</td>
+                        <td class="num">${p.mvhAwards}</td>
+                        <td class="num">${p.wizardUnlocks}</td>
+                        <td class="num">${p.totalDamageDealt}</td>
+                        <td class="num">${p.bestDamageInMatch}</td>
+                        <td class="num">${p.totalBuildingsBuilt}</td>
+                      </tr>`
+                    )
+                    .join('')}
+                </tbody>
+              </table>`;
+      } else if (tab === 'codex') {
+        const discMap = new Map<string, any>(data.discoveries.map((d: any) => [`${d.category}:${d.id}`, d]));
+        const allMonsters = this.content?.monsters ?? [];
+        const allBiomes = this.content?.biomes ?? [];
+        bodyHtml = `
+          <h4 style="margin-bottom:8px">Discovered Biomes</h4>
+          <div class="row-wrap" style="margin-bottom:14px">
+            ${allBiomes
+              .map((b) => {
+                const seen = discMap.get(`biome:${b.id}`);
+                return `<div style="padding:7px 10px;border-radius:6px;border:1px solid ${seen ? 'var(--border-gold)' : 'rgba(255,255,255,0.1)'};opacity:${seen ? 1 : 0.45};background:rgba(10,8,15,0.5)">
+                  <strong style="color:${seen ? 'var(--gold-bright)' : 'var(--text-muted)'}">${seen ? this.esc(b.name) : 'Uncharted Biome'}</strong>
+                  ${seen ? `<span class="num" style="font-size:11px;margin-left:6px">x${seen.encounters}</span>` : ''}
+                </div>`;
+              })
+              .join('')}
+          </div>
+          <h4 style="margin-bottom:8px">Bestiary Encounters</h4>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            ${allMonsters
+              .map((m) => {
+                const seen = discMap.get(`monster:${m.id}`);
+                return `<div style="padding:8px 10px;border-radius:6px;border:1px solid ${seen ? 'var(--border-gold-dim)' : 'rgba(255,255,255,0.08)'};opacity:${seen ? 1 : 0.4};background:rgba(10,8,15,0.45)">
+                  <div class="row" style="justify-content:space-between">
+                    <strong style="color:${seen ? 'var(--gold-bright)' : 'var(--text-muted)'}">${seen ? this.esc(m.name) : 'Unknown Creature'}</strong>
+                    ${seen ? `<span class="num" style="font-size:11px">HP ${m.health} | ATK ${m.attack}</span>` : ''}
+                  </div>
+                  <div style="font-size:11.5px;color:var(--text-muted)">${seen ? `Weakness: ${m.weakness.toUpperCase()} | ${this.esc(m.traitDescription)}` : 'Explore deeper to encounter'}</div>
+                </div>`;
+              })
+              .join('')}
+          </div>`;
+      } else if (tab === 'balance' && data.telemetry) {
+        const t = data.telemetry;
+        bodyHtml = `
+          <div class="row-wrap" style="margin-bottom:14px">
+            <div class="stone-panel" style="padding:10px 14px;flex:1">
+              <div style="font-size:11px;color:var(--text-muted)">TOTAL MATCHES</div>
+              <div class="num" style="font-size:22px;color:var(--gold-bright)">${t.totalMatches}</div>
+            </div>
+            <div class="stone-panel" style="padding:10px 14px;flex:1">
+              <div style="font-size:11px;color:var(--text-muted)">AVG ROUNDS</div>
+              <div class="num" style="font-size:22px;color:var(--gold-bright)">${t.avgRounds}</div>
+            </div>
+            <div class="stone-panel" style="padding:10px 14px;flex:1">
+              <div style="font-size:11px;color:var(--text-muted)">TRAITOR RATE</div>
+              <div class="num" style="font-size:22px;color:#f06565">${t.traitorMatchRate}%</div>
+            </div>
+          </div>
+          <div style="margin-bottom:14px;font-size:13px">
+            <strong>Outcomes:</strong>
+            <span class="num" style="color:#4cc382;margin-left:8px">Explorers ${t.outcomes.explorers_win}</span> |
+            <span class="num" style="color:#f06565;margin-left:6px">Traitor ${t.outcomes.traitor_win}</span> |
+            <span class="num" style="color:#f0953c;margin-left:6px">Monsters ${t.outcomes.monsters_win}</span>
+          </div>
+          <h4 style="margin-bottom:6px">Explorer Performance</h4>
+          <table class="summary-table">
+            <thead><tr><th>Character</th><th>Picks</th><th>Win Rate</th><th>Avg Damage</th></tr></thead>
+            <tbody>
+              ${(t.characterStats ?? [])
+                .map(
+                  (c: any) => `<tr>
+                    <td>${this.esc(c.characterId.replace(/_/g, ' '))}</td>
+                    <td class="num">${c.picks}</td>
+                    <td class="num">${c.winRate}%</td>
+                    <td class="num">${c.avgDamage}</td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>`;
+      }
+    }
+
+    return `
+      <div class="modal-backdrop">
+        <div class="stone-panel modal-box" style="width:min(820px,95vw)">
+          <div class="row" style="justify-content:space-between;margin-bottom:12px">
+            <div class="row" style="gap:12px">
+              <img src="/assets/props/artifact_helm.png" alt="Chronicles Crest" style="width:42px;height:48px;object-fit:contain" />
+              <div>
+                <h2>Hollowhearth Chronicles</h2>
+                <div style="font-size:11.5px;color:var(--text-muted)">Database: <span class="num" style="color:var(--gold-heading)">${this.esc(data?.database ?? 'hollowhearth-db')}</span> (${this.esc(data?.backend ?? 'connecting')})</div>
+              </div>
+            </div>
+            <button id="close-chronicles">CLOSE</button>
+          </div>
+
+          <div class="row" style="margin-bottom:14px">
+            <button data-chron-tab="history" class="${tab === 'history' ? 'active-tool' : ''}">HISTORY</button>
+            <button data-chron-tab="careers" class="${tab === 'careers' ? 'active-tool' : ''}">CAREERS</button>
+            <button data-chron-tab="codex" class="${tab === 'codex' ? 'active-tool' : ''}">CODEX</button>
+            <button data-chron-tab="balance" class="${tab === 'balance' ? 'active-tool' : ''}">TELEMETRY</button>
+          </div>
+
+          ${bodyHtml}
         </div>
       </div>`;
   }
@@ -1618,6 +1836,35 @@ class HollowhearthApp {
       this.showSettings = false;
       this.render();
     });
+    byId('btn-chronicles')?.addEventListener('click', () => {
+      void this.openChronicles();
+    });
+    byId('close-chronicles')?.addEventListener('click', () => {
+      this.showChronicles = false;
+      this.render();
+    });
+    this.overlay.querySelectorAll<HTMLElement>('[data-chron-tab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.chroniclesTab = b.dataset.chronTab as 'history' | 'careers' | 'codex' | 'balance';
+        this.render();
+      });
+    });
+    this.overlay.querySelectorAll<HTMLElement>('[data-replay-seed]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const seed = b.dataset.replaySeed!;
+        this.showChronicles = false;
+        this.audio.unlock();
+        this.socket.emit(
+          'room:create',
+          { playerName: this.playerName, maxPlayers: 4, visibility: 'private', withBots: true, autoStart: true, seed },
+          (res: any) => {
+            if (!res?.ok) return this.showError(res?.error || 'Could not launch replay seed.');
+            this.saveSession(res.roomCode, res.playerId, res.sessionToken);
+          }
+        );
+      });
+    });
+
     byId('btn-howto')?.addEventListener('click', () => {
       this.showHowToPlay = true;
       this.render();

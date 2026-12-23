@@ -1,4 +1,4 @@
-// M8: Express + Socket.IO authoritative game server for Hollowhearth.
+// M8: Express + Socket.IO authoritative game server for Hollowhearth with hollowhearth-db persistence.
 
 import http from 'node:http';
 import path from 'node:path';
@@ -9,16 +9,22 @@ import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
 import { loadDefaultContent } from '@hollowhearth/engine';
 import { RoomManager, type RoomManagerOptions } from './roomManager.js';
+import { HollowhearthDatabase, type DatabaseOptions } from './db.js';
+
+export interface HollowhearthServerOptions extends RoomManagerOptions {
+  dbOptions?: DatabaseOptions;
+}
 
 export interface HollowhearthServer {
   app: express.Express;
   httpServer: http.Server;
   io: SocketIOServer;
   rooms: RoomManager;
+  db: HollowhearthDatabase;
   close: () => Promise<void>;
 }
 
-export function createHollowhearthServer(options: RoomManagerOptions = {}): HollowhearthServer {
+export function createHollowhearthServer(options: HollowhearthServerOptions = {}): HollowhearthServer {
   const app = express();
   app.use(cors());
   app.use(express.json());
@@ -29,14 +35,21 @@ export function createHollowhearthServer(options: RoomManagerOptions = {}): Holl
   });
 
   const content = options.content ?? loadDefaultContent();
-  const rooms = new RoomManager(io, { ...options, content });
+  const db = options.db ?? new HollowhearthDatabase(options.dbOptions);
+  const rooms = new RoomManager(io, { ...options, content, db });
 
   io.on('connection', (socket) => {
     rooms.attachSocket(socket);
   });
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, version: content.config.version, rooms: rooms.rooms.size });
+  app.get('/api/health', async (_req, res) => {
+    await db.ready();
+    res.json({
+      ok: true,
+      version: content.config.version,
+      rooms: rooms.rooms.size,
+      database: { name: db.databaseName, backend: db.backend }
+    });
   });
 
   app.get('/api/rooms', (_req, res) => {
@@ -52,6 +65,7 @@ export function createHollowhearthServer(options: RoomManagerOptions = {}): Holl
       items: content.lists.items,
       monsters: content.lists.monsters,
       biomes: content.lists.biomes,
+      bossParts: content.lists.bossParts,
       bossAbilities: content.lists.bossAbilities,
       buildings: content.lists.buildings,
       locations: content.lists.locations,
@@ -60,6 +74,67 @@ export function createHollowhearthServer(options: RoomManagerOptions = {}): Holl
       traitorAbilities: content.lists.traitorAbilities,
       campsiteUpgrades: content.lists.campsiteUpgrades
     });
+  });
+
+  // Historical Scoring & Match Archive
+  app.get('/api/history/matches', async (req, res) => {
+    try {
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 25)));
+      const matches = await db.getRecentMatches(limit);
+      res.json({ ok: true, database: db.databaseName, backend: db.backend, matches });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/history/matches/:matchId', async (req, res) => {
+    try {
+      const match = await db.getMatchById(req.params.matchId);
+      if (!match) return res.status(404).json({ ok: false, error: 'Match not found.' });
+      res.json({ ok: true, match });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  // Explorer Career Chronicles
+  app.get('/api/history/explorers', async (req, res) => {
+    try {
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 30)));
+      const profiles = await db.getExplorerProfiles(limit);
+      res.json({ ok: true, profiles });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/history/explorers/:name', async (req, res) => {
+    try {
+      const profile = await db.getExplorerProfileByKey(req.params.name);
+      res.json({ ok: true, profile });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  // Bestiary & Hollow World Discovery Codex
+  app.get('/api/history/bestiary', async (_req, res) => {
+    try {
+      const discoveries = await db.getBestiaryDiscoveries();
+      res.json({ ok: true, discoveries });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  // Live Balance & Designer Telemetry
+  app.get('/api/history/telemetry', async (_req, res) => {
+    try {
+      const telemetry = await db.getBalanceTelemetry();
+      res.json({ ok: true, telemetry });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
   });
 
   // Serve built frontend bundle if present
@@ -83,10 +158,12 @@ export function createHollowhearthServer(options: RoomManagerOptions = {}): Holl
     httpServer,
     io,
     rooms,
+    db,
     close: async () => {
       rooms.dispose();
       await new Promise<void>((resolve) => io.close(() => resolve()));
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await db.close();
     }
   };
 }
