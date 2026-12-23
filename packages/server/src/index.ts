@@ -65,6 +65,7 @@ export function createHollowhearthServer(options: RoomManagerOptions = {}): Holl
   // Serve built frontend bundle if present
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const clientDistCandidates = [
+    path.resolve(process.cwd(), 'packages/client/dist'),
     path.resolve(__dirname, '../../../client/dist'),
     path.resolve(__dirname, '../../../../../packages/client/dist')
   ];
@@ -95,7 +96,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const port = Number(process.env.PORT ?? 3001);
   const srv = createHollowhearthServer();
-  srv.httpServer.listen(port, () => {
-    console.log(`Hollowhearth authoritative server listening on http://localhost:${port}`);
+  srv.httpServer.listen(port, '0.0.0.0', () => {
+    console.log(`Hollowhearth authoritative server listening on http://0.0.0.0:${port}`);
   });
 }

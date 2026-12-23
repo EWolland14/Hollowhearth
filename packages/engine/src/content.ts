@@ -1,19 +1,19 @@
 // Content loader reading directly from /content/*.json without hardcoding content in code.
 
-import configJson from '../../../content/config.json';
-import charactersJson from '../../../content/characters.json';
-import cardsJson from '../../../content/cards.json';
-import itemsJson from '../../../content/items.json';
-import monstersJson from '../../../content/monsters.json';
-import biomesJson from '../../../content/biomes.json';
-import bossPartsJson from '../../../content/boss-parts.json';
-import bossAbilitiesJson from '../../../content/boss-abilities.json';
-import buildingsJson from '../../../content/buildings.json';
-import locationsJson from '../../../content/locations.json';
-import spellsJson from '../../../content/spells.json';
-import eventsJson from '../../../content/events.json';
-import traitorAbilitiesJson from '../../../content/traitor-abilities.json';
-import campsiteUpgradesJson from '../../../content/campsite-upgrades.json';
+import configJson from '../../../content/config.json' with { type: 'json' };
+import charactersJson from '../../../content/characters.json' with { type: 'json' };
+import cardsJson from '../../../content/cards.json' with { type: 'json' };
+import itemsJson from '../../../content/items.json' with { type: 'json' };
+import monstersJson from '../../../content/monsters.json' with { type: 'json' };
+import biomesJson from '../../../content/biomes.json' with { type: 'json' };
+import bossPartsJson from '../../../content/boss-parts.json' with { type: 'json' };
+import bossAbilitiesJson from '../../../content/boss-abilities.json' with { type: 'json' };
+import buildingsJson from '../../../content/buildings.json' with { type: 'json' };
+import locationsJson from '../../../content/locations.json' with { type: 'json' };
+import spellsJson from '../../../content/spells.json' with { type: 'json' };
+import eventsJson from '../../../content/events.json' with { type: 'json' };
+import traitorAbilitiesJson from '../../../content/traitor-abilities.json' with { type: 'json' };
+import campsiteUpgradesJson from '../../../content/campsite-upgrades.json' with { type: 'json' };
 
 import type {
   BiomeDef,
