@@ -391,6 +391,12 @@ function beginPlayerTurn(state: GameState, content: ContentBundle, events: GameL
   state.pendingExplore = null;
   state.timers.turnSecondsElapsed = 0;
 
+  // Turn-start Arc income (keeps card play and building flowing smoothly)
+  const turnArcs = content.config.game.turnStartArcIncome ?? 0;
+  if (turnArcs > 0 && state.round > 1) {
+    addArcs(state, active, turnArcs, events, 'Turn Income');
+  }
+
   // Brenna's active ability: Verdant Mend — at start of turn, restore 1 health to an adjacent ally
   const charDef = content.characters.get(active.characterId);
   if (charDef?.activeAbility.effect === 'turn_start_heal_adjacent_ally') {
@@ -811,6 +817,10 @@ function handleExplore(
   const revealedTiles = revealTile(state, target);
   player.stats.tilesExplored += revealedTiles.length;
   consumeGeneralAction(player, 'explore');
+  const exploreArcs = content.config.game.exploreArcReward ?? 0;
+  if (exploreArcs > 0) {
+    addArcs(state, player, exploreArcs, events, 'Discovery');
+  }
 
   const revealedTarget = state.tiles[coordKey(target)]!;
   state.pendingExplore = {
@@ -2831,6 +2841,11 @@ export function getPlayerView(
       traitorAbilityId: isSelf && p.isTraitor ? p.traitorAbilityId : null,
       usedSignatureThisTurn: p.usedSignatureThisTurn,
       usedGeneralThisTurn: p.usedGeneralThisTurn,
+      freeMovesUsedThisTurn: p.freeMovesUsedThisTurn,
+      movesRemaining:
+        content.config.game.tbdFreeMovementLimitPerTurn !== null
+          ? Math.max(0, content.config.game.tbdFreeMovementLimitPerTurn - p.freeMovesUsedThisTurn)
+          : null,
       riposteActive: p.riposteActive,
       stealthRounds: isSelf ? p.stealthRounds : 0,
       defenseBonus: p.defenseBonus,

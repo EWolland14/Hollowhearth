@@ -29,8 +29,10 @@
     "traitorSharedPowerBonusMaxHealth": 1,
     "traitorSharedPowerCampsiteHeal": 3,
     "tbdAllowDuplicateAttackWithCard": true,
-    "tbdFreeMovementLimitPerTurn": null,
-    "tbdMonsterArcDrop": 0,
+    "tbdFreeMovementLimitPerTurn": 3,
+    "tbdMonsterArcDrop": 1,
+    "turnStartArcIncome": 1,
+    "exploreArcReward": 1,
     "tbdTraitorWinsIfBossAliveAndExplorersDead": true
   },
   "map": {
@@ -38,11 +40,11 @@
     "initialGridRadius": 1,
     "maxGridRadius": 4,
     "bossTerritoryMinDistance": 3,
-    "dangerousTileBaseChance": 0.18,
+    "dangerousTileBaseChance": 0.16,
     "dangerousTileDamage": 2,
-    "cliffChance": 0.12,
-    "crystalChance": 0.15,
-    "crystalHarvestArcs": 1
+    "cliffChance": 0.11,
+    "crystalChance": 0.16,
+    "crystalHarvestArcs": 2
   },
   "market": {
     "pricesByRarity": {

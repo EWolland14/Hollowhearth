@@ -48,10 +48,14 @@ export interface GameConfig {
     traitorSharedPowerCampsiteHeal: number;
     // TODO(TBD): Confirm whether Attack is the only action type allowed twice per turn with a card.
     tbdAllowDuplicateAttackWithCard: boolean;
-    // TODO(TBD): Confirm whether free movement is unlimited per turn or capped (e.g. 3 tiles).
+    // Movement steps per turn (default 3)
     tbdFreeMovementLimitPerTurn: number | null;
-    // TODO(TBD): Confirm whether monsters drop arcs on defeat.
+    // Arcs dropped when defeating a monster
     tbdMonsterArcDrop: number;
+    // Arcs gained at start of each turn
+    turnStartArcIncome?: number;
+    // Arcs gained when discovering a new tile
+    exploreArcReward?: number;
     // TODO(TBD): Clarify boss-alive traitor win condition edge case.
     tbdTraitorWinsIfBossAliveAndExplorersDead: boolean;
   };
@@ -208,6 +212,7 @@ export interface BuildingStageDef {
 export interface BuildingDef {
   id: string;
   name: string;
+  active?: boolean;
   biome: BiomeId | null;
   cost: { arcs: number };
   maxHealth: number;

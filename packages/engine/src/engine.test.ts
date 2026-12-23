@@ -260,7 +260,8 @@ describe('Hollowhearth Rules Engine (M1-M7 & Section 27 Test Scenarios)', () => 
     expect(expRes.ok).toBe(true);
     const rerollRes = applyIntent(s, { type: 'explore_reroll', playerId: active.id }, content);
     expect(rerollRes.ok).toBe(true);
-    expect(active.arcs).toBe(3);
+    // Started with 5 arcs, +1 arc discovery reward from Explore, -2 arcs for reroll = 4
+    expect(active.arcs).toBe(4);
     // Second reroll in same Explore must fail
     expect(applyIntent(s, { type: 'explore_reroll', playerId: active.id }, content).ok).toBe(false);
   });
@@ -458,7 +459,7 @@ describe('Hollowhearth Rules Engine (M1-M7 & Section 27 Test Scenarios)', () => 
     );
     expect(castRes.ok).toBe(true);
     expect(p1.magic).toBe(3);
-    expect(p1.arcs).toBe(4);
+    expect(p1.arcs).toBe(5); // 5 - 1 spell cost + 1 monster Arc bounty on kill
     expect(targetMob.health).toBe(0); // Fire 3 + Frost Wolf fire weakness (+1) = 4 damage
   });
 });

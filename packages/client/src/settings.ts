@@ -7,17 +7,19 @@ export interface UserSettings {
   textSize: 'normal' | 'large' | 'xlarge';
   hoverSize: 'normal' | 'large';
   colorBlindMode: boolean;
+  reduceMotion: boolean;
 }
 
 const STORAGE_KEY = 'hollowhearth.settings.v1';
 
 export const DEFAULT_SETTINGS: UserSettings = {
   soundVolume: 0.75,
-  musicVolume: 0.55,
-  effectsVolume: 0.8,
+  musicVolume: 0.45,
+  effectsVolume: 0.75,
   textSize: 'normal',
   hoverSize: 'normal',
-  colorBlindMode: false
+  colorBlindMode: false,
+  reduceMotion: false
 };
 
 export const KEYBOARD_SHORTCUTS = [
@@ -61,4 +63,5 @@ export function applySettingsToDom(settings: UserSettings): void {
   root.style.setProperty('--ui-scale', String(uiScale));
   root.style.setProperty('--hover-scale', String(hoverScale));
   document.body.classList.toggle('color-blind-mode', settings.colorBlindMode);
+  document.body.classList.toggle('reduce-motion', settings.reduceMotion);
 }

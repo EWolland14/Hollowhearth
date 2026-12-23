@@ -5,7 +5,7 @@
 import './styles.css';
 import Phaser from 'phaser';
 import { io, type Socket } from 'socket.io-client';
-import { HollowhearthBoardScene } from './boardScene';
+import { HollowhearthBoardScene, type ScreenNamePlate } from './boardScene';
 import { AudioManager } from './audio';
 import {
   applySettingsToDom,
@@ -27,6 +27,9 @@ type Screen = 'menu' | 'lobby' | 'game';
 type DrawerTab = null | 'chat' | 'overview' | 'traitor' | 'build' | 'location' | 'items' | 'trade';
 
 const WARN_ICON_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffd2d2" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+const COIN_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9.5" fill="#f3c653" stroke="#7d4f12" stroke-width="2"/><circle cx="12" cy="12" r="5.5" fill="none" stroke="#fff3c4" stroke-width="1.5"/></svg>`;
+const CRYSTAL_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><polygon points="12,2 20,10 12,22 4,10" fill="#58b9f5" stroke="#184a7a" stroke-width="1.8"/><polygon points="12,2 16,10 12,18 8,10" fill="#bce8ff" opacity="0.55"/></svg>`;
+const HEART_ICON_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="#ef6868"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`;
 
 function renderEmbersHtml(): string {
   const sparks: string[] = [];
@@ -45,6 +48,7 @@ function renderEmbersHtml(): string {
 class HollowhearthApp {
   private overlay = document.getElementById('ui-overlay')!;
   private phaserRoot = document.getElementById('phaser-root')!;
+  private nameplatesEl = document.getElementById('hh-nameplates')!;
 
   private socket: Socket;
   private content: ApiContent | null = null;
@@ -62,9 +66,12 @@ class HollowhearthApp {
   private playerId: string | null = null;
   private roomCode: string | null = null;
   private sessionToken: string | null = null;
-  private playerName = 'Explorer';
+  private playerName = '';
 
   private drawer: DrawerTab = null;
+  private chatSubTab: 'chat' | 'log' = 'chat';
+  private cornerMenuOpen = false;
+  private actRadialOpen = false;
   private lobbyChatOpen = false;
   private toolMode: ToolMode = { kind: 'move' };
   private showSettings = false;
@@ -152,6 +159,9 @@ class HollowhearthApp {
       onHoverInfo: (info) => {
         this.hoverInfo = info;
         this.renderTooltip();
+      },
+      onNamePlates: (plates) => {
+        this.renderNamePlates(plates);
       }
     });
 
@@ -314,7 +324,77 @@ class HollowhearthApp {
 
   private syncBoard(): void {
     if (this.boardScene && this.content) {
-      this.boardScene.setData(this.content, this.gameView, this.toolMode, this.settings.colorBlindMode);
+      this.boardScene.setData(
+        this.content,
+        this.gameView,
+        this.toolMode,
+        this.settings.colorBlindMode,
+        this.settings.reduceMotion
+      );
+    }
+  }
+
+  private renderNamePlates(plates: ScreenNamePlate[]): void {
+    if (this.screen !== 'game') {
+      if (this.nameplatesEl.childElementCount > 0) this.nameplatesEl.innerHTML = '';
+      return;
+    }
+
+    const activeIds = new Set(plates.map((p) => p.id));
+    Array.from(this.nameplatesEl.children).forEach((child) => {
+      const pid = (child as HTMLElement).dataset.plateId;
+      if (!pid || !activeIds.has(pid)) child.remove();
+    });
+
+    for (const plate of plates) {
+      let el = this.nameplatesEl.querySelector<HTMLElement>(`[data-plate-id="${CSS.escape(plate.id)}"]`);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.plateId = plate.id;
+        el.className = 'char-nameplate';
+        el.innerHTML = `
+          <div class="char-nameplate-top">
+            <span class="char-role-icon"></span>
+            <span class="char-short-name"></span>
+            <span class="char-hp-num">${HEART_ICON_SVG}<span class="hp-val"></span></span>
+          </div>
+          <div class="char-hp-track"><div class="char-hp-fill"></div></div>
+        `;
+        el.addEventListener('click', () => {
+          this.inspectedPlayerId = plate.id;
+          this.render();
+        });
+        el.addEventListener('mouseenter', (ev) => {
+          this.hoverInfo = {
+            title: plate.fullName,
+            lines: [`Health: ${plate.health}/${plate.maxHealth}`],
+            clientX: ev.clientX,
+            clientY: ev.clientY
+          };
+          this.renderTooltip();
+        });
+        el.addEventListener('mouseleave', () => {
+          this.hoverInfo = null;
+          this.renderTooltip();
+        });
+        this.nameplatesEl.appendChild(el);
+      }
+
+      el.classList.toggle('active', plate.isActive);
+      el.style.left = `${Math.round(plate.x)}px`;
+      el.style.top = `${Math.round(plate.y)}px`;
+      el.title = plate.fullName;
+
+      const iconEl = el.querySelector('.char-role-icon');
+      const nameEl = el.querySelector('.char-short-name');
+      const hpValEl = el.querySelector('.hp-val');
+      const fillEl = el.querySelector<HTMLElement>('.char-hp-fill');
+      if (iconEl && iconEl.textContent !== plate.roleIcon) iconEl.textContent = plate.roleIcon;
+      if (nameEl && nameEl.textContent !== plate.shortName) nameEl.textContent = plate.shortName;
+      const hpStr = `${plate.health}/${plate.maxHealth}`;
+      if (hpValEl && hpValEl.textContent !== hpStr) hpValEl.textContent = hpStr;
+      const pct = Math.max(0, Math.min(100, Math.round((plate.health / Math.max(1, plate.maxHealth)) * 100)));
+      if (fillEl) fillEl.style.width = `${pct}%`;
     }
   }
 
@@ -449,6 +529,11 @@ class HollowhearthApp {
   private handleBoardTileClick(x: number, y: number, tileExplored: boolean): void {
     if (!this.gameView) return;
     this.audio.unlock();
+    if (this.actRadialOpen || this.cornerMenuOpen) {
+      this.actRadialOpen = false;
+      this.cornerMenuOpen = false;
+      this.render();
+    }
     const mode = this.toolMode;
     const self = this.getSelf();
 
@@ -549,9 +634,11 @@ class HollowhearthApp {
       tip.className = 'tooltip-float';
       document.body.appendChild(tip);
     }
-    tip.style.left = `${Math.min(window.innerWidth - 280, this.hoverInfo.clientX + 14)}px`;
-    tip.style.top = `${Math.min(window.innerHeight - 130, this.hoverInfo.clientY + 14)}px`;
-    tip.innerHTML = `<div class="carved-title" style="font-size:13px;margin-bottom:4px">${this.esc(this.hoverInfo.title)}</div>${this.hoverInfo.lines
+    const offsetX = this.hoverInfo.clientX > window.innerWidth - 310 ? -286 : 20;
+    const offsetY = this.hoverInfo.clientY > window.innerHeight - 160 ? -110 : 12;
+    tip.style.left = `${Math.max(12, Math.min(window.innerWidth - 284, this.hoverInfo.clientX + offsetX))}px`;
+    tip.style.top = `${Math.max(12, Math.min(window.innerHeight - 130, this.hoverInfo.clientY + offsetY))}px`;
+    tip.innerHTML = `<div class="tooltip-title">${this.esc(this.hoverInfo.title)}</div>${this.hoverInfo.lines
       .map((l) => `<div>${this.esc(l)}</div>`)
       .join('')}`;
   }
@@ -568,8 +655,10 @@ class HollowhearthApp {
     const parts: string[] = [];
 
     if (this.screen === 'menu') {
+      this.nameplatesEl.innerHTML = '';
       parts.push(this.renderMainMenu());
     } else if (this.screen === 'lobby' && this.lobby) {
+      this.nameplatesEl.innerHTML = '';
       parts.push(this.renderLobby(this.lobby));
     } else if (this.screen === 'game' && this.gameView) {
       parts.push(this.renderGameHud(this.gameView));
@@ -633,7 +722,7 @@ class HollowhearthApp {
           </p>
 
           <div class="stone-panel menu-box">
-            <input id="mm-name" placeholder="Explorer Name" value="${this.esc(this.playerName)}" />
+            <input id="mm-name" placeholder="Your Name (Optional)" value="${this.esc(this.playerName)}" />
             <div class="row">
               <select id="mm-size" style="flex:1">
                 <option value="4">4 Players (Traitor Possible)</option>
@@ -873,180 +962,254 @@ class HollowhearthApp {
     return map[cardId] ?? (ownerCharId ? `/assets/chars/${ownerCharId}_card.jpg` : '/assets/props/artifact_helm.png');
   }
 
-  private getCardStatBadges(cardDef: any, spellDef: any): string {
-    if (spellDef) {
-      return `<span>✧ ${spellDef.cost.magic}</span><span>◎ ${spellDef.range}</span>${spellDef.amount ? `<span>⚔ ${spellDef.amount}</span>` : ''}`;
+  private getCardFrameStyle(cardDef: any, spellDef: any): { cls: string; style: string } {
+    if (spellDef) return { cls: 'frame-spell', style: '' };
+    if (!cardDef) return { cls: 'frame-common', style: '' };
+    if (cardDef.type === 'character') {
+      const ownerChar = this.content?.characters.find((c) => c.id === cardDef.owner);
+      const accent = ownerChar?.accentColor ?? '#d4a653';
+      return { cls: 'frame-character', style: `--card-accent:${accent}` };
     }
-    if (!cardDef) return '<span>✦</span>';
-    const eff = cardDef.effect ?? {};
+    if (cardDef.type === 'item') return { cls: 'frame-item', style: '' };
+    if (cardDef.type === 'event') return { cls: 'frame-event', style: '' };
+    if (cardDef.rarity === 'legendary') return { cls: 'frame-legendary', style: '' };
+    if (cardDef.rarity === 'rare') return { cls: 'frame-rare', style: '' };
+    return { cls: 'frame-common', style: '' };
+  }
+
+  private getCardStatBadges(cardDef: any, spellDef: any, reusable: boolean): string {
     const out: string[] = [];
+    if (spellDef) {
+      if (spellDef.amount) out.push(`<span>⚔ ${spellDef.amount}</span>`);
+      if (spellDef.range) out.push(`<span>◎ ${spellDef.range}</span>`);
+      out.push(`<span>${reusable ? '↻' : '1x'}</span>`);
+      return out.join('');
+    }
+    if (!cardDef) return `<span>${reusable ? '↻' : '1x'}</span>`;
+    const eff = cardDef.effect ?? {};
     if (eff.amount && ['damage', 'multi_damage', 'aoe_damage', 'charge_attack'].includes(String(eff.kind))) {
       out.push(`<span>⚔ ${eff.hits ? `${eff.hits}x${eff.amount}` : eff.amount}</span>`);
     }
     if (eff.amount && String(eff.kind).includes('heal')) {
       out.push(`<span>✚ ${eff.amount}</span>`);
     }
-    if (eff.kind === 'gain_arcs') out.push(`<span>✦ +${eff.amount}</span>`);
-    if (eff.kind === 'gain_magic' || eff.kind === 'sacrifice_for_magic') out.push(`<span>✧ +${eff.magicGain ?? eff.amount}</span>`);
+    if (eff.kind === 'gain_arcs') out.push(`<span>+${eff.amount}</span>`);
+    if (eff.kind === 'gain_magic' || eff.kind === 'sacrifice_for_magic') {
+      out.push(`<span>✧ +${eff.magicGain ?? eff.amount}</span>`);
+    }
     if (eff.range) out.push(`<span>◎ ${eff.range}</span>`);
     if (eff.durationRounds) out.push(`<span>⛨ ${eff.durationRounds}R</span>`);
-    return out.length > 0 ? out.join('') : '<span>✦ ACTION</span>';
+    out.push(`<span>${reusable ? '↻' : '1x'}</span>`);
+    return out.join('');
   }
 
   private renderGameHud(view: ProjectedGameView): string {
     const self = this.getSelf();
-    const activePlayer = view.players.find((p) => p.id === view.activePlayerId);
     const isMyTurn = view.activePlayerId === view.viewerId && !self?.eliminated && view.phase === 'active';
     const selfChar = this.content?.characters.find((c) => c.id === self?.characterId);
     const bossPct = Math.round((view.boss.health / Math.max(1, view.boss.maxHealth)) * 100);
+    const maxTurnSec = Number(this.content?.config.game.turnTimerSeconds ?? 45);
+    const timerSec = Math.max(0, Math.ceil(view.timers.turnSecondsRemaining));
+    const timerPct = Math.max(0, Math.min(100, Math.round((view.timers.turnSecondsRemaining / Math.max(1, maxTurnSec)) * 100)));
+    const urgentTimer = timerSec <= 10;
 
-    // Ornate Gloomhaven-style fanned cards: Signature Card + Hand Cards
-    const totalFanCount = (self?.hand.length ?? 0) + (selfChar ? 1 : 0);
+    // Region 1: Turn Order Portrait Row + Round Chip
+    const orderedPlayers = view.turnOrder
+      .map((pid) => view.players.find((p) => p.id === pid))
+      .filter((p): p is ProjectedPlayer => Boolean(p));
+
+    const turnPortraitsHtml = orderedPlayers
+      .map((p) => {
+        const isActive = p.id === view.activePlayerId && !p.eliminated;
+        const shortName = p.name.split(/\s+/)[0] || p.name;
+        return `
+          <div class="turn-portrait-slot ${isActive ? 'active' : ''} ${isActive && urgentTimer ? 'urgent' : ''} ${p.eliminated ? 'eliminated' : ''}"
+               data-inspect-player="${p.id}"
+               title="${this.esc(p.name)}">
+            <div class="turn-ring-wrap" style="${isActive ? `--timer-pct:${timerPct}%` : ''}">
+              <img class="turn-portrait-img" src="/assets/chars/${p.characterId}_card.jpg" alt="${this.esc(p.name)}" />
+              ${p.eliminated ? `<span class="turn-skull-badge">☠</span>` : ''}
+              ${isActive ? `<span class="turn-timer-pill">${view.timers.paused ? 'II' : `${timerSec}s`}</span>` : ''}
+            </div>
+            <span class="turn-short-label">${this.esc(shortName)}</span>
+          </div>`;
+      })
+      .join('');
+
+    // Region 3: Card Hand (up to 5 cards in clean fan)
+    const visibleHand = (self?.hand ?? []).slice(0, 5);
+    const totalFanCount = visibleHand.length;
     const renderFanTransform = (idx: number) => {
       const mid = (totalFanCount - 1) / 2;
       const offset = idx - mid;
-      const rot = (offset * 3.4).toFixed(1);
-      const y = (Math.abs(offset) * Math.abs(offset) * 3.2).toFixed(1);
+      const rot = (offset * 2.8).toFixed(1);
+      const y = (Math.abs(offset) * Math.abs(offset) * 2.4).toFixed(1);
       return `--fan-rot:${rot}deg;--fan-y:${y}px`;
     };
 
-    const sigCardHtml = selfChar
-      ? `
-        <div id="act-sig"
-             class="ornate-card sig-card ${this.toolMode.kind === 'signature' ? 'selected-card' : ''} ${!isMyTurn || self?.usedSignatureThisTurn ? 'disabled-card' : ''}"
-             style="${renderFanTransform(0)}"
-             title="Signature Action">
-          <div class="card-cost-gem gold-gem"><span>★</span></div>
-          <div class="ornate-card-inner">
-            <div class="card-art-window">
-              <img src="/assets/chars/${selfChar.id}_card.jpg" alt="${this.esc(selfChar.signatureAction.name)}" />
-            </div>
-            <div class="card-title-ribbon">${this.esc(selfChar.signatureAction.name)}</div>
-            <div class="card-stat-bar">
-              <span>SIGNATURE</span>
-              ${selfChar.signatureAction.amount ? `<span>⚔ ${selfChar.signatureAction.amount}</span>` : ''}
-              ${selfChar.signatureAction.range ? `<span>◎ ${selfChar.signatureAction.range}</span>` : ''}
-            </div>
-            <div class="card-parchment">${this.esc(selfChar.signatureAction.description)}</div>
-          </div>
-          <div class="card-bottom-medallion">↻</div>
-        </div>`
-      : '';
-
-    const handCards = (self?.hand ?? [])
+    const handCards = visibleHand
       .map((inst, idx) => {
         const cardDef = this.content?.cards.find((c) => c.id === inst.cardId);
         const spellDef = this.content?.spells.find((s) => s.cardId === inst.cardId);
         const title = cardDef?.name ?? spellDef?.name ?? inst.cardId;
         const desc = cardDef?.description ?? spellDef?.description ?? '';
+        const isSpell = inst.kind === 'spell' || Boolean(spellDef);
         const costNum = spellDef ? spellDef.cost.magic : (cardDef?.arcCost ?? 0);
         const isSelected = this.toolMode.kind === 'card' && this.toolMode.cardInstanceId === inst.instanceId;
         const artUrl = this.getCardArtUrl(inst.cardId, self?.characterId);
+        const frame = this.getCardFrameStyle(cardDef, spellDef);
         return `
-          <div class="ornate-card ${isSelected ? 'selected-card' : ''} ${!isMyTurn ? 'disabled-card' : ''}"
+          <div class="ornate-card ${frame.cls} ${isSelected ? 'selected-card' : ''} ${!isMyTurn ? 'disabled-card' : ''}"
                draggable="true"
                data-card-instance="${inst.instanceId}"
                data-card-id="${inst.cardId}"
-               style="${renderFanTransform(idx + 1)}">
-            <div class="card-cost-gem ${inst.kind === 'spell' ? '' : 'gold-gem'}"><span>${costNum}</span></div>
+               style="${renderFanTransform(idx)};${frame.style}">
+            <div class="card-cost-gem ${isSpell ? 'magic-gem' : ''}">
+              ${isSpell ? CRYSTAL_ICON_SVG : COIN_ICON_SVG}
+              <span>${costNum}</span>
+            </div>
             <div class="ornate-card-inner">
               <div class="card-art-window">
                 <img src="${artUrl}" alt="${this.esc(title)}" />
               </div>
               <div class="card-title-ribbon">${this.esc(title)}</div>
-              <div class="card-stat-bar">${this.getCardStatBadges(cardDef, spellDef)}</div>
-              <div class="card-parchment">${this.esc(desc)}</div>
+              <div class="card-stat-bar">${this.getCardStatBadges(cardDef, spellDef, inst.reusable)}</div>
+              <div class="card-parchment"><span class="card-parchment-text">${this.esc(desc)}</span></div>
             </div>
-            <div class="card-bottom-medallion">${inst.reusable ? '↻' : '✦'}</div>
+            <div class="card-keyword-tag">${inst.reusable ? 'Reusable' : 'Single use'}</div>
           </div>`;
       })
       .join('');
 
+    // Build list of ONLY available actions for the ACT radial menu
+    const availableActButtons: string[] = [];
+    if (isMyTurn && self) {
+      const selfTile = view.tiles.find((t) => t.x === self.position.x && t.y === self.position.y);
+      const canGeneral = !self.usedGeneralThisTurn;
+      const canSig = !self.usedSignatureThisTurn && Boolean(selfChar);
+      const hasAdjacentMonsterOrBoss =
+        view.monsters.some((m) => Math.abs(m.position.x - self.position.x) + Math.abs(m.position.y - self.position.y) <= 2) ||
+        Boolean(
+          view.boss.spawned &&
+            view.boss.position &&
+            Math.abs(view.boss.position.x - self.position.x) + Math.abs(view.boss.position.y - self.position.y) <= 2
+        );
+      const hasSameTileAlly = view.players.some(
+        (p) => !p.eliminated && p.id !== self.id && p.position.x === self.position.x && p.position.y === self.position.y
+      );
+
+      if (canSig) {
+        availableActButtons.push(`<button id="act-sig" class="${this.toolMode.kind === 'signature' ? 'active-tool' : ''}">SIGNATURE</button>`);
+      }
+      if (canGeneral && (self.deckCount ?? 0) > 0) {
+        availableActButtons.push(`<button id="act-draw">DRAW</button>`);
+      }
+      if (canGeneral) {
+        availableActButtons.push(`<button id="act-explore" class="${this.toolMode.kind === 'explore' ? 'active-tool' : ''}">EXPLORE</button>`);
+      }
+      if (canGeneral && self.arcs >= 1) {
+        availableActButtons.push(`<button id="act-build" class="${this.drawer === 'build' ? 'active-tool' : ''}">BUILD</button>`);
+      }
+      if (canGeneral && hasAdjacentMonsterOrBoss) {
+        availableActButtons.push(`<button id="act-attack" class="${this.toolMode.kind === 'attack' ? 'active-tool' : ''}">ATTACK</button>`);
+      }
+      if (self.items.length > 0) {
+        availableActButtons.push(`<button id="toggle-items" class="${this.drawer === 'items' ? 'active-tool' : ''}">ITEMS</button>`);
+      }
+      if (selfTile?.locationId || selfTile?.biome === 'campsite') {
+        availableActButtons.push(`<button id="toggle-location" class="${this.drawer === 'location' ? 'active-tool' : ''}">LOCATION</button>`);
+      }
+      if (selfTile?.hasCrystal) {
+        availableActButtons.push(`<button id="act-crystal">HARVEST</button>`);
+      }
+      if (hasSameTileAlly || view.pendingTrades.length > 0) {
+        availableActButtons.push(`<button id="toggle-trade" class="${this.drawer === 'trade' ? 'active-tool' : ''}">TRADE</button>`);
+      }
+      if (view.pendingExplore && !view.pendingExplore.rerolled && self.arcs >= 2) {
+        availableActButtons.push(`<button id="act-reroll">REROLL</button>`);
+      }
+    }
+
+    const movesLeft = self?.movesRemaining;
+    const moveLabel = typeof movesLeft === 'number' ? `MOVE (${movesLeft})` : 'MOVE';
+
     return `
       ${self?.traitorBorderTint ? '<div class="traitor-tint-frame"></div>' : ''}
 
-      <div class="hud-top">
-        <!-- Super small & simple Turn Pill -->
-        <div class="stone-panel mini-turn-pill">
-          ${
-            activePlayer
-              ? `<img class="mini-turn-avatar" src="/assets/chars/${activePlayer.characterId}_card.jpg" alt="${this.esc(activePlayer.name)}" />`
-              : ''
-          }
-          <div>
-            <div style="font-size:12.5px;font-weight:700;color:${isMyTurn ? '#ffe294' : 'var(--text-body)'};line-height:1.15">
-              ${isMyTurn ? 'Your Turn' : this.esc(activePlayer?.name ?? 'Waiting')}
-            </div>
-            <div class="num" style="font-size:11px;color:var(--text-muted)">
-              R${view.round} | <span style="color:${view.timers.turnSecondsRemaining <= 10 ? '#ff7b7b' : '#ffe294'}">${Math.ceil(view.timers.turnSecondsRemaining)}s</span>${view.timers.paused ? ' PAUSED' : ''}
-            </div>
-          </div>
+      <!-- REGION 1: Turn Order Portraits + Round Label -->
+      <div class="hud-turn-region">
+        <div class="stone-panel turn-order-strip">
+          ${turnPortraitsHtml}
         </div>
-
-        <!-- Compact Resources + Discreet Icon Controls -->
-        <div class="row" style="gap:8px;pointer-events:auto">
-          <div class="stone-panel resource-strip">
-            <span class="res-item" title="Health">
-              <span style="color:#f06565">♥</span>
-              <span class="num">${self?.health ?? 0}/${self?.maxHealth ?? 10}</span>
-            </span>
-            <span class="res-item" title="Arcs">
-              <img src="/assets/props/crystal_cluster.png" alt="Arcs" style="width:18px;height:18px;object-fit:contain" />
-              <span class="num" style="color:#ffd166">${self?.arcs ?? 0}</span>
-            </span>
-            <span class="res-item" title="Magic">
-              <span style="color:#74c2f7">✧</span>
-              <span class="num" style="color:#74c2f7">${self?.magic ?? 0}/${self?.maxMagic ?? 10}</span>
-            </span>
-            ${
-              self?.isWizard
-                ? `<span class="res-item" title="Spells"><span style="color:#d8b4fe">★</span><span class="num" style="color:#d8b4fe">${self.spellCount ?? 0}</span></span>`
-                : ''
-            }
-          </div>
-
-          <div class="boss-mini-ring" style="--hp-pct:${bossPct}%" id="btn-boss-overview" title="Hunter Overview (${this.esc(view.boss.name)})">
-            <div class="boss-mini-inner">
-              <img src="/assets/boss_card.jpg" alt="Boss" />
-              <span class="num">${view.boss.spawned ? view.boss.health : 'R10'}</span>
-            </div>
-          </div>
-
-          <button id="toggle-items" class="icon-btn" title="Items">🎒</button>
-          <button id="act-build" class="icon-btn ${this.drawer === 'build' ? 'active-tool' : ''}" title="Build">⚒</button>
-          <button id="toggle-chat" class="icon-btn" title="Chat">💬</button>
-          ${self?.isTraitor ? `<button id="toggle-traitor" class="icon-btn danger" title="Traitor">☠</button>` : ''}
-          <button id="btn-settings" class="icon-btn" title="Settings">⚙</button>
-        </div>
+        <div class="stone-panel round-chip">Round ${view.round}</div>
       </div>
+
+      <!-- SINGLE CORNER MENU ICON (+ Conditional Boss Ring ONLY when Boss is on board) -->
+      <div class="hud-corner-region">
+        ${
+          view.boss.spawned
+            ? `<div class="boss-mini-ring" style="--hp-pct:${bossPct}%" id="btn-boss-overview" title="${this.esc(view.boss.name)} (${view.boss.health}/${view.boss.maxHealth})">
+                <div class="boss-mini-inner">
+                  <img src="/assets/boss_card.jpg" alt="Boss" />
+                  <span class="num">${view.boss.health}</span>
+                </div>
+              </div>`
+            : ''
+        }
+        <button id="toggle-corner-menu" class="icon-btn ${this.cornerMenuOpen ? 'active-tool' : ''}" title="Menu">☰</button>
+      </div>
+
+      ${
+        this.cornerMenuOpen
+          ? `<div class="stone-panel corner-menu-popover">
+              <button id="menu-overview"><span>OVERVIEW</span><span>O</span></button>
+              <button id="menu-chat"><span>CHAT &amp; LOG</span><span>C</span></button>
+              <button id="menu-recenter"><span>CENTER VIEW</span><span>◎</span></button>
+              <button id="menu-chronicles"><span>CHRONICLES</span><span>✦</span></button>
+              <button id="menu-howto"><span>FIELD GUIDE</span><span>?</span></button>
+              ${self?.isTraitor ? `<button id="menu-traitor" class="danger"><span>TRAITOR</span><span>☠</span></button>` : ''}
+              <button id="menu-settings"><span>SETTINGS</span><span>⚙</span></button>
+            </div>`
+          : ''
+      }
 
       ${this.renderDrawer(view, self)}
 
+      <!-- REGION 2: Compact Resources Panel (Arcs & Magic ONLY) -->
+      <div class="stone-panel hud-resources-region">
+        <span class="res-item" title="Arcs">
+          <span class="res-icon">${COIN_ICON_SVG}</span>
+          <span class="num" style="color:#f3d285">${self?.arcs ?? 0}</span>
+        </span>
+        <span class="res-item" title="Magic">
+          <span class="res-icon">${CRYSTAL_ICON_SVG}</span>
+          <span class="num" style="color:#74c2f7">${self?.magic ?? 0}/${self?.maxMagic ?? 10}</span>
+        </span>
+      </div>
+
+      <!-- REGION 3: Card Hand + 3 Core Action Buttons (Move, Act, End Turn) -->
       <div class="hud-bottom">
         ${
           self?.eliminated
-            ? `<div class="stone-panel" style="padding:10px 20px;margin-bottom:16px;color:#fca5a5;font-weight:700">Eliminated: Spectating Expedition</div>`
+            ? `<div class="stone-panel" style="padding:10px 20px;margin-bottom:8px;color:#fca5a5;font-weight:700">Eliminated: Spectating Expedition</div>`
             : `
-              <div class="side-pile">
-                <button id="act-draw" class="deck-stack-btn" ${!isMyTurn || self?.usedGeneralThisTurn ? 'disabled' : ''} title="Draw 1 Card">
-                  <span style="font-size:18px;color:var(--gold-bright)">✦</span>
-                  <span style="font-size:10px">DRAW</span>
-                  <span class="num" style="font-size:11px;color:var(--text-muted)">${self?.deckCount ?? 0}</span>
-                </button>
-              </div>
+              <div class="hand-tray">
+                <div class="card-fan">
+                  ${handCards}
+                </div>
 
-              <div class="card-fan">
-                ${sigCardHtml}
-                ${handCards}
-              </div>
-
-              <div class="side-pile">
-                ${
-                  view.pendingExplore && !view.pendingExplore.rerolled
-                    ? `<button id="act-reroll">REROLL</button>`
-                    : ''
-                }
-                <button id="act-end" class="primary" style="padding:14px 18px" ${!isMyTurn ? 'disabled' : ''}>END TURN</button>
+                <div class="core-actions-col">
+                  ${
+                    this.actRadialOpen && availableActButtons.length > 0
+                      ? `<div class="stone-panel act-radial-menu">
+                          ${availableActButtons.join('')}
+                        </div>`
+                      : ''
+                  }
+                  <button id="act-move" class="${this.toolMode.kind === 'move' ? 'active-tool' : ''}" ${!isMyTurn ? 'disabled' : ''}>${moveLabel}</button>
+                  <button id="act-radial-toggle" class="${this.actRadialOpen ? 'active-tool' : ''}" ${!isMyTurn || availableActButtons.length === 0 ? 'disabled' : ''}>ACT</button>
+                  <button id="act-end" class="primary" ${!isMyTurn ? 'disabled' : ''}>END TURN</button>
+                </div>
               </div>
             `
         }
@@ -1069,17 +1232,36 @@ class HollowhearthApp {
             )}:</strong> ${this.esc(m.text)}</div>`
         )
         .join('');
+      const logEntries = [...view.log]
+        .slice(-30)
+        .reverse()
+        .map(
+          (ev) =>
+            `<div style="margin-bottom:5px;color:var(--text-body)"><span class="num" style="color:var(--gold-heading);font-size:11px">R${ev.round}</span> ${this.esc(
+              ev.message
+            )}</div>`
+        )
+        .join('');
+
       return `
         <div class="stone-panel side-drawer">
           <div class="row" style="justify-content:space-between;margin-bottom:10px">
-            <h3>Party Chat</h3>
+            <h3>${this.chatSubTab === 'chat' ? 'Party Chat' : 'Event Log'}</h3>
             <button data-close-drawer>CLOSE</button>
           </div>
-          <div class="chat-list">${msgs}</div>
-          <div class="row">
-            <input id="chat-input" placeholder="Message party..." style="flex:1" />
-            <button id="chat-send">SEND</button>
+          <div class="row" style="margin-bottom:8px">
+            <button id="chat-tab-chat" class="${this.chatSubTab === 'chat' ? 'active-tool' : ''}" style="flex:1;padding:6px">CHAT</button>
+            <button id="chat-tab-log" class="${this.chatSubTab === 'log' ? 'active-tool' : ''}" style="flex:1;padding:6px">LOG</button>
           </div>
+          ${
+            this.chatSubTab === 'chat'
+              ? `<div class="chat-list">${msgs || '<div style="color:var(--text-muted)">No messages yet.</div>'}</div>
+                 <div class="row">
+                   <input id="chat-input" placeholder="Message party..." style="flex:1" />
+                   <button id="chat-send">SEND</button>
+                 </div>`
+              : `<div class="chat-list" style="height:260px">${logEntries || '<div style="color:var(--text-muted)">No events yet.</div>'}</div>`
+          }
         </div>`;
     }
 
@@ -1134,7 +1316,10 @@ class HollowhearthApp {
           ${
             ab
               ? `<div style="padding:10px;background:rgba(120,20,30,0.34);border:1px solid rgba(240,100,100,0.4);border-radius:8px;margin-bottom:10px">
-                  <strong style="color:#ffd1d1">${this.esc(ab.name)} (<span class="num">${ab.arcCost}A</span>)</strong>
+                  <div class="row" style="justify-content:space-between">
+                    <strong style="color:#ffd1d1">${this.esc(ab.name)}</strong>
+                    <span class="res-item" style="font-size:12px">${COIN_ICON_SVG}<span class="num" style="color:#f3d285">${ab.arcCost}</span></span>
+                  </div>
                   <div style="font-size:12.5px;margin:5px 0">${this.esc(ab.description)}</div>
                   ${
                     ab.id === 'stealth'
@@ -1159,16 +1344,16 @@ class HollowhearthApp {
     }
 
     if (this.drawer === 'build') {
-      const list = (this.content?.buildings ?? [])
+      const activeBuildings = (this.content?.buildings ?? []).filter((b) => b.active !== false);
+      const list = activeBuildings
         .map(
           (b) => `
-          <div style="padding:9px;border:1px solid var(--border-gold-dim);border-radius:8px;margin-bottom:8px;background:rgba(10,8,15,0.45)">
+          <div style="padding:10px;border:1px solid var(--border-gold-dim);border-radius:8px;margin-bottom:8px;background:rgba(10,8,15,0.45)">
             <div class="row" style="justify-content:space-between">
               <strong style="color:var(--gold-bright)">${this.esc(b.name)}</strong>
-              <span class="card-cost num">${b.cost.arcs}A</span>
+              <span class="res-item" style="font-size:12.5px">${COIN_ICON_SVG}<span class="num" style="color:#f3d285">${b.cost.arcs}</span></span>
             </div>
-            <div style="font-size:11.5px;color:var(--text-muted)">${b.biome ? `Biome: ${b.biome.replace(/_/g, ' ')}` : 'Any Biome'}</div>
-            <div style="font-size:12px;margin:4px 0">Stage 1: ${this.esc(b.stages[0].description)}</div>
+            <div style="font-size:12px;margin:5px 0;color:var(--text-body)">Stage 1: ${this.esc(b.stages[0].description)}</div>
             <button data-select-build="${b.id}" style="margin-top:4px">PLACE</button>
           </div>`
         )
@@ -1229,7 +1414,10 @@ class HollowhearthApp {
                    .map((u) => {
                      const owned = view.campsite.upgrades.includes(u.id);
                      return `<div style="padding:9px;border:1px solid var(--border-gold-dim);border-radius:8px;margin-bottom:8px">
-                       <strong style="color:var(--gold-bright)">${this.esc(u.name)}</strong> (<span class="num">${u.cost.arcs}A</span>)
+                       <div class="row" style="justify-content:space-between">
+                         <strong style="color:var(--gold-bright)">${this.esc(u.name)}</strong>
+                         <span class="res-item" style="font-size:12px">${COIN_ICON_SVG}<span class="num" style="color:#f3d285">${u.cost.arcs}</span></span>
+                       </div>
                        <div style="font-size:12px;color:var(--text-muted);margin:3px 0">${this.esc(u.description)}</div>
                        <button data-camp-upgrade="${u.id}" ${owned ? 'disabled' : ''}>${owned ? 'BUILT' : 'UPGRADE'}</button>
                      </div>`;
@@ -1239,8 +1427,11 @@ class HollowhearthApp {
                 ? view.marketStock
                     .map(
                       (s) => `<div class="row" style="justify-content:space-between;margin-bottom:8px">
-                        <span>${this.esc(s.refId.replace(/_/g, ' '))} (<span class="num">${s.price}A</span>)</span>
-                        <button data-market-buy="${s.id}">BUY</button>
+                        <span>${this.esc(s.refId.replace(/_/g, ' '))}</span>
+                        <div class="row" style="gap:6px">
+                          <span class="res-item" style="font-size:12px">${COIN_ICON_SVG}<span class="num" style="color:#f3d285">${s.price}</span></span>
+                          <button data-market-buy="${s.id}">BUY</button>
+                        </div>
                       </div>`
                     )
                     .join('')
@@ -1276,7 +1467,7 @@ class HollowhearthApp {
                 view.pendingTrades
                   .map(
                     (t) => `<div class="row" style="margin-top:6px;justify-content:space-between">
-                      <span class="num">${t.arcs}A, ${t.cardInstanceIds.length} card(s)</span>
+                      <span class="res-item" style="font-size:12px">${COIN_ICON_SVG}<span class="num" style="color:#f3d285">${t.arcs}</span> <span class="num" style="margin-left:4px">${t.cardInstanceIds.length} card(s)</span></span>
                       ${
                         t.toPlayerId === self.id
                           ? `<div class="row"><button data-trade-accept="${t.id}" class="primary">ACCEPT</button><button data-trade-decline="${t.id}">DECLINE</button></div>`
@@ -1418,6 +1609,10 @@ class HollowhearthApp {
             <label class="row" style="justify-content:space-between">
               <span>Color Blind Mode (Shapes And Patterns)</span>
               <input id="set-cb" type="checkbox" ${this.settings.colorBlindMode ? 'checked' : ''} />
+            </label>
+            <label class="row" style="justify-content:space-between">
+              <span>Reduce Motion (Disable Idle Breathing And Transitions)</span>
+              <input id="set-reduce-motion" type="checkbox" ${this.settings.reduceMotion ? 'checked' : ''} />
             </label>
           </div>
 
@@ -1635,13 +1830,22 @@ class HollowhearthApp {
             <button id="close-howto">CLOSE</button>
           </div>
           <ul style="line-height:1.7;color:var(--text-body);padding-left:20px">
-            <li><strong style="color:var(--gold-heading)">Goal:</strong> Gather 3 or 4 explorers, push outward block by block, build defenses, and slay the Boss Titan.</li>
-            <li><strong style="color:var(--gold-heading)">Your Turn:</strong> Move freely across explored tiles, then perform 1 Signature Action and 1 General Action (Draw, Explore, Build, or Attack) in any order within 45 seconds.</li>
-            <li><strong style="color:var(--gold-heading)">Drag Cards:</strong> Drag cards from your bottom hand directly onto tiles or monsters on the isometric board.</li>
-            <li><strong style="color:var(--gold-heading)">Boss Awakening:</strong> The Boss spawns on Round 10, or immediately when any explorer enters the Boss Territory. At half health it transforms and shifts weakness.</li>
-            <li><strong style="color:var(--gold-heading)">Wizard Path:</strong> Hold the Arcane Tome and visit a Scriptorium to unlock seven spells.</li>
-            <li><strong style="color:var(--gold-heading)">Hidden Traitor:</strong> In 4-player games, one explorer may secretly be a Traitor. Stand on the same tile and use Unmask if you suspect betrayal.</li>
+            <li><strong style="color:var(--gold-heading)">Goal:</strong> Gather 3 or 4 explorers at the Campfire, push outward tile by tile, build defenses, and slay the Boss Titan.</li>
+            <li><strong style="color:var(--gold-heading)">Your Turn:</strong> Move up to 3 steps across explored tiles, then perform 1 Signature Action and 1 General Action (Draw, Explore, Build, or Attack) within 45 seconds.</li>
+            <li><strong style="color:var(--gold-heading)">Earning Arcs:</strong> Earn +1 Arc at the start of every turn, +1 Arc when exploring new tiles, +2 Arcs from crystals, +1 Arc from defeated monsters, or play Forage.</li>
+            <li><strong style="color:var(--gold-heading)">Three Core Buildings:</strong> Place a Barricade to block foes, a Lookout to boost sight and range, or a Hearth Turret to fire each round.</li>
+            <li><strong style="color:var(--gold-heading)">Drag Cards:</strong> Hover to inspect a card, click to select, or drag directly onto tiles or monsters on the board.</li>
+            <li><strong style="color:var(--gold-heading)">Boss Awakening:</strong> The Boss awakens on Round 10 or when any explorer enters Boss Territory. At half health it transforms and shifts weakness.</li>
+            <li><strong style="color:var(--gold-heading)">Hidden Traitor:</strong> In 4-player games, one explorer may secretly be a Traitor. Stand on the same tile and use Trade / Unmask if you suspect betrayal.</li>
           </ul>
+          <h3 style="margin-top:16px;font-size:15px">Color Legend</h3>
+          <div class="legend-grid">
+            <div class="legend-item"><span class="legend-swatch" style="background:#f3d285;box-shadow:0 0 8px #f3d285"></span><span><strong>Gold:</strong> Active explorer, selected tile, and Arcs</span></div>
+            <div class="legend-item"><span class="legend-swatch" style="background:#f06565;box-shadow:0 0 8px #f06565"></span><span><strong>Red:</strong> Targetable monster or enemy</span></div>
+            <div class="legend-item"><span class="legend-swatch" style="background:#3ec9b6;box-shadow:0 0 8px #3ec9b6"></span><span><strong>Teal:</strong> Valid move tiles and interactable buildings</span></div>
+            <div class="legend-item"><span class="legend-swatch" style="background:#ff7426;box-shadow:0 0 8px #ff7426"></span><span><strong>Orange:</strong> Lava or dangerous ground</span></div>
+            <div class="legend-item"><span class="legend-swatch" style="background:#58b9f5;box-shadow:0 0 8px #58b9f5"></span><span><strong>Blue:</strong> Magic and arcane spells</span></div>
+          </div>
         </div>
       </div>`;
   }
@@ -1652,7 +1856,7 @@ class HollowhearthApp {
     // Main Menu
     byId('mm-create')?.addEventListener('click', () => {
       this.audio.unlock();
-      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || 'Explorer';
+      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || '';
       const maxPlayers = Number((byId('mm-size') as HTMLSelectElement)?.value) === 3 ? 3 : 4;
       const visibility = (byId('mm-vis') as HTMLSelectElement)?.value === 'private' ? 'private' : 'public';
       this.socket.emit('room:create', { playerName: this.playerName, maxPlayers, visibility }, (res: any) => {
@@ -1664,7 +1868,7 @@ class HollowhearthApp {
     // Side Playtest Dock: TEST GAME (Campfire Lobby with 3 Bot Companions) & QUICK START (Instant live board)
     byId('mm-solo-lobby')?.addEventListener('click', () => {
       this.audio.unlock();
-      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || 'Explorer';
+      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || '';
       this.socket.emit(
         'room:create',
         { playerName: this.playerName, maxPlayers: 4, visibility: 'private', withBots: true, autoStart: false },
@@ -1677,7 +1881,7 @@ class HollowhearthApp {
 
     byId('mm-quick-start')?.addEventListener('click', () => {
       this.audio.unlock();
-      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || 'Explorer';
+      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || '';
       this.socket.emit(
         'room:create',
         { playerName: this.playerName, maxPlayers: 4, visibility: 'private', withBots: true, autoStart: true },
@@ -1690,7 +1894,7 @@ class HollowhearthApp {
 
     byId('mm-join')?.addEventListener('click', () => {
       this.audio.unlock();
-      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || 'Explorer';
+      this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || '';
       const code = (byId('mm-code') as HTMLInputElement)?.value.trim().toUpperCase();
       if (!code) return this.showError('Enter a room code to join.');
       this.joinRoom(code);
@@ -1705,7 +1909,7 @@ class HollowhearthApp {
     this.overlay.querySelectorAll<HTMLElement>('[data-join-code]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.audio.unlock();
-        this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || 'Explorer';
+        this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || '';
         this.joinRoom(btn.dataset.joinCode!);
       });
     });
@@ -1763,31 +1967,115 @@ class HollowhearthApp {
       if (e.key === 'Enter') sendChat();
     });
 
-    // Game HUD actions
+    // Turn Order portrait clicks
+    this.overlay.querySelectorAll<HTMLElement>('[data-inspect-player]').forEach((slot) => {
+      slot.addEventListener('click', () => {
+        this.inspectedPlayerId = slot.dataset.inspectPlayer!;
+        this.render();
+      });
+    });
+
+    // Single Corner Menu Icon & Popover
+    byId('toggle-corner-menu')?.addEventListener('click', () => {
+      this.cornerMenuOpen = !this.cornerMenuOpen;
+      this.actRadialOpen = false;
+      this.render();
+    });
+    byId('menu-overview')?.addEventListener('click', () => {
+      this.cornerMenuOpen = false;
+      this.drawer = this.drawer === 'overview' ? null : 'overview';
+      this.render();
+    });
+    byId('menu-chat')?.addEventListener('click', () => {
+      this.cornerMenuOpen = false;
+      this.drawer = this.drawer === 'chat' ? null : 'chat';
+      this.render();
+    });
+    byId('menu-recenter')?.addEventListener('click', () => {
+      this.cornerMenuOpen = false;
+      this.boardScene?.recenterOnActive();
+      this.render();
+    });
+    byId('menu-chronicles')?.addEventListener('click', () => {
+      this.cornerMenuOpen = false;
+      void this.openChronicles();
+    });
+    byId('menu-howto')?.addEventListener('click', () => {
+      this.cornerMenuOpen = false;
+      this.showHowToPlay = true;
+      this.render();
+    });
+    byId('menu-traitor')?.addEventListener('click', () => {
+      this.cornerMenuOpen = false;
+      this.drawer = this.drawer === 'traitor' ? null : 'traitor';
+      this.render();
+    });
+    byId('menu-settings')?.addEventListener('click', () => {
+      this.cornerMenuOpen = false;
+      this.showSettings = true;
+      this.render();
+    });
+
+    // Chat / Event Log subtabs
+    byId('chat-tab-chat')?.addEventListener('click', () => {
+      this.chatSubTab = 'chat';
+      this.render();
+    });
+    byId('chat-tab-log')?.addEventListener('click', () => {
+      this.chatSubTab = 'log';
+      this.render();
+    });
+
+    // Game HUD 3 Core Actions & ACT Radial Menu
     byId('act-move')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
       this.toolMode = { kind: 'move' };
       this.syncBoard();
       this.render();
     });
-    byId('act-sig')?.addEventListener('click', () => this.activateSignature());
-    byId('act-draw')?.addEventListener('click', () => this.sendIntent({ type: 'draw' }));
+    byId('act-radial-toggle')?.addEventListener('click', () => {
+      this.actRadialOpen = !this.actRadialOpen;
+      this.cornerMenuOpen = false;
+      this.render();
+    });
+    byId('act-sig')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
+      this.activateSignature();
+    });
+    byId('act-draw')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
+      this.sendIntent({ type: 'draw' });
+    });
     byId('act-explore')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
       this.toolMode = { kind: 'explore' };
       this.syncBoard();
       this.render();
     });
-    byId('act-reroll')?.addEventListener('click', () => this.sendIntent({ type: 'explore_reroll' }));
+    byId('act-reroll')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
+      this.sendIntent({ type: 'explore_reroll' });
+    });
     byId('act-build')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
       this.drawer = this.drawer === 'build' ? null : 'build';
       this.render();
     });
     byId('act-attack')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
       this.toolMode = { kind: 'attack' };
       this.syncBoard();
       this.render();
     });
-    byId('act-crystal')?.addEventListener('click', () => this.sendIntent({ type: 'harvest_crystal' }));
-    byId('act-end')?.addEventListener('click', () => this.sendIntent({ type: 'end_turn' }));
+    byId('act-crystal')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
+      this.sendIntent({ type: 'harvest_crystal' });
+    });
+    byId('act-end')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
+      this.cornerMenuOpen = false;
+      this.sendIntent({ type: 'end_turn' });
+    });
 
     // Drawers
     byId('toggle-overview')?.addEventListener('click', () => {
@@ -1795,6 +2083,7 @@ class HollowhearthApp {
       this.render();
     });
     byId('btn-boss-overview')?.addEventListener('click', () => {
+      this.cornerMenuOpen = false;
       this.drawer = this.drawer === 'overview' ? null : 'overview';
       this.render();
     });
@@ -1807,14 +2096,17 @@ class HollowhearthApp {
       this.render();
     });
     byId('toggle-items')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
       this.drawer = this.drawer === 'items' ? null : 'items';
       this.render();
     });
     byId('toggle-location')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
       this.drawer = this.drawer === 'location' ? null : 'location';
       this.render();
     });
     byId('toggle-trade')?.addEventListener('click', () => {
+      this.actRadialOpen = false;
       this.drawer = this.drawer === 'trade' ? null : 'trade';
       this.render();
     });
@@ -1986,14 +2278,15 @@ class HollowhearthApp {
         effectsVolume: Number((byId('set-sfx') as HTMLInputElement)?.value ?? this.settings.effectsVolume),
         textSize: ((byId('set-text') as HTMLSelectElement)?.value as UserSettings['textSize']) ?? this.settings.textSize,
         hoverSize: ((byId('set-hover') as HTMLSelectElement)?.value as UserSettings['hoverSize']) ?? this.settings.hoverSize,
-        colorBlindMode: Boolean((byId('set-cb') as HTMLInputElement)?.checked)
+        colorBlindMode: Boolean((byId('set-cb') as HTMLInputElement)?.checked),
+        reduceMotion: Boolean((byId('set-reduce-motion') as HTMLInputElement)?.checked)
       };
       saveSettings(this.settings);
       this.audio.updateSettings(this.settings);
       this.syncBoard();
       this.render();
     };
-    ['set-sound', 'set-music', 'set-sfx', 'set-text', 'set-hover', 'set-cb'].forEach((id) => {
+    ['set-sound', 'set-music', 'set-sfx', 'set-text', 'set-hover', 'set-cb', 'set-reduce-motion'].forEach((id) => {
       byId(id)?.addEventListener('change', updateSet);
     });
   }

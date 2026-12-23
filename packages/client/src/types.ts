@@ -99,6 +99,8 @@ export interface ProjectedPlayer {
   traitorAbilityId: string | null;
   usedSignatureThisTurn: boolean;
   usedGeneralThisTurn: boolean;
+  freeMovesUsedThisTurn?: number;
+  movesRemaining?: number | null;
   riposteActive: boolean;
   stealthRounds: number;
   defenseBonus: number;

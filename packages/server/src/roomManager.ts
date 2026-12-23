@@ -133,13 +133,6 @@ export class RoomManager {
         },
         ack?: (res: Record<string, unknown>) => void
       ) => {
-        const playerName = (payload?.playerName || 'Explorer').trim().slice(0, 24) || 'Explorer';
-        const visibility = payload?.visibility === 'private' || payload?.withBots ? 'private' : 'public';
-        const maxPlayers: 3 | 4 = payload?.maxPlayers === 3 ? 3 : 4;
-        const code = makeRoomCode();
-        const playerId = `plr_${crypto.randomBytes(4).toString('hex')}`;
-        const sessionToken = crypto.randomBytes(12).toString('hex');
-
         const activeChars = this.content.lists.activeCharacters;
         const requestedChar =
           payload?.characterId && activeChars.some((c) => c.id === payload.characterId)
@@ -147,6 +140,21 @@ export class RoomManager {
             : payload?.withBots
               ? activeChars[0]?.id ?? null
               : null;
+        const rawName = (payload?.playerName || '').trim().slice(0, 24);
+        const requestedCharDef = requestedChar
+          ? this.content.characters.get(requestedChar)
+          : activeChars[0];
+        const playerName =
+          rawName && rawName.toLowerCase() !== 'explorer'
+            ? rawName
+            : requestedCharDef
+              ? requestedCharDef.name.split(' ')[0]
+              : 'Aldric';
+        const visibility = payload?.visibility === 'private' || payload?.withBots ? 'private' : 'public';
+        const maxPlayers: 3 | 4 = payload?.maxPlayers === 3 ? 3 : 4;
+        const code = makeRoomCode();
+        const playerId = `plr_${crypto.randomBytes(4).toString('hex')}`;
+        const sessionToken = crypto.randomBytes(12).toString('hex');
 
         const host: LobbyPlayer = {
           id: playerId,
@@ -216,7 +224,18 @@ export class RoomManager {
           return;
         }
 
-        const playerName = (payload?.playerName || 'Explorer').trim().slice(0, 24) || 'Explorer';
+        const rawName = (payload?.playerName || '').trim().slice(0, 24);
+        const takenChars = new Set(room.players.map((p) => p.characterId).filter(Boolean));
+        const fallbackChar =
+          this.content.lists.activeCharacters.find((c) => !takenChars.has(c.id)) ??
+          this.content.lists.activeCharacters[0];
+        // Remove generic "Explorer" placeholder: use an available character's first name when no custom name entered
+        const playerName =
+          rawName && rawName.toLowerCase() !== 'explorer'
+            ? rawName
+            : fallbackChar
+              ? fallbackChar.name.split(' ')[0]
+              : 'Aldric';
         const playerId = `plr_${crypto.randomBytes(4).toString('hex')}`;
         const sessionToken = crypto.randomBytes(12).toString('hex');
 
@@ -335,13 +354,21 @@ export class RoomManager {
               null;
             holder.characterId = fallback;
             const fbDef = fallback ? this.content.characters.get(fallback) : undefined;
-            if (fbDef) holder.name = `${fbDef.name.split(' ')[0]} (Bot)`;
+            if (fbDef) holder.name = fbDef.name.split(' ')[0];
           } else {
             return ack?.({ ok: false, error: 'That character is already selected by another player.' });
           }
         }
 
         player.characterId = payload.characterId;
+        // If player had default character/placeholder name, sync to newly chosen character's short name
+        const isDefaultCharName =
+          !player.name ||
+          player.name.toLowerCase() === 'explorer' ||
+          this.content.lists.characters.some((c) => c.name.split(' ')[0] === player.name);
+        if (isDefaultCharName) {
+          player.name = charDef.name.split(' ')[0];
+        }
         player.ready = false;
         this.broadcastLobby(room);
         ack?.({ ok: true });
@@ -503,16 +530,16 @@ export class RoomManager {
     const taken = new Set(room.players.map((p) => p.characterId).filter(Boolean));
     const available = this.content.lists.activeCharacters.find((c) => !taken.has(c.id));
     if (!available) return null;
-    const bot: LobbyPlayer = {
-      id: `bot_${crypto.randomBytes(4).toString('hex')}`,
-      sessionToken: '',
-      socketId: null,
-      name: `${available.name.split(' ')[0]} (Bot)`,
-      characterId: available.id,
-      ready: true,
-      connected: true,
-      isBot: true
-    };
+        const bot: LobbyPlayer = {
+          id: `bot_${crypto.randomBytes(4).toString('hex')}`,
+          sessionToken: '',
+          socketId: null,
+          name: available.name.split(' ')[0],
+          characterId: available.id,
+          ready: true,
+          connected: true,
+          isBot: true
+        };
     room.players.push(bot);
     return bot;
   }
