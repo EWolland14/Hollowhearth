@@ -1,6 +1,6 @@
 # Hollowhearth
 
-**Hollowhearth** is a real-time online survival boardgame for 3–4 players in a desktop web browser. Explorers gather at a campfire in the Hollow, push outward block by block across five distinct biomes, build defenses, unlock spells and abilities, and hunt a procedurally constructed Boss — while watching for a hidden Traitor in 4-player games.
+Kindle the campfire and venture into the Hollow, where crumbling ruins, frozen spans, and lava-lit depths hide ancient dangers. Raise walls, wield cursed steel, and grow mighty enough to face the beast that stirs beneath the stone. Yet among your company, a traitor waits in the shadows. Trust with caution.
 
 ## Project Structure
 
