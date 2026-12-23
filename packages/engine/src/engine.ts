@@ -11,6 +11,7 @@ import {
   initializeMap,
   isAdjacent,
   isAdjacentToExplored,
+  isCardinalAdjacent,
   isTilePassableForPlayer,
   rerollSingleTile,
   revealDangerousTilesInRange,
@@ -101,17 +102,22 @@ function rarityWeight(rarity: string): number {
   return 1;
 }
 
+function getEffectiveSpeed(player: PlayerState): number {
+  return Math.max(1, player.baseSpeed + player.speedModifier);
+}
+
 function generateMarketStock(
   content: ContentBundle,
   rng: SeededRng,
   nextIdFn: (prefix: string) => string
 ): MarketStockItem[] {
   const stock: MarketStockItem[] = [];
-  const size = content.config.market.stockSize;
-  const openCards = content.lists.openActionCards;
-  const openItems = content.lists.openItems;
+  const openCards = rng.shuffle(content.lists.openActionCards);
+  const openItems = rng.shuffle(content.lists.openItems);
+  const spells = rng.shuffle(content.lists.spells);
+  const events = rng.shuffle(content.lists.events);
 
-  // Always include Arcane Tome in initial stock so Wizard unlock is reliably discoverable
+  // Section 1: Items (always include Arcane Tome + 4 varied open items)
   const tome = content.items.get('arcane_tome');
   if (tome) {
     stock.push({
@@ -121,29 +127,47 @@ function generateMarketStock(
       price: content.config.market.pricesByRarity[tome.rarity]
     });
   }
-
-  while (stock.length < size) {
-    const pickItem = rng.chance(0.5);
-    if (pickItem && openItems.length > 0) {
-      const item = rng.weightedPick(openItems, (i) => rarityWeight(i.rarity));
-      stock.push({
-        id: nextIdFn('mkt'),
-        kind: 'item',
-        refId: item.id,
-        price: content.config.market.pricesByRarity[item.rarity]
-      });
-    } else if (openCards.length > 0) {
-      const card = rng.weightedPick(openCards, (c) => rarityWeight(c.rarity));
-      stock.push({
-        id: nextIdFn('mkt'),
-        kind: 'card',
-        refId: card.id,
-        price: content.config.market.pricesByRarity[card.rarity]
-      });
-    } else {
-      break;
-    }
+  for (const item of openItems) {
+    if (item.id === 'arcane_tome') continue;
+    if (stock.filter((s) => s.kind === 'item').length >= 5) break;
+    stock.push({
+      id: nextIdFn('mkt'),
+      kind: 'item',
+      refId: item.id,
+      price: content.config.market.pricesByRarity[item.rarity]
+    });
   }
+
+  // Section 2: Action Cards (4 varied cards)
+  for (const card of openCards.slice(0, 4)) {
+    stock.push({
+      id: nextIdFn('mkt'),
+      kind: 'card',
+      refId: card.id,
+      price: content.config.market.pricesByRarity[card.rarity]
+    });
+  }
+
+  // Section 3: Spells (3 arcane scrolls)
+  for (const sp of spells.slice(0, 3)) {
+    stock.push({
+      id: nextIdFn('mkt'),
+      kind: 'spell',
+      refId: sp.id,
+      price: Math.max(3, sp.cost.arcs + 2)
+    });
+  }
+
+  // Section 4: Events (2 world-boon event scrolls)
+  for (const ev of events.slice(0, 2)) {
+    stock.push({
+      id: nextIdFn('mkt'),
+      kind: 'event',
+      refId: ev.id,
+      price: 2
+    });
+  }
+
   return stock;
 }
 
@@ -262,6 +286,7 @@ export function createGame(options: CreateGameOptions): GameState {
     players[setup.id] = {
       id: setup.id,
       name: setup.name,
+      isBot: Boolean(setup.isBot),
       characterId: charDef.id,
       position: { ...seat },
       health: charDef.baseHealth ?? content.config.game.defaultBaseHealth,
@@ -269,6 +294,8 @@ export function createGame(options: CreateGameOptions): GameState {
       magic: charDef.baseMagic ?? content.config.game.defaultBaseMagic,
       maxMagic: content.config.game.maxMagic,
       arcs: charDef.startingArcs ?? content.config.game.startingArcs,
+      baseSpeed: charDef.speed ?? 3,
+      speedModifier: 0,
       eliminated: false,
       disconnected: false,
       isTraitor,
@@ -387,6 +414,7 @@ function beginPlayerTurn(state: GameState, content: ContentBundle, events: GameL
   active.usedGeneralThisTurn = false;
   active.generalActionsUsedThisTurn = [];
   active.freeMovesUsedThisTurn = 0;
+  active.speedModifier = 0;
   active.stats.turnsTaken += 1;
   state.pendingExplore = null;
   state.timers.turnSecondsElapsed = 0;
@@ -734,23 +762,31 @@ function handleMove(
   if (player.rootedTurns > 0) {
     return { ok: false, error: 'You are rooted and cannot move this turn.', events };
   }
-  const moveCap = content.config.game.tbdFreeMovementLimitPerTurn;
-  // TODO(TBD): Confirm whether free movement is unlimited per turn or capped at 3 tiles.
-  if (moveCap !== null && player.freeMovesUsedThisTurn >= moveCap) {
-    return { ok: false, error: `Movement limit (${moveCap}) reached for this turn.`, events };
+  const speedCap = getEffectiveSpeed(player);
+  if (player.freeMovesUsedThisTurn >= speedCap) {
+    return { ok: false, error: `Movement limit (Speed ${speedCap}) reached for this turn.`, events };
   }
-  if (!isAdjacent(player.position, target)) {
-    return { ok: false, error: 'You can only move 1 adjacent tile at a time.', events };
+  if (!isCardinalAdjacent(player.position, target)) {
+    return { ok: false, error: 'Move along grid edges only (no diagonal movement).', events };
   }
+  const currentTile = state.tiles[coordKey(player.position)];
   const tile = state.tiles[coordKey(target)];
   if (!tile) {
     return { ok: false, error: 'Target tile is out of map bounds.', events };
   }
   if (!tile.explored) {
-    return { ok: false, error: 'Target tile is unexplored. Use Explore instead.', events };
+    return { ok: false, error: 'Target tile is unexplored. Use Explore to inspect it first.', events };
   }
   if (!isTilePassableForPlayer(tile, false)) {
     return { ok: false, error: 'Movement blocked by cliff or wall.', events };
+  }
+  // Multi-tile walkable structure rule: entering an interior tile from outside requires passing through an entrance
+  if (
+    tile.structureId &&
+    tile.structureRole === 'interior' &&
+    currentTile?.structureId !== tile.structureId
+  ) {
+    return { ok: false, error: `Enter ${tile.structureName ?? 'the structure'} through its doorway.`, events };
   }
   // Ruin Sentry trait blocks its tile
   const blockingSentry = state.monsters.find(
@@ -766,6 +802,22 @@ function handleMove(
     actorId: player.id,
     data: { target }
   });
+
+  // Dynamic biome/surface Speed effects
+  if (tile.surface === 'ice' && player.speedModifier >= 0 && player.baseSpeed > 1) {
+    player.speedModifier = -1;
+    pushLog(state, events, 'speed_changed', `${player.name} slipped on frost (-1 Speed).`, {
+      actorId: player.id,
+      data: { delta: -1, reason: 'Frozen Ground', newSpeed: getEffectiveSpeed(player), pos: { ...target } }
+    });
+  } else if (tile.transition === 'road' && player.speedModifier <= 0) {
+    player.speedModifier = 1;
+    pushLog(state, events, 'speed_changed', `${player.name} gained +1 Speed on the Stone Road.`, {
+      actorId: player.id,
+      data: { delta: 1, reason: 'Stone Road', newSpeed: getEffectiveSpeed(player), pos: { ...target } }
+    });
+  }
+
   handleTileEntryEffects(state, player, tile, content, events);
   return { ok: true, events };
 }
@@ -1886,6 +1938,34 @@ function handleVisitLocation(
       state.marketStock.splice(stockIdx, 1);
       if (listing.kind === 'item') {
         grantItemToPlayer(state, player, listing.refId, content, events, 'Market');
+      } else if (listing.kind === 'spell') {
+        const sp = content.spells.get(listing.refId);
+        if (sp) {
+          player.isWizard = true;
+          const inst: CardInstance = {
+            instanceId: nextId(state, 'card'),
+            cardId: sp.cardId,
+            kind: 'spell',
+            reusable: true
+          };
+          if (player.hand.length < getPlayerHandLimit(state, player, content)) {
+            player.hand.push(inst);
+          } else {
+            player.deck.push(inst);
+          }
+          pushLog(state, events, 'market_buy', `${player.name} acquired the ${sp.name} spell at the Market.`, {
+            actorId: player.id
+          });
+        }
+      } else if (listing.kind === 'event') {
+        const evDef = content.events.get(listing.refId);
+        if (evDef) {
+          addMagic(player, 1);
+          healPlayer(state, player, player, 1, content, events, evDef.name);
+          pushLog(state, events, 'market_buy', `${player.name} invoked ${evDef.name} at the Market.`, {
+            actorId: player.id
+          });
+        }
       } else {
         const cDef = content.cards.get(listing.refId);
         if (cDef) {
@@ -2764,6 +2844,8 @@ export function getPlayerView(
         viewerChar?.unlock.effect.kind === 'preview_boss_next_move'
     ) || hasLookoutWarning;
 
+  // Part 1: Full region layout, biome boundaries, transition features, walkable structures, and location icons are visible from start.
+  // Fog hides only the CONTENTS of unexplored regions (monsters, hidden dangers, crystals, dropped items).
   const projectedTiles = Object.values(state.tiles).map((t) => {
     if (!t.explored) {
       return {
@@ -2773,15 +2855,22 @@ export function getPlayerView(
         blockX: t.blockX,
         blockY: t.blockY,
         explored: false,
-        biome: 'fog' as const,
-        isCliff: false,
-        isWall: false,
+        biome: t.biome,
+        regionId: t.regionId,
+        surface: t.surface,
+        transition: t.transition,
+        structureId: t.structureId,
+        structureType: t.structureType,
+        structureRole: t.structureRole,
+        structureName: t.structureName,
+        isCliff: t.isCliff,
+        isWall: t.isWall,
         isDangerousVisible: false,
         hasCrystal: false,
-        hasRubble: false,
-        hasLavaPatch: false,
+        hasRubble: t.hasRubble,
+        hasLavaPatch: t.hasLavaPatch,
         isBossTerritory: t.isBossTerritory,
-        locationId: null,
+        locationId: t.locationId,
         building: null,
         barrier: null,
         droppedItems: []
@@ -2795,6 +2884,13 @@ export function getPlayerView(
       blockY: t.blockY,
       explored: true,
       biome: t.biome,
+      regionId: t.regionId,
+      surface: t.surface,
+      transition: t.transition,
+      structureId: t.structureId,
+      structureType: t.structureType,
+      structureRole: t.structureRole,
+      structureName: t.structureName,
       isCliff: t.isCliff,
       isWall: t.isWall,
       isDangerousVisible: t.isDangerous && (t.dangerRevealed || canSeeHiddenDanger),
@@ -2814,9 +2910,11 @@ export function getPlayerView(
     const isSelf = id === viewerId;
     const showTraitor = p.traitorRevealed || state.phase === 'ended' || (isSelf && p.isTraitor);
     const spellCount = p.hand.filter((c) => c.kind === 'spell').length + p.deck.filter((c) => c.kind === 'spell').length;
+    const effSpeed = getEffectiveSpeed(p);
     return {
       id: p.id,
       name: p.name,
+      isBot: Boolean(p.isBot),
       characterId: p.characterId,
       position: p.position,
       health: p.health,
@@ -2824,6 +2922,9 @@ export function getPlayerView(
       magic: p.magic,
       maxMagic: p.maxMagic,
       arcs: p.arcs,
+      baseSpeed: p.baseSpeed,
+      speedModifier: p.speedModifier,
+      speed: effSpeed,
       eliminated: p.eliminated,
       disconnected: p.disconnected,
       isWizard: p.isWizard,
@@ -2842,10 +2943,7 @@ export function getPlayerView(
       usedSignatureThisTurn: p.usedSignatureThisTurn,
       usedGeneralThisTurn: p.usedGeneralThisTurn,
       freeMovesUsedThisTurn: p.freeMovesUsedThisTurn,
-      movesRemaining:
-        content.config.game.tbdFreeMovementLimitPerTurn !== null
-          ? Math.max(0, content.config.game.tbdFreeMovementLimitPerTurn - p.freeMovesUsedThisTurn)
-          : null,
+      movesRemaining: Math.max(0, effSpeed - p.freeMovesUsedThisTurn),
       riposteActive: p.riposteActive,
       stealthRounds: isSelf ? p.stealthRounds : 0,
       defenseBonus: p.defenseBonus,
@@ -2855,7 +2953,7 @@ export function getPlayerView(
   });
 
   const visibleMonsters = state.monsters
-    .filter((m) => !m.hidden)
+    .filter((m) => !m.hidden && state.tiles[coordKey(m.position)]?.explored)
     .map((m) => ({ ...m }));
 
   const visibleLog = state.log

@@ -239,10 +239,25 @@ export function damageMonster(
   if (calc.immune) {
     pushLog(state, events, 'combat_immune', `${monster.name} is immune to ${calc.effectiveType}!`, {
       actorId: attacker?.id,
-      data: { monsterId: monster.id, damageType: calc.effectiveType }
+      data: {
+        monsterId: monster.id,
+        fromPos: attacker ? { ...attacker.position } : null,
+        toPos: { ...monster.position },
+        damageType: calc.effectiveType,
+        blocked: true
+      }
     });
     return 0;
   }
+
+  const attackStyle =
+    source === 'Stone Strike'
+      ? 'stone_strike'
+      : ['fire', 'frost', 'arcane', 'nature'].includes(calc.effectiveType)
+        ? 'magic'
+        : calc.effectiveType === 'pierce' || (attacker && Math.max(Math.abs(attacker.position.x - monster.position.x), Math.abs(attacker.position.y - monster.position.y)) >= 2)
+          ? 'ranged'
+          : 'melee';
 
   monster.health = Math.max(0, monster.health - calc.total);
   monster.hidden = false;
@@ -259,6 +274,10 @@ export function damageMonster(
       actorId: attacker?.id,
       data: {
         targetMonsterId: monster.id,
+        fromPos: attacker ? { ...attacker.position } : null,
+        toPos: { ...monster.position },
+        attackStyle,
+        source,
         damage: calc.total,
         damageType: calc.effectiveType,
         weaknessHit: calc.weaknessHit,

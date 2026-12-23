@@ -1,6 +1,15 @@
 // M2: Map System — isometric coordinates, organic Voronoi biome regions, fog of war, cliffs/walls, LOS, dangerous tiles, locations.
 
-import type { BiomeId, ContentBundle, Coord, GameState, Tile } from './types.js';
+import type {
+  BiomeId,
+  BiomeTransitionKind,
+  ContentBundle,
+  Coord,
+  GameState,
+  GroundSurface,
+  StructureType,
+  Tile
+} from './types.js';
 import type { SeededRng } from './rng.js';
 
 export function coordKey(c: Coord): string {
@@ -27,6 +36,24 @@ export function isAdjacent(a: Coord, b: Coord): boolean {
 
 export function sameCoord(a: Coord, b: Coord): boolean {
   return a.x === b.x && a.y === b.y;
+}
+
+export function manhattanDistance(a: Coord, b: Coord): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+/** Strict 4-directional cardinal adjacency along grid edges (NO diagonal movement). */
+export function isCardinalAdjacent(a: Coord, b: Coord): boolean {
+  return manhattanDistance(a, b) === 1;
+}
+
+export function getNeighbors4(c: Coord): Coord[] {
+  return [
+    { x: c.x + 1, y: c.y },
+    { x: c.x - 1, y: c.y },
+    { x: c.x, y: c.y + 1 },
+    { x: c.x, y: c.y - 1 }
+  ];
 }
 
 export function getNeighbors8(c: Coord): Coord[] {
@@ -137,12 +164,101 @@ export function hasLineOfSight(
 
 function tileJitter(x: number, y: number): number {
   const h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
-  return (h - Math.floor(h)) * 1.35 - 0.675;
+  return (h - Math.floor(h)) * 1.45 - 0.725;
+}
+
+/** Smooth multi-tile patch noise so terrain surfaces cover natural multi-tile patches rather than single tiles. */
+function patchNoise(x: number, y: number, salt: number): number {
+  const v =
+    Math.sin(x * 0.62 + y * 0.44 + salt * 1.7) * 0.55 +
+    Math.cos(x * 0.41 - y * 0.68 + salt * 3.1) * 0.45;
+  return (v + 1) * 0.5; // 0..1
+}
+
+/** At least 4 distinct ground surfaces per biome, grouped in natural multi-tile patches. */
+export function pickBiomeSurface(biome: BiomeId, x: number, y: number, seedSalt = 0): GroundSurface {
+  const n = patchNoise(x, y, seedSalt + biome.length * 0.9);
+  switch (biome) {
+    case 'campsite':
+      if (x === 0 && y === 0) return 'stone_paving';
+      if (n < 0.28) return 'stone_paving';
+      if (n < 0.56) return 'dirt';
+      if (n < 0.8) return 'cobble';
+      return 'grass';
+    case 'overgrown_terraces':
+      if (n < 0.3) return 'grass';
+      if (n < 0.54) return 'moss';
+      if (n < 0.78) return 'dirt';
+      return 'stone_paving';
+    case 'sunken_ruins':
+      if (n < 0.28) return 'stone_paving';
+      if (n < 0.54) return 'moss';
+      if (n < 0.78) return 'water';
+      return 'rubble';
+    case 'frozen_span':
+      if (n < 0.32) return 'snow';
+      if (n < 0.6) return 'ice';
+      if (n < 0.82) return 'cobble';
+      return 'rubble';
+    case 'lava_depths':
+      if (n < 0.32) return 'basalt';
+      if (n < 0.58) return 'lava';
+      if (n < 0.8) return 'rubble';
+      return 'dirt';
+    case 'desert_sands':
+      if (n < 0.34) return 'sand';
+      if (n < 0.62) return 'sandstone';
+      if (n < 0.82) return 'dirt';
+      return 'rubble';
+    default:
+      return 'stone_paving';
+  }
+}
+
+function chooseTransitionBetween(a: BiomeId, b: BiomeId): BiomeTransitionKind {
+  const pair = new Set([a, b]);
+  if (pair.has('sunken_ruins')) return 'shoreline';
+  if (pair.has('frozen_span')) return 'frost_creep';
+  if (pair.has('lava_depths')) return 'ash_border';
+  if (pair.has('campsite')) return 'road';
+  return 'bridge';
+}
+
+function stampStructure(
+  tiles: Record<string, Tile>,
+  structureId: string,
+  structureType: StructureType,
+  structureName: string,
+  cells: Array<{ x: number; y: number; role: 'entrance' | 'interior' }>,
+  explored = false
+): boolean {
+  const resolved: Tile[] = [];
+  for (const c of cells) {
+    const t = tiles[coordKey(c)];
+    if (!t || t.structureId || t.isBossTerritory) return false;
+    resolved.push(t);
+  }
+  for (let i = 0; i < cells.length; i++) {
+    const t = resolved[i];
+    t.structureId = structureId;
+    t.structureType = structureType;
+    t.structureRole = cells[i].role;
+    t.structureName = structureName;
+    t.surface = 'interior_flagstone';
+    t.isCliff = false;
+    t.isWall = false;
+    t.isDangerous = false;
+    if (explored) t.explored = true;
+  }
+  return true;
 }
 
 /**
- * Generate an organic world map using perturbed Voronoi biome regions instead of rigid 3x3 blocks.
- * Starting campsite is a cozy circular hearth clearing at the center; Boss Territory is an organic sanctuary.
+ * Generate an organic world map using perturbed Voronoi biome regions with:
+ * - Natural transition features (roads, bridges, shorelines, frost creep, ash borders) wherever two biomes meet
+ * - At least 4 distinct multi-tile surface patches per biome
+ * - Walkable multi-tile structures (Hearth Gatehouse, Sunken Temple, Old Watchtower)
+ * - Full region layout visible from start (fog hides contents: monsters, items, hidden dangers)
  */
 export function initializeMap(
   content: ContentBundle,
@@ -156,15 +272,17 @@ export function initializeMap(
   const radius = 5; // 11x11 spacious organic world
   const tiles: Record<string, Tile> = {};
   const explorableBiomes = content.lists.explorableBiomes.map((b) => b.id);
+  const seedSalt = rng.next() * 10;
 
-  // Place organic Voronoi biome seeds around the Hollow so regions flow naturally (never 3x3 squares)
-  const biomeSeeds: Array<{ x: number; y: number; biome: BiomeId }> = [];
+  // Place organic Voronoi biome regions around the Hollow (curved boundaries, never straight strips)
+  const biomeSeeds: Array<{ id: string; x: number; y: number; biome: BiomeId }> = [];
   const shuffledBiomes = rng.shuffle(explorableBiomes);
-  for (let i = 0; i < 10; i++) {
-    const angle = (Math.PI * 2 * i) / 10 + rng.next() * 0.45;
-    const dist = 2.6 + rng.next() * 2.8;
+  for (let i = 0; i < 8; i++) {
+    const angle = (Math.PI * 2 * i) / 8 + rng.next() * 0.42;
+    const dist = 3.1 + rng.next() * 2.1;
     const biome = shuffledBiomes[i % shuffledBiomes.length];
     biomeSeeds.push({
+      id: `reg_${biome}_${i}`,
       x: Math.cos(angle) * dist,
       y: Math.sin(angle) * dist,
       biome
@@ -182,28 +300,29 @@ export function initializeMap(
     bossCenter.y = 0;
   }
 
-  // Generate tiles with organic biome boundaries
+  // Generate tiles with organic biome boundaries and multi-tile surface patches
   for (let x = -radius; x <= radius; x++) {
     for (let y = -radius; y <= radius; y++) {
       const distFromOrigin = Math.hypot(x, y);
-      // Organic circular Campsite hearth clearing (center + 4 cardinal + 4 diagonal = cozy camp clearing)
       const isCampsite = distFromOrigin <= 1.45;
-      // Organic Boss Sanctuary (center + irregular neighbors)
       const distToBoss = Math.hypot(x - bossCenter.x, y - bossCenter.y);
       const isBossTerritory = !isCampsite && distToBoss <= 1.35;
 
       let biome: BiomeId = 'campsite';
+      let regionId = 'reg_campsite';
       if (!isCampsite) {
         let bestSeed = biomeSeeds[0];
         let bestScore = Infinity;
         for (const seed of biomeSeeds) {
-          const d = Math.hypot(x - seed.x, y - seed.y) + tileJitter(x + seed.x, y + seed.y);
+          const warp = Math.sin(x * 0.75 + seedSalt) * 0.55 + Math.cos(y * 0.75 - seedSalt) * 0.55;
+          const d = Math.hypot(x - seed.x, y - seed.y) + warp + tileJitter(x + seed.x, y + seed.y) * 0.45;
           if (d < bestScore) {
             bestScore = d;
             bestSeed = seed;
           }
         }
         biome = bestSeed.biome;
+        regionId = bestSeed.id;
       }
 
       const key = coordKey({ x, y });
@@ -211,11 +330,11 @@ export function initializeMap(
       const isBossCenter = x === bossCenter.x && y === bossCenter.y;
       const canHaveObstacle = !isCampsite && !isBossCenter;
 
-      // Natural cliff ridges: slight clustering when neighbor is cliff
-      const isCliff = canHaveObstacle && rng.chance(cliffChance);
-      const isWall = !isCliff && canHaveObstacle && biome === 'sunken_ruins' && rng.chance(0.07);
+      const isCliff = canHaveObstacle && rng.chance(cliffChance * 0.75);
+      const isWall = !isCliff && canHaveObstacle && biome === 'sunken_ruins' && rng.chance(0.05);
       const isDangerous = !isCampsite && !isCliff && !isWall && !isBossCenter && rng.chance(dangerousTileBaseChance);
       const hasCrystal = !isCampsite && !isCliff && !isWall && !isDangerous && rng.chance(crystalChance);
+      const surface = pickBiomeSurface(biome, x, y, seedSalt);
 
       tiles[key] = {
         key,
@@ -224,6 +343,13 @@ export function initializeMap(
         blockX: x,
         blockY: y,
         biome,
+        regionId,
+        surface,
+        transition: null,
+        structureId: null,
+        structureType: null,
+        structureRole: null,
+        structureName: null,
         explored: isCampsite,
         isCliff,
         isWall,
@@ -231,8 +357,8 @@ export function initializeMap(
         dangerRevealed: false,
         hasCrystal,
         crystalHarvested: false,
-        hasRubble: false,
-        hasLavaPatch: false,
+        hasRubble: surface === 'rubble',
+        hasLavaPatch: surface === 'lava',
         isBossTerritory,
         locationId: isCenter ? 'campsite' : null,
         building: null,
@@ -243,11 +369,47 @@ export function initializeMap(
     }
   }
 
-  // Place spaced special Locations organically (no two locations adjacent!)
+  // Natural Biome Transitions: wherever two different biomes meet along cardinal edges, add a transition feature!
+  for (const tile of Object.values(tiles)) {
+    if (tile.biome === 'campsite') continue;
+    for (const n of getNeighbors4(tile)) {
+      const nt = tiles[coordKey(n)];
+      if (nt && nt.biome !== tile.biome) {
+        tile.transition = chooseTransitionBetween(tile.biome, nt.biome);
+        // Keep transition pathways navigable (bridges/roads/shorelines shouldn't be blocked by cliffs)
+        if (tile.transition === 'road' || tile.transition === 'bridge') {
+          tile.isCliff = false;
+          tile.isWall = false;
+        }
+        break;
+      }
+    }
+  }
+
+  // Stamp Walkable Multi-Tile Structures:
+  // 1. Hearth Gatehouse (2x1 walkable structure bordering the Campsite so players can enter immediately)
+  stampStructure(
+    tiles,
+    'struct_hearth_gatehouse',
+    'gatehouse',
+    'Hearth Gatehouse',
+    [
+      { x: 0, y: -2, role: 'entrance' },
+      { x: 1, y: -2, role: 'interior' }
+    ],
+    true
+  );
+
+  // Place spaced special Locations organically (visible as icon badges from start)
   const placedLocations: Coord[] = [{ x: 0, y: 0 }];
   const nonCampTiles = rng.shuffle(
     Object.values(tiles).filter(
-      (t) => t.biome !== 'campsite' && !t.isCliff && !t.isWall && !t.isBossTerritory
+      (t) =>
+        t.biome !== 'campsite' &&
+        !t.isCliff &&
+        !t.isWall &&
+        !t.isBossTerritory &&
+        !t.structureId
     )
   );
   const desiredLocations = ['scriptorium', 'healing_shrine', 'market', 'crystal_mine', 'watchtower', 'healing_shrine', 'market'];
@@ -257,6 +419,7 @@ export function initializeMap(
     const spot = nonCampTiles.find(
       (t) =>
         !t.locationId &&
+        !t.structureId &&
         locDef.biomes.includes(t.biome) &&
         placedLocations.every((p) => chebyshevDistance(p, t) >= 2)
     );
@@ -269,13 +432,52 @@ export function initializeMap(
   }
 
   // Guarantee Scriptorium exists for Wizard unlock path
-  if (!Object.values(tiles).some((t) => t.locationId === 'scriptorium')) {
-    const fallback = nonCampTiles.find((t) => !t.locationId);
+  let scriptoriumTile = Object.values(tiles).find((t) => t.locationId === 'scriptorium');
+  if (!scriptoriumTile) {
+    const fallback = nonCampTiles.find((t) => !t.locationId && !t.structureId);
     if (fallback) {
       fallback.biome = 'sunken_ruins';
       fallback.locationId = 'scriptorium';
       fallback.isDangerous = false;
+      scriptoriumTile = fallback;
     }
+  }
+
+  // 2. Sunken Temple (2x2 walkable ruined temple around Scriptorium)
+  if (scriptoriumTile) {
+    const sx = Math.max(-4, Math.min(3, scriptoriumTile.x));
+    const sy = Math.max(-4, Math.min(3, scriptoriumTile.y));
+    stampStructure(
+      tiles,
+      'struct_sunken_temple',
+      'ruined_temple',
+      'Ruined Temple',
+      [
+        { x: sx, y: sy, role: 'entrance' },
+        { x: sx + 1, y: sy, role: 'interior' },
+        { x: sx, y: sy + 1, role: 'interior' },
+        { x: sx + 1, y: sy + 1, role: 'interior' }
+      ],
+      false
+    );
+  }
+
+  // 3. Old Watchtower (1x2 walkable tower around Watchtower location)
+  const watchTile = Object.values(tiles).find((t) => t.locationId === 'watchtower' && !t.structureId);
+  if (watchTile) {
+    const wx = watchTile.x;
+    const wy = Math.max(-4, Math.min(3, watchTile.y));
+    stampStructure(
+      tiles,
+      'struct_watchtower',
+      'watch_tower',
+      'Stone Watchtower',
+      [
+        { x: wx, y: wy, role: 'entrance' },
+        { x: wx, y: wy + 1, role: 'interior' }
+      ],
+      false
+    );
   }
 
   return {
@@ -332,6 +534,13 @@ export function generateBlockTiles(
     blockX: bx,
     blockY: by,
     biome,
+    regionId: `reg_${biome}`,
+    surface: pickBiomeSurface(biome, bx, by, 1),
+    transition: null,
+    structureId: null,
+    structureType: null,
+    structureRole: null,
+    structureName: null,
     explored,
     isCliff: false,
     isWall: false,
@@ -427,9 +636,9 @@ export function findNextStepToward(
       foundGoal = true;
       break;
     }
-    const neighbors = getNeighbors8(cur).sort((a, b) => {
-      const da = chebyshevDistance(a, to);
-      const db = chebyshevDistance(b, to);
+    const neighbors = getNeighbors4(cur).sort((a, b) => {
+      const da = manhattanDistance(a, to);
+      const db = manhattanDistance(b, to);
       if (da !== db) return da - db;
       if (a.x !== b.x) return a.x - b.x;
       return a.y - b.y;

@@ -1205,13 +1205,13 @@ select:focus {
 .char-nameplate {
   position: fixed;
   transform: translate(-50%, -100%);
-  min-width: 108px;
-  max-width: 152px;
-  padding: 4px 8px 5px;
+  min-width: 126px;
+  max-width: 196px;
+  padding: 5px 9px 6px;
   border-radius: 7px;
-  background: rgba(16, 14, 22, 0.88);
-  border: 1.5px solid rgba(212, 166, 83, 0.42);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.72);
+  background: rgba(14, 18, 34, 0.92);
+  border: 1.5px solid rgba(212, 160, 74, 0.48);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.78);
   pointer-events: auto;
   cursor: pointer;
   transition: opacity 0.2s ease, border-color 0.2s ease;
@@ -1306,8 +1306,8 @@ select:focus {
   align-items: center;
   gap: 2px;
   cursor: pointer;
-  min-width: 46px;
-  max-width: 62px;
+  min-width: 70px;
+  max-width: 96px;
 }
 
 .turn-ring-wrap {
@@ -1384,11 +1384,307 @@ select:focus {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
-  max-width: 58px;
+  max-width: 102px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-top: 3px;
+  margin-top: 4px;
+}
+
+.turn-speed-pip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-num);
+  font-size: 10px;
+  font-weight: 700;
+  color: #4fd1c5;
+  margin-top: 1px;
+}
+
+/* Labeled Top-Center Stat Bar (Health, Arcs, Magic, Speed — every icon has a clear text label) */
+.hud-stats-bar {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  z-index: 16;
+}
+
+.hud-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.hud-stat-label {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.boss-labeled-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(84, 22, 22, 0.94) 0%, rgba(44, 12, 16, 0.96) 100%);
+  border: 1.5px solid #e05542;
+  color: #ffe8e5;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 0 16px rgba(194, 70, 47, 0.45);
+}
+
+/* Selected Card Confirm / Cancel Action Bar (Addendum B) */
+.card-confirm-bar {
+  position: fixed;
+  bottom: 318px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  z-index: 28;
+  border: 1.5px solid #f2c96b;
+  background: linear-gradient(180deg, rgba(26, 34, 64, 0.97) 0%, rgba(12, 16, 32, 0.98) 100%);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.82), 0 0 22px rgba(242, 201, 107, 0.28);
+}
+
+.card-confirm-meta {
+  display: flex;
+  flex-direction: column;
+  max-width: 310px;
+}
+
+.card-confirm-title {
+  font-family: var(--font-heading);
+  font-size: 13px;
+  color: #f2c96b;
+  font-weight: 700;
+}
+
+.card-confirm-desc {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: #efe6d2;
+}
+
+/* =========================================================
+   3-COLUMN ORNATE MARKET MODAL (Addendum A)
+   ========================================================= */
+.market-modal-box {
+  width: min(1040px, 95vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 26px;
+  overflow: hidden;
+}
+
+.market-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1.5px solid rgba(212, 160, 74, 0.52);
+}
+
+.market-layout {
+  display: grid;
+  grid-template-columns: 1fr 270px;
+  gap: 18px;
+  overflow: hidden;
+  flex: 1;
+}
+
+.market-sections-scroll {
+  overflow-y: auto;
+  padding-right: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.market-section-title {
+  font-family: var(--font-heading);
+  font-size: 15px;
+  font-weight: 700;
+  color: #f2c96b;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding-bottom: 6px;
+  margin: 0 0 10px;
+  border-bottom: 1px solid rgba(212, 160, 74, 0.36);
+}
+
+.market-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.market-card {
+  position: relative;
+  padding: 5px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #c69853 0%, #7d582a 45%, #4a3216 78%, #ad8040 100%);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.market-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.8), 0 0 18px rgba(242, 201, 107, 0.42);
+}
+
+.market-card.rarity-rare {
+  background: linear-gradient(145deg, #98bddb 0%, #4b7399 45%, #28415b 78%, #7da4c4 100%);
+}
+
+.market-card.rarity-legendary {
+  background: linear-gradient(145deg, #cf9eff 0%, #7d49b8 45%, #44226d 78%, #b57ee8 100%);
+}
+
+.market-card.kind-spell {
+  background: linear-gradient(145deg, #74c2f7 0%, #2a6db0 45%, #173c68 78%, #5caae3 100%);
+}
+
+.market-card.kind-event {
+  background: linear-gradient(145deg, #b78ce6 0%, #683f96 45%, #3a2057 78%, #9e72cf 100%);
+}
+
+.market-card.unaffordable {
+  opacity: 0.56;
+  filter: saturate(0.55);
+}
+
+.market-card-inner {
+  flex: 1;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1.5px solid #1b140d;
+  background: #121728;
+  display: flex;
+  flex-direction: column;
+}
+
+.market-card-art {
+  height: 92px;
+  overflow: hidden;
+  background: #0c1020;
+}
+
+.market-card-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.market-card-body {
+  padding: 7px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  background: linear-gradient(180deg, #dfd0af 0%, #cbb890 100%);
+  color: #1f1710;
+}
+
+.market-card-desc {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.market-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  background: #12172a;
+  border-top: 1px solid rgba(212, 160, 74, 0.35);
+}
+
+.market-price {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-num);
+  font-size: 13px;
+  font-weight: 800;
+  color: #f2c96b;
+}
+
+.market-price.too-expensive {
+  color: #f06565;
+}
+
+.market-preview-pane {
+  padding: 14px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(212, 160, 74, 0.45);
+  background: linear-gradient(180deg, #161e3a 0%, #0d1224 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.market-preview-art {
+  width: 100%;
+  height: 146px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1.5px solid #d4a04a;
+}
+
+.market-preview-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.speed-toast {
+  position: fixed;
+  top: 124px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, #1a2c44 0%, #0e1828 100%);
+  border: 1.5px solid #4fd1c5;
+  color: #d6fffa;
+  padding: 7px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  z-index: 88;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.7);
 }
 
 .turn-portrait-slot.active .turn-short-label {

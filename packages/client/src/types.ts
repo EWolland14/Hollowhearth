@@ -59,6 +59,13 @@ export interface ProjectedTile {
   blockY: number;
   explored: boolean;
   biome: string;
+  regionId?: string;
+  surface?: string;
+  transition?: 'road' | 'bridge' | 'shoreline' | 'frost_creep' | 'ash_border' | null;
+  structureId?: string | null;
+  structureType?: 'ruined_temple' | 'watch_tower' | 'gatehouse' | null;
+  structureRole?: 'interior' | 'entrance' | null;
+  structureName?: string | null;
   isCliff: boolean;
   isWall: boolean;
   isDangerousVisible: boolean;
@@ -75,6 +82,7 @@ export interface ProjectedTile {
 export interface ProjectedPlayer {
   id: string;
   name: string;
+  isBot?: boolean;
   characterId: string;
   position: { x: number; y: number };
   health: number;
@@ -82,6 +90,9 @@ export interface ProjectedPlayer {
   magic: number;
   maxMagic: number;
   arcs: number;
+  baseSpeed?: number;
+  speedModifier?: number;
+  speed?: number;
   eliminated: boolean;
   disconnected: boolean;
   isWizard: boolean;
@@ -144,7 +155,7 @@ export interface ProjectedGameView {
   };
   traitorAbilityPoolInPlay: string[];
   traitorSharedPowerActive: boolean;
-  marketStock: Array<{ id: string; kind: 'card' | 'item'; refId: string; price: number }>;
+  marketStock: Array<{ id: string; kind: 'card' | 'item' | 'spell' | 'event'; refId: string; price: number }>;
   pendingTrades: Array<{ id: string; fromPlayerId: string; toPlayerId: string; arcs: number; cardInstanceIds: string[] }>;
   pendingExplore: { blockX: number; blockY: number; biome: string; rerolled: boolean } | null;
   timers: {

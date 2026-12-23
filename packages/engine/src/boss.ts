@@ -224,6 +224,15 @@ export function damageBoss(
     attacker.stats.damageDealt += calc.total;
   }
 
+  const attackStyle =
+    source === 'Stone Strike'
+      ? 'stone_strike'
+      : ['fire', 'frost', 'arcane', 'nature'].includes(calc.effectiveType)
+        ? 'magic'
+        : calc.effectiveType === 'pierce' || (attacker && state.boss.position && Math.max(Math.abs(attacker.position.x - state.boss.position.x), Math.abs(attacker.position.y - state.boss.position.y)) >= 2)
+          ? 'ranged'
+          : 'melee';
+
   pushLog(
     state,
     events,
@@ -232,6 +241,10 @@ export function damageBoss(
     {
       actorId: attacker?.id,
       data: {
+        fromPos: attacker ? { ...attacker.position } : null,
+        toPos: state.boss.position ? { ...state.boss.position } : null,
+        attackStyle,
+        source,
         damage: calc.total,
         damageType: calc.effectiveType,
         weaknessHit: calc.weaknessHit,

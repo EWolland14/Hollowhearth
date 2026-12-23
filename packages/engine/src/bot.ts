@@ -126,8 +126,9 @@ export function chooseBotIntent(state: GameState, content: ContentBundle): Playe
     }
   }
 
-  // 6. Move toward boss (if spawned) or nearest monster or unexplored edge (up to 3 steps per turn in bot AI)
-  if (player.freeMovesUsedThisTurn < 3 && player.rootedTurns <= 0) {
+  // 6. Move toward boss (if spawned) or nearest monster or unexplored edge (up to effective Speed)
+  const botSpeed = Math.max(1, player.baseSpeed + player.speedModifier);
+  if (player.freeMovesUsedThisTurn < botSpeed && player.rootedTurns <= 0) {
     let goal = state.boss.spawned && state.boss.position ? state.boss.position : null;
     if (!goal && state.monsters.length > 0) {
       const nearestMob = [...state.monsters].sort(
@@ -151,6 +152,7 @@ export function chooseBotIntent(state: GameState, content: ContentBundle): Playe
             t &&
               t.explored &&
               isTilePassableForPlayer(t, false) &&
+              !(t.structureId && t.structureRole === 'interior' && currentTile?.structureId !== t.structureId) &&
               !state.monsters.some((m) => m.trait === 'block_tile' && m.position.x === t.x && m.position.y === t.y)
           ),
         false

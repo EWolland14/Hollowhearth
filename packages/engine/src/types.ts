@@ -85,6 +85,7 @@ export interface CharacterDef {
   baseHealth: number;
   baseMagic: number;
   startingArcs: number;
+  speed?: number;
   basicAttackDamage: number;
   basicAttackType: DamageType;
   basicAttackRange: number;
@@ -321,6 +322,25 @@ export interface DroppedItem {
   usesRemaining: number | null;
 }
 
+export type GroundSurface =
+  | 'grass'
+  | 'dirt'
+  | 'stone_paving'
+  | 'cobble'
+  | 'moss'
+  | 'rubble'
+  | 'water'
+  | 'snow'
+  | 'ice'
+  | 'basalt'
+  | 'lava'
+  | 'sand'
+  | 'sandstone'
+  | 'interior_flagstone';
+
+export type BiomeTransitionKind = 'road' | 'bridge' | 'shoreline' | 'frost_creep' | 'ash_border';
+export type StructureType = 'ruined_temple' | 'watch_tower' | 'gatehouse';
+
 export interface Tile {
   key: string;
   x: number;
@@ -328,6 +348,13 @@ export interface Tile {
   blockX: number;
   blockY: number;
   biome: BiomeId;
+  regionId: string;
+  surface: GroundSurface;
+  transition: BiomeTransitionKind | null;
+  structureId: string | null;
+  structureType: StructureType | null;
+  structureRole: 'interior' | 'entrance' | null;
+  structureName: string | null;
   explored: boolean;
   isCliff: boolean;
   isWall: boolean;
@@ -375,6 +402,7 @@ export interface PlayerStats {
 export interface PlayerState {
   id: string;
   name: string;
+  isBot?: boolean;
   characterId: string;
   position: Coord;
   health: number;
@@ -382,6 +410,8 @@ export interface PlayerState {
   magic: number;
   maxMagic: number;
   arcs: number;
+  baseSpeed: number;
+  speedModifier: number;
   eliminated: boolean;
   disconnected: boolean;
   isTraitor: boolean;
@@ -484,7 +514,7 @@ export interface PendingTradeOffer {
 
 export interface MarketStockItem {
   id: string;
-  kind: 'card' | 'item';
+  kind: 'card' | 'item' | 'spell' | 'event';
   refId: string;
   price: number;
 }
@@ -554,6 +584,7 @@ export interface PlayerSetup {
   id: string;
   name: string;
   characterId: string;
+  isBot?: boolean;
 }
 
 export type PlayerIntent =

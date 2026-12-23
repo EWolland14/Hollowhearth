@@ -561,7 +561,8 @@ export class RoomManager {
       players: room.players.map((p) => ({
         id: p.id,
         name: p.name,
-        characterId: p.characterId!
+        characterId: p.characterId!,
+        isBot: p.isBot
       })),
       content: this.content
     });
