@@ -141,8 +141,10 @@ export function createHollowhearthServer(options: HollowhearthServerOptions = {}
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const clientDistCandidates = [
     path.resolve(process.cwd(), 'packages/client/dist'),
+    path.resolve(process.cwd(), '../client/dist'),
     path.resolve(__dirname, '../../../client/dist'),
-    path.resolve(__dirname, '../../../../../packages/client/dist')
+    path.resolve(__dirname, '../../../../../client/dist'),
+    path.resolve(__dirname, '../../../../../../packages/client/dist')
   ];
   const clientDist = clientDistCandidates.find((p) => fs.existsSync(path.join(p, 'index.html')));
   if (clientDist) {

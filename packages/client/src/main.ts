@@ -31,6 +31,53 @@ const COIN_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="non
 const CRYSTAL_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><polygon points="12,2 20,10 12,22 4,10" fill="#58b9f5" stroke="#184a7a" stroke-width="1.8"/><polygon points="12,2 16,10 12,18 8,10" fill="#bce8ff" opacity="0.55"/></svg>`;
 const HEART_ICON_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="#ef6868"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`;
 
+const UNLIT_CAMPFIRE_SVG = `<svg width="78" height="54" viewBox="0 0 96 66" fill="none" aria-hidden="true">
+  <ellipse cx="48" cy="51" rx="34" ry="9" stroke="#d4a04a" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <path d="M22 46 L72 30" stroke="#d4a04a" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M74 46 L24 30" stroke="#d4a04a" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M31 49 L65 49" stroke="#f2c96b" stroke-opacity="0.7" stroke-width="2" stroke-linecap="round"/>
+  <ellipse cx="22" cy="50" rx="5.5" ry="3.2" stroke="#d4a04a" stroke-width="1.5"/>
+  <ellipse cx="36" cy="54" rx="6" ry="3.2" stroke="#d4a04a" stroke-width="1.5"/>
+  <ellipse cx="52" cy="55" rx="6.5" ry="3.3" stroke="#d4a04a" stroke-width="1.5"/>
+  <ellipse cx="67" cy="53" rx="5.5" ry="3.1" stroke="#d4a04a" stroke-width="1.5"/>
+  <ellipse cx="77" cy="48" rx="4.8" ry="2.8" stroke="#d4a04a" stroke-width="1.5"/>
+  <path d="M48 25 C46 19, 51 16, 48 10" stroke="#f2c96b" stroke-opacity="0.45" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="2 3"/>
+  <path d="M40 27 C38 22, 42 20, 40 15" stroke="#f2c96b" stroke-opacity="0.32" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3"/>
+  <path d="M56 27 C58 22, 54 20, 56 15" stroke="#f2c96b" stroke-opacity="0.32" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3"/>
+</svg>`;
+
+function renderHunterEmblems(filled: number, total: number): string {
+  const icons: string[] = [];
+  for (let i = 0; i < total; i++) {
+    const active = i < filled;
+    icons.push(
+      `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="8" r="3.6" fill="${active ? '#f2c96b' : 'none'}" stroke="${active ? '#f2c96b' : '#5f6b8a'}" stroke-width="1.8"/>
+        <path d="M5.5 19.5c0-3.4 2.9-5.8 6.5-5.8s6.5 2.4 6.5 5.8" fill="${active ? 'rgba(242,201,107,0.35)' : 'none'}" stroke="${active ? '#f2c96b' : '#5f6b8a'}" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>`
+    );
+  }
+  return `<span class="room-hunter-icons" aria-label="${filled} of ${total} players">${icons.join('')}</span>`;
+}
+
+function renderLogoEmbersHtml(): string {
+  const sparks: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const x = 16 + ((i * 11) % 68);
+    const dur = 7.5 + (i % 4) * 1.6;
+    const delay = (i * 0.9) % 7;
+    const drift = (i % 2 === 0 ? 1 : -1) * (8 + (i % 3) * 8);
+    sparks.push(
+      `<span class="logo-ember-dot" style="--x:${x}%;--dur:${dur}s;--delay:${delay}s;--drift:${drift}px"></span>`
+    );
+  }
+  return `<div class="logo-ember-drift" aria-hidden="true">${sparks.join('')}</div>`;
+}
+
+function renderPanelBrackets(): string {
+  return `<span class="panel-bracket tl" aria-hidden="true"></span><span class="panel-bracket tr" aria-hidden="true"></span><span class="panel-bracket bl" aria-hidden="true"></span><span class="panel-bracket br" aria-hidden="true"></span>`;
+}
+
 function renderEmbersHtml(): string {
   const sparks: string[] = [];
   for (let i = 0; i < 18; i++) {
@@ -58,6 +105,7 @@ class HollowhearthApp {
   private phaserGame: Phaser.Game | null = null;
 
   private screen: Screen = 'menu';
+  private menuFadePending = true;
   private publicRooms: Array<{ code: string; name: string; playerCount: number; maxPlayers: number }> = [];
   private lobby: LobbyStatePayload | null = null;
   private gameView: ProjectedGameView | null = null;
@@ -697,74 +745,129 @@ class HollowhearthApp {
   }
 
   private renderMainMenu(): string {
-    const roomsHtml =
+    const biomeThumbs = [
+      '/assets/worlds/campsite.jpg',
+      '/assets/worlds/overgrown_terraces.jpg',
+      '/assets/worlds/sunken_ruins.jpg',
+      '/assets/worlds/frozen_span.jpg',
+      '/assets/worlds/lava_depths.jpg'
+    ];
+
+    const campfiresBody =
       this.publicRooms.length === 0
-        ? `<div style="color:var(--text-muted);font-size:12.5px;padding-top:6px">No open public campfires yet. Light one above to begin.</div>`
-        : this.publicRooms
-            .map(
-              (r) => `
-            <div class="row" style="justify-content:space-between;padding:7px 10px;background:rgba(10,8,15,0.58);border:1px solid var(--border-gold-dim);border-radius:6px;margin-top:6px">
-              <span><strong>${this.esc(r.name)}</strong> <span class="num" style="color:var(--gold-heading)">(${r.playerCount}/${r.maxPlayers})</span></span>
-              <button data-join-code="${this.esc(r.code)}">JOIN</button>
-            </div>`
-            )
-            .join('');
+        ? `<div class="campfire-empty-state">
+            ${UNLIT_CAMPFIRE_SVG}
+            <p class="campfire-empty-text">No campfires are burning yet. Light one to begin.</p>
+            <button id="mm-light-campfire" class="btn-ornate btn-ornate-secondary" style="width:100%">LIGHT A CAMPFIRE</button>
+          </div>`
+        : `<div class="campfire-room-list">
+            ${this.publicRooms
+              .map(
+                (r, idx) => `
+              <div class="campfire-room-card">
+                <img class="room-biome-thumb" src="${biomeThumbs[idx % biomeThumbs.length]}" alt="" />
+                <div class="room-card-meta">
+                  <div class="room-card-name">${this.esc(r.name)}</div>
+                  ${renderHunterEmblems(r.playerCount, r.maxPlayers)}
+                </div>
+                <button class="btn-ornate btn-ornate-secondary" style="min-width:96px" data-join-code="${this.esc(r.code)}">JOIN</button>
+              </div>`
+              )
+              .join('')}
+          </div>`;
+
+    const fadeCls = this.menuFadePending ? ' menu-fade-in' : '';
+    this.menuFadePending = false;
 
     return `
-      <div class="campfire-stage" style="--fire-glow:0.34">
-        <div class="campfire-vignette"></div>
-        ${renderEmbersHtml()}
+      <div class="campfire-stage menu-stage">
+        <div class="menu-backdrop-img" aria-hidden="true"></div>
+        <div class="menu-backdrop-vignette" aria-hidden="true"></div>
+        <div class="menu-light-beam" aria-hidden="true"></div>
 
-        <div class="menu-shell">
-          <img class="hero-logo" src="/assets/logo.png" alt="Hollowhearth" />
-          <p class="flavor-text" style="margin:0;text-align:center;font-size:17px">
-            Gather by the embers. Chart the Hollow. Hunt the Titan.
-          </p>
-
-          <div class="stone-panel menu-box">
-            <input id="mm-name" placeholder="Your Name (Optional)" value="${this.esc(this.playerName)}" />
-            <div class="row">
-              <select id="mm-size" style="flex:1">
-                <option value="4">4 Players (Traitor Possible)</option>
-                <option value="3">3 Players (No Traitor)</option>
-              </select>
-              <select id="mm-vis" style="flex:1">
-                <option value="public">Public Campfire</option>
-                <option value="private">Private Invite</option>
-              </select>
-            </div>
-            <button id="mm-create" class="primary">PLAY</button>
-
-            <div class="row" style="margin-top:2px">
-              <input id="mm-code" placeholder="Room Code" style="flex:1;text-transform:uppercase" />
-              <button id="mm-join">JOIN</button>
-            </div>
-
-            <div style="margin-top:8px;padding-top:10px;border-top:1px solid var(--border-gold-dim)">
-              <div class="row" style="justify-content:space-between">
-                <h4 style="font-size:13px">Public Campfires</h4>
-                <button id="mm-refresh" style="padding:5px 10px;font-size:11px">REFRESH</button>
+        <main class="menu-shell">
+          <div class="menu-column">
+            <!-- ZONE 1: Clean Logo on Backdrop + Gold Diamond Rule + Italic Serif Tagline -->
+            <header class="menu-logo-zone">
+              <div class="logo-radial-halo">
+                ${renderLogoEmbersHtml()}
+                <img class="hero-logo" src="/assets/logo.png" alt="Hollowhearth" />
               </div>
-              ${roomsHtml}
-            </div>
+              <div class="logo-gold-rule" aria-hidden="true">
+                <span class="logo-rule-diamond"></span>
+              </div>
+              <p class="menu-tagline">Gather by the embers. Chart the Hollow. Hunt the beast.</p>
+            </header>
 
-            <div class="row" style="margin-top:6px">
-              <button id="btn-chronicles" style="flex:1">CHRONICLES</button>
-              <button id="btn-howto" style="flex:1">GUIDE</button>
-              <button id="btn-settings" style="flex:1">SETTINGS</button>
-            </div>
+            <!-- ZONE 2: Deep Navy Main Menu Panel with Gold Brackets & Teal Top Gem -->
+            <section class="ornate-navy-panel${fadeCls}" aria-label="Expedition Setup">
+              ${renderPanelBrackets()}
+              <span class="panel-top-gem" aria-hidden="true"></span>
+
+              <div class="menu-form-stack">
+                <input
+                  id="mm-name"
+                  class="menu-input"
+                  type="text"
+                  maxlength="24"
+                  aria-label="Hunter name"
+                  placeholder="Enter your hunter name."
+                  value="${this.esc(this.playerName)}"
+                />
+
+                <div class="menu-select-row">
+                  <select id="mm-size" class="menu-select" aria-label="Player count">
+                    <option value="4">4 Players</option>
+                    <option value="3">3 Players</option>
+                  </select>
+                  <select id="mm-vis" class="menu-select" aria-label="Campfire visibility">
+                    <option value="public">Public Campfire</option>
+                    <option value="private">Private Campfire</option>
+                  </select>
+                </div>
+
+                <button id="mm-create" class="btn-ornate btn-ornate-primary">PLAY</button>
+
+                <div class="menu-code-row">
+                  <input
+                    id="mm-code"
+                    class="menu-input menu-code-input"
+                    type="text"
+                    maxlength="8"
+                    aria-label="Room code"
+                    placeholder="ROOM CODE"
+                  />
+                  <button id="mm-join" class="btn-ornate btn-ornate-secondary" style="flex:1">JOIN</button>
+                </div>
+
+                <div class="menu-footer-btns">
+                  <button id="btn-chronicles" class="btn-ornate btn-ornate-secondary">CHRONICLES</button>
+                  <button id="btn-howto" class="btn-ornate btn-ornate-secondary">GUIDE</button>
+                  <button id="btn-settings" class="btn-ornate btn-ornate-secondary">SETTINGS</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- ZONE 3: Public Campfires Browser -->
+            <section class="ornate-navy-panel campfires-panel${fadeCls}" aria-label="Public Campfires">
+              ${renderPanelBrackets()}
+              <div class="campfires-header">
+                <h2>PUBLIC CAMPFIRES</h2>
+                <button id="mm-refresh" class="btn-ornate btn-ornate-secondary btn-ornate-compact">REFRESH</button>
+              </div>
+              ${campfiresBody}
+            </section>
           </div>
-        </div>
 
-        <aside class="stone-panel solo-side-dock">
-          <div class="dock-badge">Solo Playtest</div>
-          <h3 style="font-size:16px">Try Hollowhearth</h3>
-          <p style="margin:0;font-size:12.5px;color:var(--text-muted)">
-            Play right now with three automated companions around the campfire.
-          </p>
-          <button id="mm-solo-lobby" class="primary">TEST GAME</button>
-          <button id="mm-quick-start">QUICK START</button>
-        </aside>
+          <!-- Side Practice Panel (Secondary Navy Buttons ONLY so PLAY stays the single gold CTA) -->
+          <aside class="ornate-navy-panel solo-side-dock${fadeCls}" aria-label="Solo Practice">
+            ${renderPanelBrackets()}
+            <div class="dock-badge">Solo Practice</div>
+            <p>Try Hollowhearth right now with three automated companions around the campfire.</p>
+            <button id="mm-solo-lobby" class="btn-ornate btn-ornate-secondary" style="width:100%">TEST GAME</button>
+            <button id="mm-quick-start" class="btn-ornate btn-ornate-secondary" style="width:100%">QUICK START</button>
+          </aside>
+        </main>
       </div>
     `;
   }
@@ -1510,20 +1613,31 @@ class HollowhearthApp {
 
   private renderVictoryModal(view: ProjectedGameView): string {
     const sum = view.summary!;
-    const headline =
+    const self = this.getSelf();
+    const isVictory =
+      (sum.outcome === 'explorers_win' && !self?.isTraitor) ||
+      (sum.outcome === 'traitor_win' && Boolean(self?.isTraitor));
+    const isDraw = sum.outcome === 'none';
+    const bannerKind = isDraw ? 'draw' : isVictory ? 'victory' : 'defeat';
+    const bannerWord = isDraw ? 'DRAW' : isVictory ? 'VICTORY' : 'DEFEAT';
+    const subtitle =
       sum.outcome === 'explorers_win'
-        ? 'Victory For The Explorers'
+        ? 'The Explorers Prevailed'
         : sum.outcome === 'traitor_win'
-          ? 'The Traitor Claims The Hollow'
+          ? 'The Traitor Claimed The Hollow'
           : 'The Hollow Consumed The Party';
 
     if (this.victoryPhase === 'scene') {
       return `
         <div class="modal-backdrop">
-          <div class="stone-panel modal-box" style="text-align:center">
-            <img src="/assets/logo.png" alt="Hollowhearth" style="width:280px;margin-bottom:8px" />
-            <h1 style="font-size:30px">${headline}</h1>
-            <p class="flavor-text" style="margin-top:10px">${this.esc(sum.outcomeReason ?? '')}</p>
+          <div class="ornate-navy-panel modal-box" style="text-align:center;max-width:540px">
+            ${renderPanelBrackets()}
+            <div class="result-banner ${bannerKind}">
+              <span class="result-banner-gem" aria-hidden="true"></span>
+              <h1 class="result-banner-title">${bannerWord}</h1>
+              <div style="font-family:var(--font-heading);font-size:14px;color:var(--gold-bright);margin-top:6px">${subtitle}</div>
+            </div>
+            <p class="flavor-text" style="margin:8px 0 0">${this.esc(sum.outcomeReason ?? '')}</p>
           </div>
         </div>`;
     }
@@ -1547,13 +1661,12 @@ class HollowhearthApp {
 
     return `
       <div class="modal-backdrop">
-        <div class="stone-panel modal-box" style="width:min(780px,95vw)">
-          <div class="row" style="gap:14px;margin-bottom:8px">
-            <img src="/assets/props/artifact_helm.png" alt="Crest" style="width:48px;height:56px;object-fit:contain" />
-            <div>
-              <h2>${headline}</h2>
-              <p class="flavor-text" style="margin:4px 0 0">${this.esc(sum.outcomeReason ?? '')} Survived <span class="num">${sum.roundsPlayed}</span> rounds.</p>
-            </div>
+        <div class="ornate-navy-panel modal-box" style="width:min(780px,95vw)">
+          ${renderPanelBrackets()}
+          <div class="result-banner ${bannerKind}" style="margin-top:4px">
+            <span class="result-banner-gem" aria-hidden="true"></span>
+            <h2 class="result-banner-title" style="font-size:26px">${bannerWord}</h2>
+            <p class="flavor-text" style="margin:6px 0 0">${this.esc(sum.outcomeReason ?? subtitle)} Survived <span class="num">${sum.roundsPlayed}</span> rounds.</p>
           </div>
           <table class="summary-table">
             <thead>
@@ -1561,9 +1674,9 @@ class HollowhearthApp {
             </thead>
             <tbody>${rows}</tbody>
           </table>
-          <div class="row" style="justify-content:flex-end;margin-top:16px">
-            <button id="btn-return-lobby">CAMPFIRE (<span class="num">${this.victoryReturnCountdown}s</span>)</button>
-            <button id="btn-rematch" class="primary">REMATCH</button>
+          <div class="row" style="justify-content:flex-end;margin-top:16px;gap:12px">
+            <button id="btn-return-lobby" class="btn-ornate btn-ornate-secondary">CAMPFIRE (<span class="num">${this.victoryReturnCountdown}s</span>)</button>
+            <button id="btn-rematch" class="btn-ornate btn-ornate-primary" style="width:auto;min-width:170px;height:42px">REMATCH</button>
           </div>
         </div>
       </div>`;
@@ -1854,16 +1967,23 @@ class HollowhearthApp {
     const byId = (id: string) => document.getElementById(id);
 
     // Main Menu
-    byId('mm-create')?.addEventListener('click', () => {
+    const createCampfire = (forcePublic = false) => {
       this.audio.unlock();
       this.playerName = (byId('mm-name') as HTMLInputElement)?.value.trim() || '';
       const maxPlayers = Number((byId('mm-size') as HTMLSelectElement)?.value) === 3 ? 3 : 4;
-      const visibility = (byId('mm-vis') as HTMLSelectElement)?.value === 'private' ? 'private' : 'public';
+      const visibility = forcePublic
+        ? 'public'
+        : (byId('mm-vis') as HTMLSelectElement)?.value === 'private'
+          ? 'private'
+          : 'public';
       this.socket.emit('room:create', { playerName: this.playerName, maxPlayers, visibility }, (res: any) => {
         if (!res?.ok) return this.showError(res?.error || 'Could not create room.');
         this.saveSession(res.roomCode, res.playerId, res.sessionToken);
       });
-    });
+    };
+
+    byId('mm-create')?.addEventListener('click', () => createCampfire(false));
+    byId('mm-light-campfire')?.addEventListener('click', () => createCampfire(true));
 
     // Side Playtest Dock: TEST GAME (Campfire Lobby with 3 Bot Companions) & QUICK START (Instant live board)
     byId('mm-solo-lobby')?.addEventListener('click', () => {
