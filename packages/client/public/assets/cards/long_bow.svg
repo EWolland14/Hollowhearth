@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 156" width="280" height="156">
+  <defs>
+    <linearGradient id="bg_lb" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#283c24"/>
+      <stop offset="55%" stop-color="#162414"/>
+      <stop offset="100%" stop-color="#0b120a"/>
+    </linearGradient>
+    <radialGradient id="top_lb" cx="50%" cy="16%" r="65%">
+      <stop offset="0%" stop-color="#f2cf72" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#f2cf72" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#f2cf72" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vig_lb" cx="50%" cy="50%" r="72%">
+      <stop offset="60%" stop-color="#05070c" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#05070c" stop-opacity="0.72"/>
+    </radialGradient>
+  </defs>
+  <rect width="280" height="156" fill="url(#bg_lb)"/>
+  <rect width="280" height="156" fill="url(#top_lb)"/>
+  
+    <path d="M84 14 Q188 78 84 142" fill="none" stroke="#c48a42" stroke-width="10" stroke-linecap="round"/>
+    <line x1="84" y1="18" x2="84" y2="138" stroke="#ece0c8" stroke-width="3"/>
+    <line x1="66" y1="78" x2="252" y2="78" stroke="#f6ebd6" stroke-width="5"/>
+    <polygon points="264,78 236,64 242,78 236,92" fill="#f5cc6e"/>
+  
+  <rect width="280" height="156" fill="url(#vig_lb)"/>
+</svg>

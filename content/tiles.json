@@ -103,6 +103,18 @@
       "name": "Hollow Market"
     },
     {
+      "id": "healing_spring",
+      "name": "Healing Spring"
+    },
+    {
+      "id": "pet_den",
+      "name": "Pet Den"
+    },
+    {
+      "id": "watchtower",
+      "name": "Watchtower"
+    },
+    {
       "id": "shrine",
       "name": "Ancient Shrine"
     }

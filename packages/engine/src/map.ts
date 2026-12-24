@@ -599,10 +599,20 @@ function transformTemplateCoord(x: number, y: number, flipX: boolean, flipY: boo
   };
 }
 
+export interface GeneratedMapResult {
+  tiles: Record<string, TileState>;
+  campPosition: Coord;
+  marketPosition: Coord;
+  healingSpringPosition: Coord;
+  petDenPosition: Coord;
+  watchtowerPosition: Coord;
+  beastLairPosition: Coord;
+}
+
 function buildMapOnce(
   content: ContentBundle,
   rng: SeededRng
-): { tiles: Record<string, TileState>; campPosition: Coord; marketPosition: Coord; beastLairPosition: Coord } {
+): GeneratedMapResult {
   const width = content.config.gridWidth;
   const height = content.config.gridHeight;
   const campPosition: Coord = { ...content.config.campPosition };
@@ -1123,45 +1133,61 @@ function buildMapOnce(
   marketTile.entered = true;
   marketTile.discoveryOutcome = null;
 
-  // Place Shrines (2 per map by default, one use each per game)
-  const shrineCandidates = rng.shuffle(
-    Object.values(tiles).filter(
+  // Stage 2 (Section 4): Place visible Healing Spring, Pet Den, and Watchtower (never on Camp, Market, or Lair)
+  const usedStructureKeys = new Set<string>([campKey, lairTile.key, marketTile.key]);
+  const pickStructureTile = (preferFn?: (t: TileState) => boolean): TileState => {
+    const base = Object.values(tiles).filter(
       (t) =>
+        !usedStructureKeys.has(t.key) &&
         !t.isCamp &&
         !t.isBeastLair &&
-        t.key !== marketTile.key &&
         !t.obstacle &&
         !t.structureId &&
         !t.crossing &&
-        !t.feature &&
         reachable.has(t.key) &&
         manhattanDistance(t, campPosition) >= 2
-    )
-  );
-  for (const st of shrineCandidates.slice(0, content.config.shrinesCount)) {
-    st.feature = 'shrine';
-    st.shrineUsed = false;
-  }
+    );
+    const preferred = preferFn ? base.filter(preferFn) : [];
+    const pool = preferred.length > 0 ? preferred : base.length > 0 ? base : Object.values(tiles).filter((t) => !usedStructureKeys.has(t.key) && !t.obstacle);
+    const chosen = rng.pick(pool);
+    usedStructureKeys.add(chosen.key);
+    chosen.revealed = true;
+    chosen.entered = true;
+    chosen.discoveryOutcome = null;
+    return chosen;
+  };
+
+  const healingSpringTile = pickStructureTile((t) => manhattanDistance(t, campPosition) <= 6);
+  healingSpringTile.feature = 'healing_spring';
+
+  const petDenTile = pickStructureTile((t) => t.biome === 'overgrown_terraces');
+  petDenTile.feature = 'pet_den';
+
+  const watchtowerTile = pickStructureTile((t) => t.x >= 3 && t.x <= 8 && t.y >= 3 && t.y <= 8);
+  watchtowerTile.feature = 'watchtower';
 
   return {
     tiles,
     campPosition,
     marketPosition: { x: marketTile.x, y: marketTile.y },
+    healingSpringPosition: { x: healingSpringTile.x, y: healingSpringTile.y },
+    petDenPosition: { x: petDenTile.x, y: petDenTile.y },
+    watchtowerPosition: { x: watchtowerTile.x, y: watchtowerTile.y },
     beastLairPosition: { x: lairTile.x, y: lairTile.y }
   };
 }
 
 /**
  * Generates a validated 12x12 map from hand-designed biome templates.
- * Any candidate failing Phase A template/ramp/cliff/connectivity checks is rejected and regenerated deterministically.
+ * Any candidate failing template/ramp/cliff/plateau/connectivity checks is rejected and regenerated deterministically.
  */
 export function generateMap(
   content: ContentBundle,
   rng: SeededRng
-): { tiles: Record<string, TileState>; campPosition: Coord; marketPosition: Coord; beastLairPosition: Coord } {
+): GeneratedMapResult {
   const width = content.config.gridWidth;
   const height = content.config.gridHeight;
-  let lastAttempt: { tiles: Record<string, TileState>; campPosition: Coord; marketPosition: Coord; beastLairPosition: Coord } | null = null;
+  let lastAttempt: GeneratedMapResult | null = null;
   let lastErrors: string[] = [];
 
   for (let attempt = 0; attempt < 25; attempt++) {

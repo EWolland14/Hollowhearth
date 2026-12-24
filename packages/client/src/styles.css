@@ -1400,56 +1400,208 @@ body,
   display: block;
 }
 
+.game-card.type-free {
+  border-color: #8f9ba8;
+  background: linear-gradient(180deg, #272d36 0%, #161a20 100%);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.64), inset 0 0 0 1px rgba(190, 204, 218, 0.34);
+}
+
 .game-card.type-reusable {
   border-color: #e6bf64;
   background: linear-gradient(180deg, #322818 0%, #1b160e 100%);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.64), inset 0 0 0 1px rgba(248, 217, 134, 0.38);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.64), inset 0 0 0 1px rgba(248, 217, 134, 0.44);
 }
 
 .game-card.type-earned {
-  border-color: #9b6a3b;
+  border-color: #a6703d;
   background: linear-gradient(180deg, #271e17 0%, #17120e 100%);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.64), inset 0 0 0 1px rgba(196, 140, 88, 0.24);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.64), inset 0 0 0 1px rgba(212, 152, 92, 0.32);
 }
 
 .card-cost-gem {
   position: absolute;
-  top: -7px;
-  left: -7px;
-  min-width: 36px;
+  top: -8px;
+  left: -6px;
+  width: 24px;
   height: 24px;
-  padding: 0 6px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #3a2d1b 0%, #1d150c 100%);
-  border: 1.5px solid var(--gold-bright);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.65);
+  border-radius: 4px;
+  transform: rotate(45deg);
+  background: linear-gradient(135deg, #4b85cc 0%, #24467c 55%, #16294b 100%);
+  border: 2px solid #f0ca72;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.72), inset 0 0 6px rgba(176, 224, 255, 0.4);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  z-index: 4;
+  z-index: 5;
 }
 
 .card-cost-gem.is-free {
-  background: linear-gradient(180deg, #24333d 0%, #141d24 100%);
-  border-color: #93b7cb;
+  background: linear-gradient(135deg, #4e5e6e 0%, #26313c 100%);
+  border-color: #b4c2d0;
 }
 
 .card-cost-gem.unaffordable {
   border-color: var(--ember-warn);
-  background: linear-gradient(180deg, #3c1b18 0%, #200d0b 100%);
+  background: linear-gradient(135deg, #68241d 0%, #2b0f0c 100%);
 }
 
 .card-cost-num {
+  transform: rotate(-45deg);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--gold-bright);
+  font-size: 12px;
+  font-weight: 800;
+  color: #fff6dc;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
   font-variant-numeric: tabular-nums;
 }
 
 .card-cost-gem.is-free .card-cost-num {
-  color: #dbe8f0;
+  color: #e4eef6;
+}
+
+.card-art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.card-upg-badge {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  z-index: 4;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  color: #1a1206;
+  background: linear-gradient(180deg, #fce28b, #d8a238);
+  border: 1px solid #fff3c4;
+}
+
+.market-modal-wide {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  overflow-y: auto;
+}
+
+.market-section-label {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--gold-bright);
+  margin: 10px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(182, 142, 72, 0.32);
+}
+
+.upgrade-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.upgrade-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(169, 134, 72, 0.36);
+  background: rgba(16, 22, 36, 0.78);
+}
+
+.upgrade-card-row.is-upgraded {
+  border-color: rgba(242, 201, 107, 0.65);
+  background: rgba(34, 28, 16, 0.65);
+}
+
+.upgrade-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.upgrade-card-info strong {
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  color: var(--ink-light);
+}
+
+.upgrade-card-stats {
+  font-size: 11px;
+  color: var(--gold-bright);
+}
+
+.upgrade-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.structure-action-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(169, 134, 72, 0.45);
+  background: rgba(16, 22, 36, 0.85);
+}
+
+.structure-action-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.structure-action-info strong {
+  font-family: var(--font-display);
+  font-size: 15px;
+  color: var(--gold-bright);
+}
+
+.end-panel-minimal {
+  width: min(400px, 90vw);
+  text-align: center;
+  padding: 28px 26px;
+}
+
+.end-minimal-score {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 14px 0 12px;
+  padding: 10px 22px;
+  border-radius: 8px;
+  border: 1.5px solid var(--bronze-border);
+  background: rgba(14, 18, 28, 0.88);
+}
+
+.end-minimal-label {
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+}
+
+.end-minimal-score strong {
+  font-size: 28px;
+  color: var(--gold-bright);
+}
+
+.end-unlock-one-line {
+  font-size: 13.5px;
+  color: #f4d68c;
+  margin: 4px 0 18px;
 }
 
 .card-cost-gem.unaffordable .card-cost-num {

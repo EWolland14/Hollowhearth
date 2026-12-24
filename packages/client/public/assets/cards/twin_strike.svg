@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 156" width="280" height="156">
+  <defs>
+    <linearGradient id="bg_ts" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4d1f26"/>
+      <stop offset="55%" stop-color="#281218"/>
+      <stop offset="100%" stop-color="#11090c"/>
+    </linearGradient>
+    <radialGradient id="top_ts" cx="50%" cy="16%" r="65%">
+      <stop offset="0%" stop-color="#ff946b" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#ff946b" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ff946b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vig_ts" cx="50%" cy="50%" r="72%">
+      <stop offset="60%" stop-color="#05070c" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#05070c" stop-opacity="0.72"/>
+    </radialGradient>
+  </defs>
+  <rect width="280" height="156" fill="url(#bg_ts)"/>
+  <rect width="280" height="156" fill="url(#top_ts)"/>
+  
+    <path d="M36 134 Q140 22 246 42" fill="none" stroke="#f5c66c" stroke-width="7" stroke-linecap="round" opacity="0.8"/>
+    <path d="M244 134 Q140 22 34 42" fill="none" stroke="#ff7a5c" stroke-width="7" stroke-linecap="round" opacity="0.75"/>
+    <path d="M58 126 L186 24 L200 32 L78 134 Z" fill="#e2e8f0" stroke="#222733" stroke-width="3"/>
+    <path d="M222 126 L94 24 L80 32 L202 134 Z" fill="#d0dae6" stroke="#222733" stroke-width="3"/>
+    <circle cx="140" cy="76" r="14" fill="#fff3c4" opacity="0.9"/>
+  
+  <rect width="280" height="156" fill="url(#vig_ts)"/>
+</svg>

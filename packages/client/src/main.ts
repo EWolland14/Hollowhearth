@@ -7,6 +7,8 @@
 
 import Phaser from 'phaser';
 import {
+  activateWatchtower,
+  adoptPetAtDen,
   basicStrike,
   buyMarketItem,
   chooseRelicCard,
@@ -17,6 +19,7 @@ import {
   endTurn,
   equipEarnedCard,
   getActiveExplorer,
+  getCardUpgradeBonus,
   getLairCompassDirection,
   getReachableTiles,
   getValidCardTargets,
@@ -26,6 +29,8 @@ import {
   playCard,
   restExplorer,
   unequipGearSlot,
+  upgradeCardAtMarket,
+  useHealingSpring,
   useShrine,
   type ActionTarget,
   type CardDef,
@@ -39,6 +44,7 @@ import {
   type UnlockDef
 } from '@hollowhearth/engine';
 import { IsometricBoardScene, type BoardInteractionMode, type HoverPayload } from './boardScene.js';
+import { getCardArtPath } from './cardArt.js';
 import './styles.css';
 
 type Screen = 'start' | 'char_select' | 'lobby' | 'game';
@@ -72,8 +78,9 @@ interface DisplayCardItem {
   cardId: string;
   instanceId: string | null;
   name: string;
-  category: 'reusable' | 'earned';
+  category: 'free' | 'reusable' | 'earned';
   arcCost: number;
+  upgraded?: boolean;
   description: string;
   stats: Array<{ icon: 'sword' | 'range' | 'shield' | 'heal' | 'draw' | 'speed' | 'monument'; label: string }>;
   tag: string;
@@ -408,27 +415,31 @@ function renderCardArtSvg(cardId: string): string {
   }
 }
 
-function buildCardStats(card: CardDef): DisplayCardItem['stats'] {
+function buildCardStats(card: CardDef, upg?: { powerBonus: number; rangeBonus: number }): DisplayCardItem['stats'] {
+  const pBonus = upg?.powerBonus ?? 0;
+  const rBonus = upg?.rangeBonus ?? 0;
   const stats: DisplayCardItem['stats'] = [];
   if (card.effect.damage) {
     const hits = card.effect.hits && card.effect.hits > 1 ? `x${card.effect.hits}` : '';
-    stats.push({ icon: 'sword', label: `${card.effect.damage}${hits}` });
+    stats.push({ icon: 'sword', label: `${card.effect.damage + pBonus}${hits}` });
   } else if (card.effect.bonusAdjacentDamage) {
     stats.push({ icon: 'sword', label: `${card.effect.bonusAdjacentDamage}` });
   }
   if (card.targeting === 'self') {
     stats.push({ icon: 'range', label: 'Self' });
   } else if (card.range > 0) {
-    stats.push({ icon: 'range', label: `${card.range}` });
+    stats.push({ icon: 'range', label: `${card.range + rBonus}` });
   }
   if (card.effect.revealRadius) {
     stats.push({ icon: 'range', label: `${card.effect.revealRadius}` });
   }
   if (card.effect.shield) {
-    stats.push({ icon: 'shield', label: `+${card.effect.shield}` });
+    const sBonus = !card.effect.damage ? pBonus : 0;
+    stats.push({ icon: 'shield', label: `+${card.effect.shield + sBonus}` });
   }
   if (card.effect.heal) {
-    stats.push({ icon: 'heal', label: `+${card.effect.heal}` });
+    const hBonus = !card.effect.damage && !card.effect.shield ? pBonus : 0;
+    stats.push({ icon: 'heal', label: `+${card.effect.heal + hBonus}` });
   }
   if (card.effect.draw) {
     stats.push({ icon: 'draw', label: `+${card.effect.draw}` });
@@ -466,6 +477,9 @@ class HollowhearthApp {
   private mode: BoardInteractionMode = { kind: 'move' };
   private inspectedExplorerId: string | null = null;
   private marketOpen = false;
+  private springOpen = false;
+  private petDenOpen = false;
+  private watchtowerOpen = false;
   private shrineOpen = false;
   private gearOpen = false;
   private currentZoom = 1.0;
@@ -815,7 +829,15 @@ class HollowhearthApp {
         const healed = Number(ev.data?.healed ?? 2);
         if (coord) this.boardScene.spawnFloatingLabel(coord, `+${healed} HP`, '#8de086', 80);
         this.showToast(ev.message, 'success');
-      } else if (ev.type === 'market_purchase' || ev.type === 'shrine_used' || ev.type === 'relic_choice_picked' || ev.type === 'pet_acquired' || ev.type === 'pet_revived' || ev.type === 'pet_ability_unlocked' || ev.type === 'gear_equipped' || ev.type === 'gear_unequipped') {
+      } else if (ev.type === 'card_upgraded' || ev.type === 'healing_spring_used' || ev.type === 'pet_den_used' || ev.type === 'watchtower_activated' || ev.type === 'market_purchase' || ev.type === 'shrine_used' || ev.type === 'relic_choice_picked' || ev.type === 'pet_acquired' || ev.type === 'pet_revived' || ev.type === 'pet_ability_unlocked' || ev.type === 'gear_equipped' || ev.type === 'gear_unequipped') {
+        const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
+        if (coord && ev.type === 'healing_spring_used') {
+          this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.healed ?? 4} HP Spring`, '#7ef7dc');
+        } else if (coord && ev.type === 'watchtower_activated') {
+          this.boardScene.spawnFloatingLabel(coord, '3-Tile Area Revealed!', '#b4d8ff');
+        } else if (coord && ev.type === 'card_upgraded') {
+          this.boardScene.spawnFloatingLabel(coord, 'Card Upgraded!', '#f7d574');
+        }
         this.showToast(ev.message, 'success');
       } else if (ev.type === 'explorer_scarred' || ev.type === 'pet_knocked_out') {
         this.showToast(ev.message, 'error');
@@ -898,6 +920,10 @@ class HollowhearthApp {
       | { kind: 'basic_attack'; target: ActionTarget }
       | { kind: 'rest' }
       | { kind: 'buy_market'; itemId: string }
+      | { kind: 'upgrade_card'; cardId: string; upgradeKind: 'power' | 'range' }
+      | { kind: 'use_healing_spring' }
+      | { kind: 'adopt_pet' }
+      | { kind: 'activate_watchtower' }
       | { kind: 'use_shrine'; choiceId: string }
       | { kind: 'choose_relic'; cardId: string }
       | { kind: 'equip_gear'; cardId: string; slot: GearSlot }
@@ -930,6 +956,9 @@ class HollowhearthApp {
       const movedExp = getActiveExplorer(this.state);
       const stoodTile = this.state.tiles[coordKey(movedExp.position)];
       if (stoodTile?.feature === 'market') this.marketOpen = true;
+      if (stoodTile?.feature === 'healing_spring') this.springOpen = true;
+      if (stoodTile?.feature === 'pet_den') this.petDenOpen = true;
+      if (stoodTile?.feature === 'watchtower') this.watchtowerOpen = true;
       if (stoodTile?.feature === 'shrine' && !stoodTile.shrineUsed) this.shrineOpen = true;
       this.handleRunEndIfNeeded();
       this.syncAll();
@@ -947,6 +976,39 @@ class HollowhearthApp {
     if (action.kind === 'buy_market') {
       const res = buyMarketItem(this.state, active.id, action.itemId, this.content);
       if (!res.ok) return this.showToast(res.error ?? 'Purchase failed.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'upgrade_card') {
+      const res = upgradeCardAtMarket(this.state, active.id, action.cardId, action.upgradeKind, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Card upgrade failed.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'use_healing_spring') {
+      const res = useHealingSpring(this.state, active.id, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Cannot use Healing Spring.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'adopt_pet') {
+      const res = adoptPetAtDen(this.state, active.id, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Cannot adopt pet.');
+      this.state = res.state;
+      this.petDenOpen = false;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'activate_watchtower') {
+      const res = activateWatchtower(this.state, active.id, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Cannot use Watchtower.');
       this.state = res.state;
       this.syncAll();
       this.processEventFeedback(prevState, res.events);
@@ -1210,18 +1272,20 @@ class HollowhearthApp {
   }
 
   private getDisplayCards(active: ExplorerState): DisplayCardItem[] {
+    const basicUpg = getCardUpgradeBonus(active, 'basic_strike');
     const items: DisplayCardItem[] = [
       {
         key: 'basic_strike',
         cardId: 'basic_strike',
         instanceId: null,
         name: 'Basic Attack',
-        category: 'reusable',
+        category: 'free',
         arcCost: 0,
-        description: `Deal ${this.content.config.basicStrikeDamage} damage to an adjacent target. Free once per turn.`,
+        upgraded: basicUpg.powerBonus > 0 || basicUpg.rangeBonus > 0,
+        description: `Deal ${this.content.config.basicStrikeDamage + basicUpg.powerBonus} damage to a target within ${this.content.config.basicStrikeRange + basicUpg.rangeBonus} tile(s). Free once per turn.`,
         stats: [
-          { icon: 'sword', label: `${this.content.config.basicStrikeDamage}` },
-          { icon: 'range', label: `${this.content.config.basicStrikeRange}` }
+          { icon: 'sword', label: `${this.content.config.basicStrikeDamage + basicUpg.powerBonus}` },
+          { icon: 'range', label: `${this.content.config.basicStrikeRange + basicUpg.rangeBonus}` }
         ],
         tag: 'FREE ATTACK',
         disabled: active.usedBasicStrikeThisTurn,
@@ -1234,6 +1298,7 @@ class HollowhearthApp {
       const def = this.content.cards.get(inst.cardId);
       if (!def) continue;
       const canAfford = active.arcs >= def.arcCost;
+      const upg = getCardUpgradeBonus(active, def.id);
       items.push({
         key: inst.instanceId,
         cardId: def.id,
@@ -1241,8 +1306,9 @@ class HollowhearthApp {
         name: def.name,
         category: def.reusable ? 'reusable' : 'earned',
         arcCost: def.arcCost,
+        upgraded: upg.powerBonus > 0 || upg.rangeBonus > 0,
         description: def.description,
-        stats: buildCardStats(def),
+        stats: buildCardStats(def, upg),
         tag: def.reusable ? 'REUSABLE' : 'EARNED',
         disabled: !canAfford,
         unaffordable: !canAfford,
@@ -1838,10 +1904,10 @@ class HollowhearthApp {
           >
             ${item.unaffordable ? `<span class="unaffordable-hover-tip">Not enough Arcs</span>` : ''}
             <div class="${costGemCls.join(' ')}" title="${item.arcCost} Arcs">
-              ${iconArcCoin('stat-icon arcs')}
               <span class="card-cost-num">${item.arcCost}</span>
             </div>
-            <div class="card-art">${renderCardArtSvg(item.cardId)}</div>
+            ${item.upgraded ? `<span class="card-upg-badge" title="Upgraded at Market">+1</span>` : ''}
+            <div class="card-art"><img class="card-art-img" src="${escapeHtml(getCardArtPath(item.cardId))}" alt="${escapeHtml(item.name)}" /></div>
             <div class="card-banner">
               <div class="card-title">${escapeHtml(item.name)}</div>
             </div>
@@ -1880,6 +1946,13 @@ class HollowhearthApp {
 
     const onMarket =
       active.position.x === this.state.marketPosition.x && active.position.y === this.state.marketPosition.y;
+    const onSpring =
+      active.position.x === this.state.healingSpringPosition.x &&
+      active.position.y === this.state.healingSpringPosition.y;
+    const onPetDen =
+      active.position.x === this.state.petDenPosition.x && active.position.y === this.state.petDenPosition.y;
+    const onWatchtower =
+      active.position.x === this.state.watchtowerPosition.x && active.position.y === this.state.watchtowerPosition.y;
     const activeTile = this.state.tiles[coordKey(active.position)];
     const onUnusedShrine = activeTile?.feature === 'shrine' && !activeTile.shrineUsed;
 
@@ -1894,6 +1967,9 @@ class HollowhearthApp {
           </div>
           <div class="action-buttons">
             ${onMarket ? `<button type="button" class="action-btn market-btn" id="btn-open-market">MARKET</button>` : ''}
+            ${onSpring ? `<button type="button" class="action-btn shrine-btn" id="btn-open-spring">SPRING</button>` : ''}
+            ${onPetDen ? `<button type="button" class="action-btn market-btn" id="btn-open-pet-den">PET DEN</button>` : ''}
+            ${onWatchtower ? `<button type="button" class="action-btn shrine-btn" id="btn-open-watchtower">WATCHTOWER</button>` : ''}
             ${onUnusedShrine ? `<button type="button" class="action-btn shrine-btn" id="btn-open-shrine">SHRINE</button>` : ''}
             <button type="button" class="action-btn move-btn${this.mode.kind === 'move' ? ' is-active' : ''}" id="btn-move">MOVE (${active.speedRemaining} left)</button>
             <button
@@ -1909,23 +1985,69 @@ class HollowhearthApp {
       </footer>
     `;
 
-    // Phase 3.1: Market Modal/Panel
+    // Stage 2 (Section 4): Market Modal — Card Upgrades (3 Arcs, +1 power or +1 range, once per card) + 3-Item Shop
     const roundsUntilRefresh = Math.max(
       1,
       this.content.config.marketRefreshInterval - (this.state.round - this.state.marketLastRefreshRound)
     );
+    const upgradeCost = this.content.structures.marketUpgradeCost;
+    const explorerDef = this.content.explorers.get(active.id);
+    const ownedCardIds = Array.from(
+      new Set(['basic_strike', ...(explorerDef?.reusableCardIds ?? []), ...active.earnedCardIds])
+    );
+
+    const upgradeRowsHtml = ownedCardIds
+      .map((cid) => {
+        const isBasic = cid === 'basic_strike';
+        const cDef = isBasic ? null : this.content.cards.get(cid);
+        const name = isBasic ? 'Basic Attack' : (cDef?.name ?? cid);
+        const upg = getCardUpgradeBonus(active, cid);
+        const alreadyUpg = Boolean(active.cardUpgrades?.[cid]);
+        const basePower = isBasic
+          ? this.content.config.basicStrikeDamage
+          : (cDef?.effect.damage ?? cDef?.effect.shield ?? cDef?.effect.heal ?? 1);
+        const baseRange = isBasic ? this.content.config.basicStrikeRange : (cDef?.range ?? 0);
+        const powerLabel = `${basePower + upg.powerBonus}`;
+        const rangeLabel = baseRange > 0 ? `${baseRange + upg.rangeBonus}` : 'Self';
+        const cantAfford = active.arcs < upgradeCost || !onMarket;
+        return `
+          <div class="upgrade-card-row ${alreadyUpg ? 'is-upgraded' : ''}">
+            <div class="upgrade-card-info">
+              <strong>${escapeHtml(name)}</strong>
+              <span class="upgrade-card-stats num">Power ${powerLabel} · Range ${rangeLabel}</span>
+            </div>
+            <div class="upgrade-card-actions">
+              ${
+                alreadyUpg
+                  ? `<span class="market-bought-badge">UPGRADED (${upg.powerBonus > 0 ? '+1 PWR' : '+1 RNG'})</span>`
+                  : `<button type="button" class="sel-btn confirm" data-upgrade-card="${escapeHtml(cid)}" data-upgrade-kind="power" ${cantAfford ? 'data-blocked="1"' : ''}>+1 POWER (${upgradeCost})</button>
+                     ${
+                       baseRange > 0
+                         ? `<button type="button" class="sel-btn confirm" data-upgrade-card="${escapeHtml(cid)}" data-upgrade-kind="range" ${cantAfford ? 'data-blocked="1"' : ''}>+1 RANGE (${upgradeCost})</button>`
+                         : ''
+                     }`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
     const marketPanelHtml =
       this.marketOpen && this.state.status === 'active'
         ? `
           <div class="feature-modal-backdrop" id="market-modal">
-            <div class="feature-modal-panel">
+            <div class="feature-modal-panel market-modal-wide">
               <div class="feature-modal-header">
                 <div>
                   <h3 class="feature-modal-title">HOLLOW MARKET</h3>
-                  <div class="feature-modal-sub">Buy 1 item per turn while standing on the Market. Stock refreshes in ${roundsUntilRefresh} round(s).</div>
+                  <div class="feature-modal-sub">Upgrade any owned card once per run (${upgradeCost} Arcs) or buy 1 item per turn. Stock refreshes in ${roundsUntilRefresh} round(s).</div>
                 </div>
                 <button type="button" class="log-close-btn" id="btn-close-market">Close</button>
               </div>
+              <div class="market-section-label">CARD UPGRADES (${upgradeCost} ARCS · ONCE PER CARD)</div>
+              <div class="upgrade-list">${upgradeRowsHtml}</div>
+              <div class="market-section-label">MARKET STOCK</div>
               <div class="market-grid">
                 ${this.state.marketStock
                   .map((item) => {
@@ -1947,6 +2069,94 @@ class HollowhearthApp {
                     `;
                   })
                   .join('')}
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    // Stage 2 (Section 4): Healing Spring Modal (heal 4 Health for 2 Arcs, once per turn)
+    const springCost = this.content.structures.healingSpringArcCost;
+    const springHeal = this.content.structures.healingSpringHealAmount;
+    const springModalHtml =
+      this.springOpen && onSpring && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="spring-modal">
+            <div class="feature-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">HEALING SPRING</h3>
+                  <div class="feature-modal-sub">Warm crystalline water restores ${springHeal} Health for ${springCost} Arcs, once per turn.</div>
+                </div>
+                <button type="button" class="log-close-btn" id="btn-close-spring">Close</button>
+              </div>
+              <div class="structure-action-card">
+                <div class="structure-action-info">
+                  <strong>Drink from the Spring</strong>
+                  <div class="feature-modal-sub">HP: ${active.health}/${active.maxHealth} · Arcs: ${active.arcs}</div>
+                </div>
+                <button type="button" class="sel-btn confirm" id="btn-use-spring" ${active.usedSpringThisTurn || active.arcs < springCost ? 'data-blocked="1"' : ''}>
+                  ${active.usedSpringThisTurn ? 'USED THIS TURN' : `HEAL +${springHeal} (${springCost} ARCS)`}
+                </button>
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    // Stage 2 (Section 4): Pet Den Modal (adopt Ember Pup for 4 Arcs, 1 per run)
+    const petDenCost = this.content.structures.petDenArcCost;
+    const petDenModalHtml =
+      this.petDenOpen && onPetDen && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="pet-den-modal">
+            <div class="feature-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">PET DEN</h3>
+                  <div class="feature-modal-sub">Adopt one loyal companion for the rest of the run.</div>
+                </div>
+                <button type="button" class="log-close-btn" id="btn-close-pet-den">Close</button>
+              </div>
+              <div class="structure-action-card">
+                <div class="structure-action-info">
+                  <strong>${escapeHtml(this.content.pet.name)} (${this.content.pet.maxHealth} HP)</strong>
+                  <div class="feature-modal-sub">${escapeHtml(this.content.pet.firstPassive.name)}: ${escapeHtml(this.content.pet.firstPassive.description)}</div>
+                  <div class="feature-modal-sub">Unlocks ${escapeHtml(this.content.pet.secondAbility.name)} after ${this.content.pet.secondAbilityObjectivesRequired} objectives.</div>
+                </div>
+                ${
+                  this.state.pet
+                    ? `<span class="market-bought-badge">ADOPTED</span>`
+                    : `<button type="button" class="sel-btn confirm" id="btn-adopt-pet" ${active.arcs < petDenCost ? 'data-blocked="1"' : ''}>ADOPT (${petDenCost} ARCS)</button>`
+                }
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    // Stage 2 (Section 4): Watchtower Modal (reveals every tile within 3 spaces permanently)
+    const towerRadius = this.content.structures.watchtowerRevealRadius;
+    const watchtowerModalHtml =
+      this.watchtowerOpen && onWatchtower && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="watchtower-modal">
+            <div class="feature-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">WATCHTOWER</h3>
+                  <div class="feature-modal-sub">Every tile within ${towerRadius} spaces of this tower is revealed for the rest of the run.</div>
+                </div>
+                <button type="button" class="log-close-btn" id="btn-close-watchtower">Close</button>
+              </div>
+              <div class="structure-action-card">
+                <div class="structure-action-info">
+                  <strong>High Lookout</strong>
+                  <div class="feature-modal-sub">${this.state.watchtowerActivated ? `Survey active (${towerRadius}-tile radius permanently revealed).` : `Climb the Watchtower to reveal every tile within ${towerRadius} spaces.`}</div>
+                </div>
+                <button type="button" class="sel-btn confirm" id="btn-use-watchtower">
+                  ${this.state.watchtowerActivated ? 'SURVEYED' : `REVEAL ${towerRadius} TILES`}
+                </button>
               </div>
             </div>
           </div>
@@ -2007,10 +2217,9 @@ class HollowhearthApp {
                     return `
                       <button type="button" class="game-card type-earned relic-pick-card" data-pick-relic="${escapeHtml(def.id)}">
                         <div class="card-cost-gem ${def.arcCost === 0 ? 'is-free' : ''}">
-                          ${iconArcCoin('stat-icon arcs')}
                           <span class="card-cost-num">${def.arcCost}</span>
                         </div>
-                        <div class="card-art">${renderCardArtSvg(def.id)}</div>
+                        <div class="card-art"><img class="card-art-img" src="${escapeHtml(getCardArtPath(def.id))}" alt="${escapeHtml(def.name)}" /></div>
                         <div class="card-banner"><div class="card-title">${escapeHtml(def.name)}</div></div>
                         <div class="card-stats">${statsHtml}</div>
                         <div class="card-parchment">
@@ -2031,44 +2240,22 @@ class HollowhearthApp {
     if (this.state.status !== 'active') {
       if (this.hoverEl) this.hoverEl.style.display = 'none';
       const summary = computeRunScore(this.state);
-      const unlockBlock =
+      // Stage 2 (Section 7): Minimal Result Screen — ONLY Victory/Defeat, Score, New best, and 1-line unlock on win (no breakdown/summary!)
+      const unlockOneLine =
         this.state.status === 'won' && this.lastRunUnlock
-          ? `<div class="end-unlock-box">
-              <div class="end-unlock-kicker">UNLOCKED</div>
-              <div class="end-unlock-name">${escapeHtml(this.lastRunUnlock.name)}</div>
-              <div class="end-unlock-desc">${escapeHtml(this.lastRunUnlock.description)}</div>
-            </div>`
-          : this.state.status === 'won'
-            ? `<div class="end-unlock-note">All current earned card unlocks collected.</div>`
-            : `<div class="end-unlock-note">No unlock earned on defeat.</div>`;
+          ? `<div class="end-unlock-one-line">Unlocked: <strong>${escapeHtml(this.lastRunUnlock.name)}</strong></div>`
+          : '';
 
       endScreenHtml = `
         <div class="end-backdrop">
-          <div class="end-panel">
+          <div class="end-panel end-panel-minimal">
             <div class="end-title ${this.state.status}">${this.state.status === 'won' ? 'VICTORY' : 'DEFEAT'}</div>
-            <p class="end-copy">${
-              this.state.status === 'won'
-                ? 'The Beast falls silent beneath the hearth of Hollowhearth.'
-                : this.state.isSinglePlayer
-                  ? `${escapeHtml(this.state.explorers[0]?.name ?? 'Your explorer')} has fallen. The Hollow claims the campfire.`
-                  : 'Every explorer has fallen. The Hollow claims the campfire.'
-            }</p>
-
-            <div class="end-score-grid">
-              <div class="end-score-row"><span>Rounds survived</span><strong>${summary.roundsSurvived}</strong></div>
-              <div class="end-score-row"><span>Monsters defeated</span><strong>${summary.monstersDefeated}</strong></div>
-              <div class="end-score-row"><span>Relics found</span><strong>${summary.relicsFound}</strong></div>
-              <div class="end-score-row"><span>Objectives completed</span><strong>${summary.objectivesCompleted}</strong></div>
-              <div class="end-score-total">
-                <span>Final Score ${this.lastRunIsNewBest ? `<span class="new-best-pill">NEW BEST</span>` : ''}</span>
-                <strong>${summary.score}</strong>
-              </div>
-              <div class="end-best-line">Best Score: ${Math.max(this.lastRunBestScore, summary.score)} | Seed: ${escapeHtml(this.state.seed)}</div>
-              <div class="end-formula">${escapeHtml(summary.formula)}</div>
+            <div class="end-minimal-score">
+              <span class="end-minimal-label">SCORE</span>
+              <strong class="num">${summary.score}</strong>
+              ${this.lastRunIsNewBest ? `<span class="new-best-pill">NEW BEST</span>` : ''}
             </div>
-
-            ${unlockBlock}
-
+            ${unlockOneLine}
             <div class="end-actions">
               ${
                 this.isSinglePlayer
@@ -2154,6 +2341,9 @@ class HollowhearthApp {
       ${rotateButtonsHtml}
       ${bottomHudHtml}
       ${marketPanelHtml}
+      ${springModalHtml}
+      ${petDenModalHtml}
+      ${watchtowerModalHtml}
       ${shrineModalHtml}
       ${relicModalHtml}
       ${gearModalHtml}
@@ -2226,6 +2416,52 @@ class HollowhearthApp {
         const itemId = el.dataset.buyItem;
         if (itemId) this.dispatchAction({ kind: 'buy_market', itemId });
       });
+    });
+
+    this.hudOverlay.querySelectorAll<HTMLElement>('[data-upgrade-card]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const cardId = el.dataset.upgradeCard;
+        const kind = el.dataset.upgradeKind as 'power' | 'range' | undefined;
+        if (cardId && (kind === 'power' || kind === 'range')) {
+          this.dispatchAction({ kind: 'upgrade_card', cardId, upgradeKind: kind });
+        }
+      });
+    });
+
+    this.hudOverlay.querySelector('#btn-open-spring')?.addEventListener('click', () => {
+      this.springOpen = true;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-close-spring')?.addEventListener('click', () => {
+      this.springOpen = false;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-use-spring')?.addEventListener('click', () => {
+      this.dispatchAction({ kind: 'use_healing_spring' });
+    });
+
+    this.hudOverlay.querySelector('#btn-open-pet-den')?.addEventListener('click', () => {
+      this.petDenOpen = true;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-close-pet-den')?.addEventListener('click', () => {
+      this.petDenOpen = false;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-adopt-pet')?.addEventListener('click', () => {
+      this.dispatchAction({ kind: 'adopt_pet' });
+    });
+
+    this.hudOverlay.querySelector('#btn-open-watchtower')?.addEventListener('click', () => {
+      this.watchtowerOpen = true;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-close-watchtower')?.addEventListener('click', () => {
+      this.watchtowerOpen = false;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-use-watchtower')?.addEventListener('click', () => {
+      this.dispatchAction({ kind: 'activate_watchtower' });
     });
 
     this.hudOverlay.querySelector('#btn-open-shrine')?.addEventListener('click', () => {

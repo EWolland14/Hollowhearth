@@ -1642,6 +1642,107 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.beginPath();
       ctx.arc(cx, cy - 24, 3.5, 0, Math.PI * 2);
       ctx.fill();
+    } else if (tile.feature === 'healing_spring') {
+      // Stage 2: Luminous teal-emerald stone Healing Spring basin
+      const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 28);
+      glow.addColorStop(0, 'rgba(92, 232, 198, 0.52)');
+      glow.addColorStop(1, 'rgba(92, 232, 198, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 28, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Carved pale stone rim
+      ctx.fillStyle = '#9aa6aa';
+      ctx.strokeStyle = '#2c3a40';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 20, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Glowing spring water + healing droplets
+      ctx.fillStyle = '#3ed9b8';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy - 1, 14, 6.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c8fff2';
+      ctx.beginPath();
+      ctx.arc(cx - 4, cy - 2, 2.2, 0, Math.PI * 2);
+      ctx.arc(cx + 5, cy - 3, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      // Small fountain crest
+      ctx.strokeStyle = '#aefae8';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 2);
+      ctx.quadraticCurveTo(cx - 4, cy - 14, cx - 8, cy - 4);
+      ctx.moveTo(cx, cy - 2);
+      ctx.quadraticCurveTo(cx + 4, cy - 14, cx + 8, cy - 4);
+      ctx.stroke();
+    } else if (tile.feature === 'pet_den') {
+      // Stage 2: Warm lantern-lit stone Pet Den archway
+      const glow = ctx.createRadialGradient(cx, cy - 4, 2, cx, cy - 4, 26);
+      glow.addColorStop(0, 'rgba(244, 178, 88, 0.45)');
+      glow.addColorStop(1, 'rgba(244, 178, 88, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 26, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Mossy boulder arch
+      ctx.fillStyle = '#7c776b';
+      ctx.strokeStyle = '#2a261f';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(cx, cy - 4, 17, Math.PI, 0);
+      ctx.lineTo(cx + 17, cy + 4);
+      ctx.lineTo(cx - 17, cy + 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Warm glowing den interior
+      ctx.fillStyle = '#2d1c10';
+      ctx.beginPath();
+      ctx.arc(cx, cy - 2, 9, Math.PI, 0);
+      ctx.lineTo(cx + 9, cy + 4);
+      ctx.lineTo(cx - 9, cy + 4);
+      ctx.closePath();
+      ctx.fill();
+      // Glowing ember paw/eyes inside den
+      ctx.fillStyle = '#ffd06b';
+      ctx.beginPath();
+      ctx.arc(cx - 3, cy - 3, 1.6, 0, Math.PI * 2);
+      ctx.arc(cx + 3, cy - 3, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (tile.feature === 'watchtower') {
+      // Stage 2: Tall timber & stone Watchtower lookout spire
+      ctx.fillStyle = '#5e5a52';
+      ctx.strokeStyle = '#22201c';
+      ctx.lineWidth = 1.5;
+      // Stone base
+      ctx.fillRect(cx - 11, cy - 16, 22, 20);
+      ctx.strokeRect(cx - 11, cy - 16, 22, 20);
+      // Timber lookout platform
+      ctx.fillStyle = '#8b5e34';
+      ctx.fillRect(cx - 15, cy - 26, 30, 10);
+      ctx.strokeRect(cx - 15, cy - 26, 30, 10);
+      // Pointed roof & glowing beacon lantern
+      ctx.fillStyle = '#3c4a66';
+      ctx.beginPath();
+      ctx.moveTo(cx - 17, cy - 26);
+      ctx.lineTo(cx, cy - 40);
+      ctx.lineTo(cx + 17, cy - 26);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#e8c474';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = '#fff0a8';
+      ctx.beginPath();
+      ctx.arc(cx, cy - 21, 3.2, 0, Math.PI * 2);
+      ctx.fill();
     } else if (tile.feature === 'shrine') {
       // Phase 3.2: Ancient carved Shrine pedestal with teal-gold glow (dims once used)
       const activeGlow = !tile.shrineUsed;
@@ -2294,12 +2395,33 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.labelLayer.add(this.add.text(x, ly, text, style).setOrigin(0.5).setScale(labelScale));
     };
 
-    // Campfire sprite on Camp tile
+    // Campfire sprite on Camp tile + Section 4 structure name badges visible at start!
     const campTile = state.tiles[coordKey(state.campPosition)];
     if (campTile?.revealed) {
       const campIso = this.project(campTile.x, campTile.y, campTile.height);
       const fireSpr = upsertSprite('prop_camp_fire', 'loc_campsite', campIso.x, campIso.y + 4, 46, 0.85);
       if (fireSpr) fireSpr.setDepth(Math.round(campIso.y + 1950));
+    }
+
+    const structTags: Array<{ coord: Coord; label: string; color: string }> = [
+      { coord: state.campPosition, label: 'Camp', color: '#f3d285' },
+      { coord: state.marketPosition, label: 'Market', color: '#f7d574' },
+      { coord: state.healingSpringPosition, label: 'Healing Spring', color: '#7ef7dc' },
+      { coord: state.petDenPosition, label: 'Pet Den', color: '#ffbe6b' },
+      { coord: state.watchtowerPosition, label: 'Watchtower', color: '#b4d8ff' }
+    ];
+    for (const st of structTags) {
+      const tile = state.tiles[coordKey(st.coord)];
+      if (!tile?.revealed) continue;
+      const iso = this.project(tile.x, tile.y, tile.height);
+      addLabel(iso.x, iso.y + 20, st.label, {
+        fontFamily: 'Cinzel, Georgia, serif',
+        fontSize: '9.5px',
+        fontStyle: 'bold',
+        color: st.color,
+        backgroundColor: 'rgba(12, 15, 24, 0.86)',
+        padding: { left: 4, right: 4, top: 1, bottom: 1 }
+      });
     }
 
     // Monsters (original biome monster sprites + intent label showing "moves N, hits Target (D)")
@@ -2581,7 +2703,13 @@ export class IsometricBoardScene extends Phaser.Scene {
           if (tile.feature === 'shrine') {
             lines.push(`Feature: ${fDef.name} (${tile.shrineUsed ? 'Used' : 'Stand here to choose a blessing'})`);
           } else if (tile.feature === 'market') {
-            lines.push(`Feature: ${fDef.name} (Stand here to buy 1 item per turn)`);
+            lines.push('Structure: Market (Upgrade a card for 3 Arcs or buy 1 item per turn)');
+          } else if (tile.feature === 'healing_spring') {
+            lines.push('Structure: Healing Spring (Heal 4 Health for 2 Arcs, once per turn)');
+          } else if (tile.feature === 'pet_den') {
+            lines.push('Structure: Pet Den (Adopt Ember Pup for 4 Arcs; 1 pet per run)');
+          } else if (tile.feature === 'watchtower') {
+            lines.push('Structure: Watchtower (Reveals all tiles within 3 spaces permanently)');
           } else {
             lines.push(`Feature: ${fDef.name}`);
           }

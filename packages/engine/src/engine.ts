@@ -55,11 +55,17 @@ function cloneState(state: GameState): GameState {
     ...state,
     campPosition: { ...state.campPosition },
     marketPosition: { ...state.marketPosition },
+    healingSpringPosition: { ...state.healingSpringPosition },
+    petDenPosition: { ...state.petDenPosition },
+    watchtowerPosition: { ...state.watchtowerPosition },
     beastLairPosition: { ...state.beastLairPosition },
     tiles,
     explorers: state.explorers.map((e) => ({
       ...e,
       position: { ...e.position },
+      cardUpgrades: Object.fromEntries(
+        Object.entries(e.cardUpgrades ?? {}).map(([k, v]) => [k, { ...v }])
+      ),
       earnedCardIds: e.earnedCardIds.slice(),
       relics: e.relics.slice(),
       deck: e.deck.slice(),
@@ -620,6 +626,7 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
   explorer.usedBasicStrikeThisTurn = false;
   explorer.usedRestThisTurn = false;
   explorer.usedMarketThisTurn = false;
+  explorer.usedSpringThisTurn = false;
 
   // 7. Draw 2 earned cards (hand limit 6; extra cards discarded)
   drawCardsInternal(state, explorer, content.config.drawPerTurn, content, events);
@@ -796,7 +803,15 @@ export function createGame(options: {
   }
 
   const rng = new SeededRng(options.seed);
-  const { tiles, campPosition, marketPosition, beastLairPosition } = generateMap(content, rng);
+  const {
+    tiles,
+    campPosition,
+    marketPosition,
+    healingSpringPosition,
+    petDenPosition,
+    watchtowerPosition,
+    beastLairPosition
+  } = generateMap(content, rng);
   let nextEntityId = 0;
   const makeId = (prefix: string) => {
     nextEntityId += 1;
@@ -835,6 +850,8 @@ export function createGame(options: {
       usedBasicStrikeThisTurn: false,
       usedRestThisTurn: false,
       usedMarketThisTurn: false,
+      usedSpringThisTurn: false,
+      cardUpgrades: {},
       scars: 0,
       weaponSlot: null,
       charmSlot: null,
@@ -858,6 +875,10 @@ export function createGame(options: {
     activeExplorerIndex: 0,
     campPosition,
     marketPosition,
+    healingSpringPosition,
+    petDenPosition,
+    watchtowerPosition,
+    watchtowerActivated: false,
     beastLairPosition,
     tiles,
     explorers,
@@ -899,6 +920,10 @@ export function createGame(options: {
       monumentsBuilt: 0,
       restCount: 0,
       marketPurchases: 0,
+      marketUpgrades: 0,
+      healingSpringUses: 0,
+      petDenUses: 0,
+      watchtowerUses: 0,
       shrinesUsed: 0,
       petUsed: false,
       scarsTaken: 0,
@@ -928,7 +953,7 @@ export function createGame(options: {
     (t) =>
       !t.isCamp &&
       !t.isBeastLair &&
-      t.feature !== 'market' &&
+      !isStructureTile(t) &&
       t.biome !== 'camp' &&
       !isObstacleBlockingMovement(t, content) &&
       manhattanDistance(t, campPosition) >= 1 &&
@@ -976,7 +1001,7 @@ export function createGame(options: {
         (t) =>
           !t.isCamp &&
           !t.isBeastLair &&
-          t.feature !== 'market' &&
+          !isStructureTile(t) &&
           !t.entered &&
           t.biome !== 'camp' &&
           !isObstacleBlockingMovement(t, content) &&
@@ -1299,6 +1324,18 @@ export function moveExplorer(
   }
   revealTerrainAround(next, target, active.id, content, events);
 
+  // Stage 2 (Section 4): Stepping onto the Watchtower automatically reveals every tile within 3 tiles for the rest of the run
+  if (toTile.feature === 'watchtower' && !next.watchtowerActivated) {
+    next.watchtowerActivated = true;
+    next.stats.watchtowerUses += 1;
+    const radius = content.structures.watchtowerRevealRadius;
+    revealTerrainAround(next, target, active.id, content, events, radius);
+    emitEvent(next, events, 'watchtower_activated', `${active.name} climbed the Watchtower and revealed all tiles within ${radius} spaces!`, {
+      actorId: active.id,
+      data: { coord: { ...target }, radius }
+    });
+  }
+
   // Check Relic Site round objective when stepping onto a revealed relic site
   if (toTile.feature === 'relic_site') {
     tryCompleteObjective(next, 'reach_relic_site', active, content, events);
@@ -1373,7 +1410,19 @@ export function moveExplorerAlongPath(
   return { ok: true, state: curState, events: allEvents };
 }
 
-/** Computes effective Bow Shot / Piercing Shot range (base + high ground +1 + Long Bow relic). */
+/** Returns the Market upgrade bonuses (+1 power or +1 range) applied to a card for an explorer. */
+export function getCardUpgradeBonus(
+  explorer: ExplorerState,
+  cardId: string
+): { powerBonus: number; rangeBonus: number } {
+  const u = explorer.cardUpgrades?.[cardId];
+  return {
+    powerBonus: u?.powerBonus ?? 0,
+    rangeBonus: u?.rangeBonus ?? 0
+  };
+}
+
+/** Computes effective Bow Shot / Piercing Shot range (base + upgrade + Long Bow relic). */
 export function getBowRange(
   state: GameState,
   explorer: ExplorerState,
@@ -1383,7 +1432,8 @@ export function getBowRange(
   const tile = state.tiles[coordKey(explorer.position)];
   const highBonus = tile && tile.height >= content.config.highGroundLevel ? content.config.highGroundBowRangeBonus : 0;
   const relicBonus = getRelicPassiveBonus(explorer, 'bow_shot_bonus_range', content);
-  return cardDef.range + highBonus + relicBonus;
+  const upg = getCardUpgradeBonus(explorer, cardDef.id);
+  return cardDef.range + highBonus + relicBonus + upg.rangeBonus;
 }
 
 /** Validates whether an explorer can legally build a Monument on `targetCoord`. */
@@ -1739,10 +1789,12 @@ function isValidEnemyTarget(
   }
   if (!targetPos) return { ok: false, error: 'Invalid target.' };
 
+  const upg = getCardUpgradeBonus(explorer, cardDef.id);
   if (cardDef.targeting === 'reach_line') {
-    const okLine = sameCoord(explorer.position, targetPos) || isInStraightLine(explorer.position, targetPos, cardDef.range);
+    const effectiveRange = cardDef.range + upg.rangeBonus;
+    const okLine = sameCoord(explorer.position, targetPos) || isInStraightLine(explorer.position, targetPos, effectiveRange);
     if (!okLine) {
-      return { ok: false, error: `Target must be in a straight line within ${cardDef.range} tiles.` };
+      return { ok: false, error: `Target must be in a straight line within ${effectiveRange} tiles.` };
     }
     const los = inspectLineOfSight(state, explorer.position, targetPos, 'reach', content);
     if (!los.ok) return { ok: false, error: los.reason };
@@ -1752,7 +1804,7 @@ function isValidEnemyTarget(
   if (cardDef.targeting === 'line_enemy') {
     const effectiveRange = cardDef.effect.isBowShot
       ? getBowRange(state, explorer, cardDef, content)
-      : cardDef.range;
+      : cardDef.range + upg.rangeBonus;
     const okLine = sameCoord(explorer.position, targetPos) || isInStraightLine(explorer.position, targetPos, effectiveRange);
     if (!okLine) {
       return { ok: false, error: `Target must be in a straight line within ${effectiveRange} tiles.` };
@@ -1762,8 +1814,9 @@ function isValidEnemyTarget(
     return { ok: true };
   }
 
-  if (manhattanDistance(explorer.position, targetPos) > cardDef.range) {
-    return { ok: false, error: `No target in range (max ${cardDef.range}).` };
+  const effectiveRange = cardDef.range + upg.rangeBonus;
+  if (manhattanDistance(explorer.position, targetPos) > effectiveRange) {
+    return { ok: false, error: `No target in range (max ${effectiveRange}).` };
   }
   return { ok: true };
 }
@@ -1875,6 +1928,7 @@ export function playCard(
   }
 
   const eff = cardDef.effect;
+  const upg = getCardUpgradeBonus(active, cardDef.id);
 
   if (cardDef.category === 'earned' && eff.passive) {
     drawCardsInternal(next, active, 1, content, events);
@@ -1884,7 +1938,7 @@ export function playCard(
   if (eff.aoeAdjacent && eff.damage) {
     for (const enemyTarget of aoeEnemyTargets) {
       if (next.status !== 'active') break;
-      dealDamageToEnemyTarget(next, active, enemyTarget, eff.damage, cardDef.name, content, events, true);
+      dealDamageToEnemyTarget(next, active, enemyTarget, eff.damage + upg.powerBonus, cardDef.name, content, events, true);
     }
   } else if (eff.damage && target) {
     const hits = eff.hits ?? 1;
@@ -1894,7 +1948,7 @@ export function playCard(
     if (bowMarkBonus > 0) {
       active.nextBowShotBonusDamage = 0;
     }
-    const perHitDamage = eff.damage + heavyBonus + bowMarkBonus;
+    const perHitDamage = eff.damage + heavyBonus + bowMarkBonus + upg.powerBonus;
 
     for (let h = 0; h < hits; h++) {
       if (next.status !== 'active') break;
@@ -1922,7 +1976,8 @@ export function playCard(
 
   if (eff.shield) {
     const cloakBonus = cardDef.id === 'shield' ? getRelicPassiveBonus(active, 'shield_bonus', content) : 0;
-    active.shield = Math.max(active.shield, eff.shield + cloakBonus);
+    const shieldUpg = !eff.damage ? upg.powerBonus : 0;
+    active.shield = Math.max(active.shield, eff.shield + cloakBonus + shieldUpg);
   }
 
   if (eff.pushImmune) {
@@ -1950,7 +2005,8 @@ export function playCard(
       }
     } else {
       const pouchBonus = cardDef.id === 'heal' ? getRelicPassiveBonus(active, 'heal_bonus', content) : 0;
-      healExplorerHealth(healTargetExplorer, eff.heal + pouchBonus);
+      const healUpg = !eff.damage && !eff.shield ? upg.powerBonus : 0;
+      healExplorerHealth(healTargetExplorer, eff.heal + pouchBonus + healUpg);
       // Phase 4.1: Mend also revives or heals the explorer's companion pet!
       if (cardDef.id === 'mend' && next.pet && next.pet.ownerId === active.id) {
         if (next.pet.knockedOut) {
@@ -2049,6 +2105,7 @@ export function basicStrike(
   if (!check.ok) return { ok: false, state: next, events, error: check.error };
 
   active.usedBasicStrikeThisTurn = true;
+  const basicUpg = getCardUpgradeBonus(active, 'basic_strike');
   // Phase 1.7: Hunter's Mark (+2 damage) works on Basic Attack too so Kestrel always has a solo damage option
   const markBonus = active.nextBowShotBonusDamage > 0 ? active.nextBowShotBonusDamage : 0;
   if (markBonus > 0) active.nextBowShotBonusDamage = 0;
@@ -2057,13 +2114,164 @@ export function basicStrike(
     next,
     active,
     target,
-    content.config.basicStrikeDamage + markBonus,
+    content.config.basicStrikeDamage + markBonus + basicUpg.powerBonus,
     'Basic Attack',
     content,
     events,
     true
   );
 
+  return { ok: true, state: next, events };
+}
+
+/** Stage 2 (Section 4): Upgrade any owned card once per run at the Market for 3 Arcs (+1 power or +1 range). */
+export function upgradeCardAtMarket(
+  state: GameState,
+  explorerId: string,
+  cardId: string,
+  upgradeKind: 'power' | 'range',
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') return { ok: false, state: next, events, error: 'Game has already ended.' };
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  if (active.knockedOut) return { ok: false, state: next, events, error: 'Knocked-out explorers cannot upgrade cards.' };
+  if (!sameCoord(active.position, next.marketPosition)) {
+    return { ok: false, state: next, events, error: 'Stand on the Market tile to upgrade cards.' };
+  }
+
+  const def = content.explorers.get(active.id);
+  const ownsCard =
+    cardId === 'basic_strike' ||
+    Boolean(def?.reusableCardIds.includes(cardId)) ||
+    active.earnedCardIds.includes(cardId);
+  if (!ownsCard) {
+    return { ok: false, state: next, events, error: 'You do not own that card.' };
+  }
+  if (active.cardUpgrades[cardId]) {
+    return { ok: false, state: next, events, error: 'That card has already been upgraded this run.' };
+  }
+
+  const cost = content.structures.marketUpgradeCost;
+  if (active.arcs < cost) {
+    return { ok: false, state: next, events, error: `Not enough Arcs (needs ${cost}, have ${active.arcs}).` };
+  }
+
+  const cardDef = cardId === 'basic_strike' ? null : content.cards.get(cardId);
+  const baseRange = cardId === 'basic_strike' ? content.config.basicStrikeRange : (cardDef?.range ?? 0);
+  if (upgradeKind === 'range' && baseRange <= 0) {
+    return { ok: false, state: next, events, error: 'Self-targeted cards cannot gain +1 range.' };
+  }
+
+  active.arcs -= cost;
+  active.cardUpgrades[cardId] = {
+    powerBonus: upgradeKind === 'power' ? 1 : 0,
+    rangeBonus: upgradeKind === 'range' ? 1 : 0
+  };
+  next.stats.marketUpgrades += 1;
+
+  const cardName = cardId === 'basic_strike' ? 'Basic Attack' : (cardDef?.name ?? cardId);
+  const label = upgradeKind === 'power' ? '+1 Power' : '+1 Range';
+  emitEvent(next, events, 'card_upgraded', `${active.name} upgraded ${cardName} (${label})!`, {
+    actorId: active.id,
+    data: { cardId, upgradeKind, coord: { ...active.position } }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Stage 2 (Section 4): Healing Spring — heal 4 Health for 2 Arcs, once per turn. */
+export function useHealingSpring(
+  state: GameState,
+  explorerId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') return { ok: false, state: next, events, error: 'Game has already ended.' };
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  if (active.knockedOut) return { ok: false, state: next, events, error: 'Knocked-out explorers cannot use the Healing Spring.' };
+  if (!sameCoord(active.position, next.healingSpringPosition)) {
+    return { ok: false, state: next, events, error: 'Stand on the Healing Spring to drink from it.' };
+  }
+  if (active.usedSpringThisTurn) {
+    return { ok: false, state: next, events, error: 'Healing Spring already used this turn.' };
+  }
+  const cost = content.structures.healingSpringArcCost;
+  if (active.arcs < cost) {
+    return { ok: false, state: next, events, error: `Not enough Arcs (needs ${cost}, have ${active.arcs}).` };
+  }
+
+  active.arcs -= cost;
+  active.usedSpringThisTurn = true;
+  const healed = healExplorerHealth(active, content.structures.healingSpringHealAmount);
+  next.stats.healingSpringUses += 1;
+  emitEvent(next, events, 'healing_spring_used', `${active.name} drank from the Healing Spring (+${healed} Health).`, {
+    actorId: active.id,
+    data: { healed, arcCost: cost, coord: { ...active.position } }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Stage 2 (Section 4): Pet Den — adopt one companion pet for 4 Arcs (1 pet per run). */
+export function adoptPetAtDen(
+  state: GameState,
+  explorerId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') return { ok: false, state: next, events, error: 'Game has already ended.' };
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  if (active.knockedOut) return { ok: false, state: next, events, error: 'Knocked-out explorers cannot adopt a pet.' };
+  if (!sameCoord(active.position, next.petDenPosition)) {
+    return { ok: false, state: next, events, error: 'Stand on the Pet Den tile to adopt a pet.' };
+  }
+  if (next.pet !== null) {
+    return { ok: false, state: next, events, error: 'Only one companion pet can join per run.' };
+  }
+  const cost = content.structures.petDenArcCost;
+  if (active.arcs < cost) {
+    return { ok: false, state: next, events, error: `Not enough Arcs (needs ${cost}, have ${active.arcs}).` };
+  }
+
+  active.arcs -= cost;
+  grantPetToExplorer(next, active, content, events, 'Pet Den');
+  next.stats.petDenUses += 1;
+  emitEvent(next, events, 'pet_den_used', `${active.name} adopted ${content.pet.name} at the Pet Den!`, {
+    actorId: active.id,
+    data: { arcCost: cost, coord: { ...active.position } }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Stage 2 (Section 4): Watchtower — reveals every tile within 3 tiles for the rest of the run. */
+export function activateWatchtower(
+  state: GameState,
+  explorerId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') return { ok: false, state: next, events, error: 'Game has already ended.' };
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  if (!sameCoord(active.position, next.watchtowerPosition)) {
+    return { ok: false, state: next, events, error: 'Stand on the Watchtower tile to survey the Hollow.' };
+  }
+  const radius = content.structures.watchtowerRevealRadius;
+  revealTerrainAround(next, next.watchtowerPosition, active.id, content, events, radius);
+  if (!next.watchtowerActivated) {
+    next.watchtowerActivated = true;
+    next.stats.watchtowerUses += 1;
+  }
+  emitEvent(next, events, 'watchtower_activated', `${active.name} surveyed ${radius} tiles around the Watchtower.`, {
+    actorId: active.id,
+    data: { radius, coord: { ...next.watchtowerPosition } }
+  });
   return { ok: true, state: next, events };
 }
 

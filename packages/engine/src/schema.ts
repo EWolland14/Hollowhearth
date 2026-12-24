@@ -19,6 +19,7 @@ import type {
   ObstacleDef,
   PetDef,
   ShrineChoiceDef,
+  StructuresConfig,
   TileFeatureDef,
   UnlockDef
 } from './types.js';
@@ -106,6 +107,7 @@ export interface RawContentInput {
   market?: unknown;
   shrines?: unknown;
   pet?: unknown;
+  structures?: unknown;
 }
 
 export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
@@ -732,6 +734,24 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
         secondAbility: { id: 'ember_fang', name: 'Ember Fang', bonusAttackDamage: 1, description: '+1 bonus attack damage.' }
       };
 
+  // 15. Validate structures.json
+  const rawStruct = isRecord(raw.structures) ? raw.structures : null;
+  const structures: StructuresConfig = rawStruct
+    ? {
+        marketUpgradeCost: assertInt(rawStruct, 'marketUpgradeCost', 'structures.json', 1),
+        healingSpringHealAmount: assertInt(rawStruct, 'healingSpringHealAmount', 'structures.json', 1),
+        healingSpringArcCost: assertInt(rawStruct, 'healingSpringArcCost', 'structures.json', 0),
+        petDenArcCost: assertInt(rawStruct, 'petDenArcCost', 'structures.json', 1),
+        watchtowerRevealRadius: assertInt(rawStruct, 'watchtowerRevealRadius', 'structures.json', 1)
+      }
+    : {
+        marketUpgradeCost: 3,
+        healingSpringHealAmount: 4,
+        healingSpringArcCost: 2,
+        petDenArcCost: 4,
+        watchtowerRevealRadius: 3
+      };
+
   return {
     config,
     biomes,
@@ -749,6 +769,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     marketItems,
     shrineChoices,
     pet,
+    structures,
     lists: {
       biomes: biomeList,
       obstacles: obstacleList,

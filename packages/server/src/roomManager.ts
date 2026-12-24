@@ -2,6 +2,8 @@
 // Private lobbies ONLY (no public list, no matchmaking). Holds 1 to 6 players per room.
 
 import {
+  activateWatchtower,
+  adoptPetAtDen,
   basicStrike,
   buyMarketItem,
   chooseRelicCard,
@@ -14,6 +16,8 @@ import {
   playCard,
   restExplorer,
   unequipGearSlot,
+  upgradeCardAtMarket,
+  useHealingSpring,
   useShrine,
   type ActionResult,
   type ActionTarget,
@@ -308,6 +312,10 @@ export class RoomManager {
       | { kind: 'basic_attack'; target: ActionTarget }
       | { kind: 'rest' }
       | { kind: 'buy_market'; itemId: string }
+      | { kind: 'upgrade_card'; cardId: string; upgradeKind: 'power' | 'range' }
+      | { kind: 'use_healing_spring' }
+      | { kind: 'adopt_pet' }
+      | { kind: 'activate_watchtower' }
       | { kind: 'use_shrine'; choiceId: string }
       | { kind: 'choose_relic'; cardId: string }
       | { kind: 'equip_gear'; cardId: string; slot: GearSlot }
@@ -336,6 +344,18 @@ export class RoomManager {
         break;
       case 'buy_market':
         res = buyMarketItem(auth.state, auth.explorerId, action.itemId, this.content);
+        break;
+      case 'upgrade_card':
+        res = upgradeCardAtMarket(auth.state, auth.explorerId, action.cardId, action.upgradeKind, this.content);
+        break;
+      case 'use_healing_spring':
+        res = useHealingSpring(auth.state, auth.explorerId, this.content);
+        break;
+      case 'adopt_pet':
+        res = adoptPetAtDen(auth.state, auth.explorerId, this.content);
+        break;
+      case 'activate_watchtower':
+        res = activateWatchtower(auth.state, auth.explorerId, this.content);
         break;
       case 'use_shrine':
         res = useShrine(auth.state, auth.explorerId, action.choiceId, this.content);

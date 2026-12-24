@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  activateWatchtower,
+  adoptPetAtDen,
   basicStrike,
   buyMarketItem,
   canStepBetweenTiles,
@@ -27,6 +29,8 @@ import {
   runMonstersTurn,
   startTurn,
   unequipGearSlot,
+  upgradeCardAtMarket,
+  useHealingSpring,
   useShrine,
   validateAndBuildContent
 } from './index.js';
@@ -43,7 +47,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(content.lists.earnedCards.length).toBe(14);
     expect(content.lists.objectives.length).toBe(5);
     expect(content.lists.unlocks.length).toBe(1);
-    expect(content.lists.marketItems.length).toBe(5);
+    expect(content.lists.marketItems.length).toBe(4);
     expect(content.lists.shrineChoices.length).toBe(3);
     expect(content.beast.maxHealth).toBe(40);
 
@@ -1243,15 +1247,16 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(rState.marketLastRefreshRound).toBe(4);
     expect(rState.marketStock.every((s) => !s.bought)).toBe(true);
 
-    // 4. Shrine: one use per game, applies blessing (+2 perm Speed)
-    const shrineTile = Object.values(rState.tiles).find((t) => t.feature === 'shrine' && !t.shrineUsed)!;
-    expect(shrineTile).toBeDefined();
-    rState.explorers[0].position = { x: shrineTile.x, y: shrineTile.y };
+    // 4. Shrine: one use per game, applies blessing (+2 perm Speed) when a shrine tile is present
+    const shrineKey = coordKey({ x: 2, y: 2 });
+    rState.tiles[shrineKey].feature = 'shrine';
+    rState.tiles[shrineKey].shrineUsed = false;
+    rState.explorers[0].position = { x: 2, y: 2 };
     const prevSpeed = rState.explorers[0].baseSpeed;
     const shr = useShrine(rState, 'aldric', 'swift_blessing', content);
     expect(shr.ok).toBe(true);
     expect(shr.state.explorers[0].baseSpeed).toBe(prevSpeed + 2);
-    expect(shr.state.tiles[shrineTile.key].shrineUsed).toBe(true);
+    expect(shr.state.tiles[shrineKey].shrineUsed).toBe(true);
     expect(useShrine(shr.state, 'aldric', 'vitality_blessing', content).ok).toBe(false); // once per game!
 
     // 5. Relic Choice: 2 cards offered, 1 kept, 1 stays in pool
@@ -1283,15 +1288,12 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
   });
 
   it('Overhaul Phase 4: Companion Pet (1 per run, follows, +1 Shield, Rest/Mend revive, 3-objective 2nd ability), Gear Slots (4-card limit), and Scars (floor 6 HP)', () => {
-    // 1. Companion Pet via Market (4 Arcs) — only 1 per run
+    // 1. Companion Pet via Pet Den (4 Arcs) — only 1 per run
     let state = createGame({ seed: 'oh-phase4-1', explorerIds: ['brenna'], singlePlayer: true, content });
     state.monsters = [];
-    state.explorers[0].position = { ...state.marketPosition };
+    state.explorers[0].position = { ...state.petDenPosition };
     state.explorers[0].arcs = 10;
-    state.marketStock = [
-      { itemId: 'companion_pet', name: 'Companion Pet', arcCost: 4, description: 'Adopt Ember Pup.', bought: false }
-    ];
-    const boughtPet = buyMarketItem(state, 'brenna', 'companion_pet', content);
+    const boughtPet = adoptPetAtDen(state, 'brenna', content);
     expect(boughtPet.ok).toBe(true);
     state = boughtPet.state;
     expect(state.pet).not.toBeNull();
@@ -1299,10 +1301,11 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(state.pet!.health).toBe(4);
     expect(state.pet!.knockedOut).toBe(false);
     expect(state.explorers[0].arcs).toBe(6);
+    expect(adoptPetAtDen(state, 'brenna', content).ok).toBe(false); // strictly 1 pet per run!
 
     // Pet follows explorer onto previous tile and grants +1 Shield at start of turn
     const prevPos = { ...state.explorers[0].position };
-    const nextCoord = { x: prevPos.x, y: prevPos.y - 1 };
+    const nextCoord = { x: prevPos.x, y: prevPos.y > 0 ? prevPos.y - 1 : prevPos.y + 1 };
     const nextTile = state.tiles[coordKey(nextCoord)];
     nextTile.height = state.tiles[coordKey(prevPos)].height;
     nextTile.obstacle = null;
@@ -1497,5 +1500,69 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     enrage.explorers[0].shield = 0;
     const hit17 = runBeastTurn(enrage, content);
     expect(hit17.state.explorers[0].health).toBe(4); // 12 - 8 = 4!
+  });
+
+  it('Stage 2 Structures & Upgrades: all 5 visible at start (never on lair/monster), Market 3-Arc upgrade once/card (+1 power/+1 range), Healing Spring (2 Arcs/+4 HP once/turn), Pet Den (4 Arcs), Watchtower (3-tile reveal)', () => {
+    let st = createGame({ seed: 's2-struct-1', explorerIds: ['aldric'], singlePlayer: true, content });
+
+    // All 5 structures visible at start, distinct, never on Beast lair or monsters
+    const structCoords = [
+      st.campPosition,
+      st.marketPosition,
+      st.healingSpringPosition,
+      st.petDenPosition,
+      st.watchtowerPosition
+    ];
+    expect(new Set(structCoords.map(coordKey)).size).toBe(5);
+    for (const sc of structCoords) {
+      const t = st.tiles[coordKey(sc)];
+      expect(t.revealed).toBe(true);
+      expect(t.isBeastLair).toBe(false);
+      expect(st.monsters.some((m) => m.position.x === sc.x && m.position.y === sc.y)).toBe(false);
+    }
+
+    // Market card upgrade: +1 power on Shield Bash (3 Arcs, once per card!)
+    st.explorers[0].position = { ...st.marketPosition };
+    st.explorers[0].arcs = 10;
+    const upg1 = upgradeCardAtMarket(st, 'aldric', 'shield_bash', 'power', content);
+    expect(upg1.ok).toBe(true);
+    expect(upg1.state.explorers[0].arcs).toBe(7);
+    expect(upg1.state.explorers[0].cardUpgrades.shield_bash).toEqual({ powerBonus: 1, rangeBonus: 0 });
+    // Cannot upgrade same card twice!
+    expect(upgradeCardAtMarket(upg1.state, 'aldric', 'shield_bash', 'range', content).ok).toBe(false);
+
+    // Verify +1 power applies in combat (Shield Bash deals 2 + 1 = 3 damage!)
+    st = upg1.state;
+    st.explorers[0].position = { x: 5, y: 5 };
+    st.monsters = [
+      { id: 'u_mob', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 4 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const sbInst = st.explorers[0].hand.find((c) => c.cardId === 'shield_bash')!;
+    const hitUpg = playCard(st, 'aldric', sbInst.instanceId, { monsterId: 'u_mob' }, content);
+    expect(hitUpg.ok).toBe(true);
+    expect(hitUpg.state.monsters[0].health).toBe(3); // 6 - 3 = 3!
+
+    // Healing Spring: 2 Arcs -> heal 4 HP, once per turn
+    st = hitUpg.state;
+    st.explorers[0].position = { ...st.healingSpringPosition };
+    st.explorers[0].health = 5;
+    st.explorers[0].arcs = 6;
+    const sp1 = useHealingSpring(st, 'aldric', content);
+    expect(sp1.ok).toBe(true);
+    expect(sp1.state.explorers[0].arcs).toBe(4);
+    expect(sp1.state.explorers[0].health).toBe(9);
+    expect(useHealingSpring(sp1.state, 'aldric', content).ok).toBe(false); // once per turn!
+
+    // Watchtower: reveals every tile within 3 tiles permanently!
+    st = sp1.state;
+    st.explorers[0].position = { ...st.watchtowerPosition };
+    const wt = activateWatchtower(st, 'aldric', content);
+    expect(wt.ok).toBe(true);
+    expect(wt.state.watchtowerActivated).toBe(true);
+    for (const t of Object.values(wt.state.tiles)) {
+      if (manhattanDistance(t, wt.state.watchtowerPosition) <= 3) {
+        expect(t.revealed).toBe(true);
+      }
+    }
   });
 });

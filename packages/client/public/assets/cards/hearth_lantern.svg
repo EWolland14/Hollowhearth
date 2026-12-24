@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 156" width="280" height="156">
+  <defs>
+    <linearGradient id="bg_hlnt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#69441a"/>
+      <stop offset="55%" stop-color="#301d0e"/>
+      <stop offset="100%" stop-color="#140e0a"/>
+    </linearGradient>
+    <radialGradient id="top_hlnt" cx="50%" cy="16%" r="65%">
+      <stop offset="0%" stop-color="#ffd26a" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#ffd26a" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ffd26a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vig_hlnt" cx="50%" cy="50%" r="72%">
+      <stop offset="60%" stop-color="#05070c" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#05070c" stop-opacity="0.72"/>
+    </radialGradient>
+  </defs>
+  <rect width="280" height="156" fill="url(#bg_hlnt)"/>
+  <rect width="280" height="156" fill="url(#top_hlnt)"/>
+  
+    <circle cx="140" cy="82" r="60" fill="none" stroke="#f5d27b" stroke-width="3" stroke-dasharray="8 8" opacity="0.5"/>
+    <path d="M122 22 Q140 8 158 22" fill="none" stroke="#e4b85a" stroke-width="5"/>
+    <rect x="110" y="26" width="60" height="14" rx="4" fill="#b8883a" stroke="#f5d88e" stroke-width="3"/>
+    <path d="M114 40 L104 114 H176 L166 40 Z" fill="#2c241b" stroke="#ecc26a" stroke-width="4.5"/>
+    <ellipse cx="140" cy="78" rx="22" ry="26" fill="#ffbe4a"/>
+    <path d="M140 54 Q152 74 140 98 Q128 74 140 54 Z" fill="#fff6c8"/>
+    <rect x="98" y="114" width="84" height="14" rx="4" fill="#9a6f2e" stroke="#f2cf7e" stroke-width="3"/>
+  
+  <rect width="280" height="156" fill="url(#vig_hlnt)"/>
+</svg>

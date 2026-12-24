@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 156" width="280" height="156">
+  <defs>
+    <linearGradient id="bg_md" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1a4230"/>
+      <stop offset="55%" stop-color="#112a20"/>
+      <stop offset="100%" stop-color="#091410"/>
+    </linearGradient>
+    <radialGradient id="top_md" cx="50%" cy="16%" r="65%">
+      <stop offset="0%" stop-color="#8cf29a" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#8cf29a" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#8cf29a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vig_md" cx="50%" cy="50%" r="72%">
+      <stop offset="60%" stop-color="#05070c" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#05070c" stop-opacity="0.72"/>
+    </radialGradient>
+  </defs>
+  <rect width="280" height="156" fill="url(#bg_md)"/>
+  <rect width="280" height="156" fill="url(#top_md)"/>
+  
+    <ellipse cx="140" cy="82" rx="68" ry="48" fill="#46b56d" opacity="0.22"/>
+    <path d="M62 128 Q104 96 132 108 Q140 112 148 108 Q176 96 218 128" fill="none" stroke="#c8a86b" stroke-width="10" stroke-linecap="round"/>
+    <path d="M140 24 C168 42 178 72 140 104 C102 72 112 42 140 24 Z" fill="#63d986" stroke="#eafcd8" stroke-width="3.5"/>
+    <path d="M140 34 V98 M140 58 L156 48 M140 72 L124 62" stroke="#18452a" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="96" cy="48" r="4" fill="#e8ffba"/><circle cx="186" cy="54" r="3.5" fill="#e8ffba"/><circle cx="168" cy="30" r="2.8" fill="#fff6b8"/>
+  
+  <rect width="280" height="156" fill="url(#vig_md)"/>
+</svg>

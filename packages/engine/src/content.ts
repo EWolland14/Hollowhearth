@@ -14,6 +14,7 @@ import unlocksJson from '../../../content/unlocks.json' with { type: 'json' };
 import marketJson from '../../../content/market.json' with { type: 'json' };
 import shrinesJson from '../../../content/shrines.json' with { type: 'json' };
 import petJson from '../../../content/pet.json' with { type: 'json' };
+import structuresJson from '../../../content/structures.json' with { type: 'json' };
 import { validateAndBuildContent } from './schema.js';
 import type { ContentBundle } from './types.js';
 
@@ -35,7 +36,8 @@ export function loadContent(): ContentBundle {
       unlocks: unlocksJson,
       market: marketJson,
       shrines: shrinesJson,
-      pet: petJson
+      pet: petJson,
+      structures: structuresJson
     });
   }
   return cachedBundle;

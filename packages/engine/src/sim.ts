@@ -4,6 +4,8 @@
 // Uses pure @hollowhearth/engine API only; Beast base stats remain untouched.
 
 import {
+  activateWatchtower,
+  adoptPetAtDen,
   basicStrike,
   buyMarketItem,
   chooseRelicCard,
@@ -20,6 +22,8 @@ import {
   moveExplorerAlongPath,
   playCard,
   restExplorer,
+  upgradeCardAtMarket,
+  useHealingSpring,
   useShrine,
   type ContentBundle,
   type Coord,
@@ -121,15 +125,43 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
       const sr = useShrine(cur, exp.id, blessing, content);
       if (sr.ok) cur = sr.state;
     }
-    if (tile?.feature === 'market' && !exp.usedMarketThisTurn) {
-      // Priority: Pet (4) -> Healing Draught if hurt -> Earned Card -> Shield Charm
-      const buyOrder = ['companion_pet', 'healing_draught', 'earned_card', 'shield_charm', 'speed_tonic'];
+    if (tile?.feature === 'healing_spring' && !exp.usedSpringThisTurn && exp.health <= exp.maxHealth - 3 && exp.arcs >= content.structures.healingSpringArcCost) {
+      const sr = useHealingSpring(cur, exp.id, content);
+      if (sr.ok) {
+        cur = sr.state;
+        healed = true;
+      }
+    }
+    if (tile?.feature === 'pet_den' && !cur.pet && exp.arcs >= content.structures.petDenArcCost) {
+      const pr = adoptPetAtDen(cur, exp.id, content);
+      if (pr.ok) cur = pr.state;
+    }
+    if (tile?.feature === 'watchtower' && !cur.watchtowerActivated) {
+      const wr = activateWatchtower(cur, exp.id, content);
+      if (wr.ok) cur = wr.state;
+    }
+    if (tile?.feature === 'market') {
+      // Upgrade primary damage reusable card first (3 Arcs, once per card!)
+      const e2 = getActiveExplorer(cur);
+      const def = content.explorers.get(e2.id);
+      const upgCand = [
+        ...(def?.reusableCardIds ?? []),
+        ...e2.earnedCardIds,
+        'basic_strike'
+      ].find((cid) => !e2.cardUpgrades[cid]);
+      if (upgCand && e2.arcs >= content.structures.marketUpgradeCost) {
+        const ur = upgradeCardAtMarket(cur, e2.id, upgCand, 'power', content);
+        if (ur.ok) cur = ur.state;
+      }
+    }
+    const expM = getActiveExplorer(cur);
+    if (tile?.feature === 'market' && !expM.usedMarketThisTurn) {
+      const buyOrder = ['healing_draught', 'earned_card', 'shield_charm', 'speed_tonic'];
       for (const itemId of buyOrder) {
-        if (itemId === 'companion_pet' && cur.pet) continue;
-        if (itemId === 'healing_draught' && exp.health > exp.maxHealth - 3) continue;
+        if (itemId === 'healing_draught' && expM.health > expM.maxHealth - 3) continue;
         const slot = cur.marketStock.find((s) => s.itemId === itemId && !s.bought);
-        if (slot && exp.arcs >= slot.arcCost) {
-          const br = buyMarketItem(cur, exp.id, slot.itemId, content);
+        if (slot && expM.arcs >= slot.arcCost) {
+          const br = buyMarketItem(cur, expM.id, slot.itemId, content);
           if (br.ok) {
             cur = br.state;
             marketBuys += 1;
@@ -164,15 +196,25 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
       (t) => t.revealed && t.feature === 'shrine' && !t.shrineUsed
     );
     const wantMarket =
-      !exp.usedMarketThisTurn &&
-      cur.marketStock.some((s) => !s.bought && exp.arcs >= s.arcCost && (s.itemId === 'companion_pet' ? !cur.pet : s.itemId === 'healing_draught' ? exp.health <= exp.maxHealth - 3 : s.itemId === 'earned_card' && exp.earnedCardIds.length < 4));
+      (exp.arcs >= content.structures.marketUpgradeCost && Object.keys(exp.cardUpgrades).length === 0) ||
+      (!exp.usedMarketThisTurn &&
+        cur.marketStock.some((s) => !s.bought && exp.arcs >= s.arcCost && (s.itemId === 'healing_draught' ? exp.health <= exp.maxHealth - 3 : s.itemId === 'earned_card' && exp.earnedCardIds.length < 4)));
+    const wantSpring = !exp.usedSpringThisTurn && exp.health <= exp.maxHealth - 4 && exp.arcs >= content.structures.healingSpringArcCost;
+    const wantPetDen = !cur.pet && exp.arcs >= content.structures.petDenArcCost;
+    const wantWatchtower = !cur.watchtowerActivated;
 
     if (koAlly && exp.hand.some((c) => content.cards.get(c.cardId)?.effect.canRevive)) {
       goal = koAlly.position;
+    } else if (wantSpring && manhattanDistance(exp.position, cur.healingSpringPosition) <= 3) {
+      goal = cur.healingSpringPosition;
     } else if (exp.health <= Math.ceil(exp.maxHealth * 0.4) && manhattanDistance(exp.position, cur.campPosition) <= 3) {
       goal = cur.campPosition;
+    } else if (wantPetDen && manhattanDistance(exp.position, cur.petDenPosition) <= 3) {
+      goal = cur.petDenPosition;
     } else if (wantMarket && manhattanDistance(exp.position, cur.marketPosition) <= 3) {
       goal = cur.marketPosition;
+    } else if (wantWatchtower && manhattanDistance(exp.position, cur.watchtowerPosition) <= 3) {
+      goal = cur.watchtowerPosition;
     } else if (unusedShrine && manhattanDistance(exp.position, unusedShrine) <= 3) {
       goal = { x: unusedShrine.x, y: unusedShrine.y };
     } else if (cur.beast.awakened && cur.beast.health > 0) {
@@ -388,6 +430,10 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
   let totalRounds = 0;
   let totalEndHealth = 0;
   let totalMarketPurchases = 0;
+  let totalMarketUpgrades = 0;
+  let totalSprings = 0;
+  let totalPetDens = 0;
+  let totalWatchtowers = 0;
   let gamesWithMarket = 0;
   let totalShrines = 0;
   let totalRests = 0;
@@ -435,7 +481,11 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
     totalRounds += state.round;
     totalEndHealth += state.explorers.reduce((s, e) => s + e.health, 0) / state.explorers.length;
     totalMarketPurchases += gameMarketBuys;
-    if (gameMarketBuys > 0) gamesWithMarket += 1;
+    totalMarketUpgrades += state.stats.marketUpgrades;
+    totalSprings += state.stats.healingSpringUses;
+    totalPetDens += state.stats.petDenUses;
+    totalWatchtowers += state.stats.watchtowerUses;
+    if (gameMarketBuys > 0 || state.stats.marketUpgrades > 0) gamesWithMarket += 1;
     totalShrines += state.stats.shrinesUsed;
     if (state.stats.petUsed || state.pet !== null) gamesWithPet += 1;
     totalScars += state.stats.scarsTaken;
@@ -458,6 +508,10 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
     timeouts,
     avgEndHealth: totalEndHealth / gamesCount,
     avgMarketBuys: totalMarketPurchases / gamesCount,
+    avgMarketUpgrades: totalMarketUpgrades / gamesCount,
+    avgSprings: totalSprings / gamesCount,
+    avgPetDens: totalPetDens / gamesCount,
+    avgWatchtowers: totalWatchtowers / gamesCount,
     marketUsePct: (gamesWithMarket / gamesCount) * 100,
     avgShrines: totalShrines / gamesCount,
     avgRests: totalRests / gamesCount,
@@ -478,11 +532,11 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
 
 function main(): void {
   const content = loadContent();
-  console.log('=== STAGE 1 SINGLE-PLAYER SIMULATION (1,000 SEEDED GAMES PER EXPLORER, 15-ROUND LIMIT, BEAST STATS UNCHANGED) ===');
+  console.log('=== STAGE 2 SINGLE-PLAYER SIMULATION (1,000 SEEDED GAMES PER EXPLORER, STRUCTURES + UPGRADES, BEAST STATS UNCHANGED) ===');
   for (const exp of content.lists.explorers) {
-    const r = simulateBatch([exp.id], true, 1000, `s1-sp-${exp.id}`);
+    const r = simulateBatch([exp.id], true, 1000, `s2-sp-${exp.id}`);
     console.log(
-      `${exp.name.padEnd(10)} | len=${r.avgRounds.toFixed(1)} | win=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L) | endHP=${r.avgEndHealth.toFixed(2)} | mkt=${r.avgMarketBuys.toFixed(2)}/g shr=${r.avgShrines.toFixed(2)}/g | rest=${r.avgRests.toFixed(2)}/g | pet=${r.petUsePct.toFixed(1)}% | scars=${r.avgScars.toFixed(2)}/g | mob<=6=${r.monsterReach6Pct.toFixed(1)}% | dmg=${r.damageTurnsPct.toFixed(1)}% vs heal=${r.healTurnsPct.toFixed(1)}% | biomes(F/S/L/O)=${r.biomesPerGame.frozen_span.toFixed(1)}/${r.biomesPerGame.sunken_ruins.toFixed(1)}/${r.biomesPerGame.lava_depths.toFixed(1)}/${r.biomesPerGame.overgrown_terraces.toFixed(1)}`
+      `${exp.name.padEnd(10)} | len=${r.avgRounds.toFixed(1)} | win=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L) | endHP=${r.avgEndHealth.toFixed(2)} | mkt=${(r.avgMarketBuys + r.avgMarketUpgrades).toFixed(2)}/g (upg=${r.avgMarketUpgrades.toFixed(2)}) spr=${r.avgSprings.toFixed(2)} den=${r.avgPetDens.toFixed(2)} wt=${r.avgWatchtowers.toFixed(2)} | pet=${r.petUsePct.toFixed(1)}% | scars=${r.avgScars.toFixed(2)}/g | mob<=6=${r.monsterReach6Pct.toFixed(1)}% | dmg=${r.damageTurnsPct.toFixed(1)}% vs heal=${r.healTurnsPct.toFixed(1)}% | biomes(F/S/L/O)=${r.biomesPerGame.frozen_span.toFixed(1)}/${r.biomesPerGame.sunken_ruins.toFixed(1)}/${r.biomesPerGame.lava_depths.toFixed(1)}/${r.biomesPerGame.overgrown_terraces.toFixed(1)}`
     );
   }
 

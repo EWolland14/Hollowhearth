@@ -134,6 +134,19 @@ export interface ShrineChoiceDef {
   description: string;
 }
 
+export interface StructuresConfig {
+  marketUpgradeCost: number;
+  healingSpringHealAmount: number;
+  healingSpringArcCost: number;
+  petDenArcCost: number;
+  watchtowerRevealRadius: number;
+}
+
+export interface CardUpgradeState {
+  powerBonus: number;
+  rangeBonus: number;
+}
+
 export interface MarketStockItem {
   itemId: string;
   name: string;
@@ -379,6 +392,7 @@ export interface ContentBundle {
   marketItems: ReadonlyMap<string, MarketItemDef>;
   shrineChoices: ReadonlyMap<string, ShrineChoiceDef>;
   pet: PetDef;
+  structures: StructuresConfig;
   lists: {
     biomes: readonly BiomeDef[];
     obstacles: readonly ObstacleDef[];
@@ -461,6 +475,8 @@ export interface ExplorerState {
   usedBasicStrikeThisTurn: boolean;
   usedRestThisTurn: boolean;
   usedMarketThisTurn: boolean;
+  usedSpringThisTurn: boolean;
+  cardUpgrades: Record<string, CardUpgradeState>;
   scars: number;
   weaponSlot: string | null;
   charmSlot: string | null;
@@ -545,6 +561,10 @@ export interface GameEvent {
     | 'camp_heal'
     | 'market_purchase'
     | 'market_refreshed'
+    | 'card_upgraded'
+    | 'healing_spring_used'
+    | 'pet_den_used'
+    | 'watchtower_activated'
     | 'shrine_used'
     | 'relic_choice_offered'
     | 'relic_choice_picked'
@@ -607,6 +627,10 @@ export interface GameState {
   activeExplorerIndex: number;
   campPosition: Coord;
   marketPosition: Coord;
+  healingSpringPosition: Coord;
+  petDenPosition: Coord;
+  watchtowerPosition: Coord;
+  watchtowerActivated: boolean;
   beastLairPosition: Coord;
   tiles: Record<string, TileState>;
   explorers: ExplorerState[];
@@ -634,6 +658,10 @@ export interface GameState {
     monumentsBuilt: number;
     restCount: number;
     marketPurchases: number;
+    marketUpgrades: number;
+    healingSpringUses: number;
+    petDenUses: number;
+    watchtowerUses: number;
     shrinesUsed: number;
     petUsed: boolean;
     scarsTaken: number;

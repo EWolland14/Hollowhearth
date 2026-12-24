@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 156" width="280" height="156">
+  <defs>
+    <linearGradient id="bg_bs" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#203848"/>
+      <stop offset="55%" stop-color="#13222e"/>
+      <stop offset="100%" stop-color="#0a1018"/>
+    </linearGradient>
+    <radialGradient id="top_bs" cx="50%" cy="16%" r="65%">
+      <stop offset="0%" stop-color="#8ad6ff" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#8ad6ff" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#8ad6ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vig_bs" cx="50%" cy="50%" r="72%">
+      <stop offset="60%" stop-color="#05070c" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#05070c" stop-opacity="0.72"/>
+    </radialGradient>
+  </defs>
+  <rect width="280" height="156" fill="url(#bg_bs)"/>
+  <rect width="280" height="156" fill="url(#top_bs)"/>
+  
+    <path d="M98 16 Q188 78 98 140" fill="none" stroke="#b87e3c" stroke-width="11" stroke-linecap="round"/>
+    <line x1="98" y1="20" x2="98" y2="136" stroke="#ece0c6" stroke-width="3"/>
+    <line x1="72" y1="78" x2="246" y2="78" stroke="#f5ebd4" stroke-width="5.5"/>
+    <polygon points="260,78 232,64 238,78 232,92" fill="#f5cc6c" stroke="#1c1912" stroke-width="2.5"/>
+    <circle cx="238" cy="78" r="18" fill="#8ad6ff" opacity="0.25"/>
+  
+  <rect width="280" height="156" fill="url(#vig_bs)"/>
+</svg>
