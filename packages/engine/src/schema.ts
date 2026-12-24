@@ -49,7 +49,8 @@ const VALID_OBJECTIVE_IDS = new Set<ObjectiveId>([
   'defeat_small_monster',
   'revive_explorer',
   'reach_relic_site',
-  'reach_beast_lair'
+  'reach_beast_lair',
+  'survive_round'
 ]);
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -574,7 +575,8 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       id,
       name: assertNonEmptyString(item, 'name', ctx),
       description: assertNonEmptyString(item, 'description', ctx),
-      rewardArcs: assertInt(item, 'rewardArcs', ctx, 1)
+      rewardArcs: assertInt(item, 'rewardArcs', ctx, 1),
+      multiplayerOnly: Boolean(item.multiplayerOnly)
     };
     objectives.set(id, def);
     objectiveList.push(def);

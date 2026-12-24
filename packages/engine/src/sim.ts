@@ -1,4 +1,7 @@
-// Phase E 1,000-Seed Simulation Runner (4 explorers, pure @hollowhearth/engine API, zero hardcoded stats).
+// Phase E Dual Simulation Runner:
+// 1. Single-Player Simulation: 1,000 seeded games for EACH of the 6 explorers (6,000 solo runs total).
+// 2. Multiplayer Simulation: 1,000 seeded games with 4 explorers.
+// Uses pure @hollowhearth/engine API only; zero Beast stat changes.
 
 import {
   basicStrike,
@@ -23,7 +26,6 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
   const active = getActiveExplorer(cur);
   if (!active || active.knockedOut) return cur;
 
-  // 1. Play Speed boost (Quick Step / Speed Tonic) if we want extra reach
   for (const inst of [...active.hand]) {
     const def = content.cards.get(inst.cardId);
     if (!def || active.arcs < def.arcCost) continue;
@@ -33,10 +35,6 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     }
   }
 
-  // 2. Choose movement goal:
-  //    a) Adjacent to knocked-out ally if holding heal/mend
-  //    b) Adjacent to awakened Beast or visible monster (preferring monsters already hit this round for Formation!)
-  //    c) Nearest unentered tile heading roughly toward Beast lair / exploring
   for (let moveLoop = 0; moveLoop < 3 && cur.status === 'active'; moveLoop++) {
     const exp = getActiveExplorer(cur);
     if (!exp || exp.knockedOut || exp.speedRemaining <= 0) break;
@@ -64,14 +62,9 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
       );
       goal = sorted[0].position;
     } else {
-      // Pick closest unentered tile (exploring outwards toward the northern half)
       const unentered = Object.values(cur.tiles)
         .filter((t) => !t.entered && !t.obstacle)
-        .sort(
-          (a, b) =>
-            manhattanDistance(exp.position, a) - manhattanDistance(exp.position, b) ||
-            a.y - b.y
-        );
+        .sort((a, b) => manhattanDistance(exp.position, a) - manhattanDistance(exp.position, b) || a.y - b.y);
       goal = unentered[0] ? { x: unentered[0].x, y: unentered[0].y } : cur.beastLairPosition;
     }
 
@@ -86,7 +79,10 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     })[0];
 
     if (!bestEntry) break;
-    if (manhattanDistance(bestEntry.coord, goal) >= manhattanDistance(exp.position, goal) && cur.tiles[coordKey(bestEntry.coord)]?.entered) {
+    if (
+      manhattanDistance(bestEntry.coord, goal) >= manhattanDistance(exp.position, goal) &&
+      cur.tiles[coordKey(bestEntry.coord)]?.entered
+    ) {
       break;
     }
     const mRes = moveExplorerAlongPath(cur, exp.id, bestEntry.coord, content);
@@ -94,13 +90,11 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     cur = mRes.state;
   }
 
-  // 3. Play combat / heal / shield cards while affordable
   for (let pass = 0; pass < 4 && cur.status === 'active'; pass++) {
     const exp = getActiveExplorer(cur);
     if (!exp || exp.knockedOut) break;
     let playedAny = false;
 
-    // Priority 1: Revive knocked-out adjacent ally or heal hurt ally/self
     for (const inst of [...exp.hand]) {
       const def = content.cards.get(inst.cardId);
       if (!def || exp.arcs < def.arcCost || !def.effect.heal) continue;
@@ -128,7 +122,6 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     }
     if (playedAny) continue;
 
-    // Priority 2: Damage cards (prioritize Beast if awakened, else Formation target, else lowest HP monster)
     const dmgCards = exp.hand
       .map((inst) => ({ inst, def: content.cards.get(inst.cardId) }))
       .filter((x): x is { inst: typeof x.inst; def: NonNullable<typeof x.def> } => Boolean(x.def?.effect.damage) && exp.arcs >= x.def!.arcCost)
@@ -153,7 +146,6 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     }
     if (playedAny) continue;
 
-    // Priority 3: Defensive Shield if adjacent to an enemy and unshielded
     const inDanger =
       (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(exp.position, cur.beast.position) <= 2) ||
       cur.monsters.some((m) => !m.hidden && manhattanDistance(exp.position, m.position) <= 2);
@@ -173,7 +165,6 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     if (!playedAny) break;
   }
 
-  // 4. Free Basic Attack if adjacent to any enemy
   if (cur.status === 'active') {
     const exp = getActiveExplorer(cur);
     if (exp && !exp.knockedOut && !exp.usedBasicStrikeThisTurn) {
@@ -195,9 +186,8 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
   return cur;
 }
 
-function runSimulation(gamesCount = 1000): void {
+function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount: number, seedPrefix: string) {
   const content = loadContent();
-  const party = ['aldric', 'kestrel', 'seraphine', 'brenna'];
   const maxRounds = 40;
 
   let wins = 0;
@@ -208,25 +198,24 @@ function runSimulation(gamesCount = 1000): void {
   let totalKos = 0;
   let firstFightSum = 0;
   let firstFightCount = 0;
-  let firstBeastMoveSum = 0;
-  let firstBeastMoveCount = 0;
   let startMonsterReachedWithin6 = 0;
   let startMonsterReachedRoundSum = 0;
   let startMonsterReachedCount = 0;
   let totalScore = 0;
-  let totalMonstersDefeated = 0;
-  let totalRelicsFound = 0;
-  let totalObjectivesCompleted = 0;
 
   for (let i = 0; i < gamesCount; i++) {
-    let state = createGame({ seed: `phase-e-sim-${i}`, explorerIds: party, content });
+    let state = createGame({
+      seed: `${seedPrefix}-${i}`,
+      explorerIds,
+      singlePlayer,
+      content
+    });
     let safety = 0;
     while (state.status === 'active' && state.round <= maxRounds && safety < 400) {
       safety += 1;
       state = runBotTurn(state, content);
       if (state.status !== 'active') break;
-      const ended = endTurn(state, content);
-      state = ended.state;
+      state = endTurn(state, content).state;
     }
 
     if (state.status === 'won') wins += 1;
@@ -241,10 +230,6 @@ function runSimulation(gamesCount = 1000): void {
       firstFightSum += state.stats.firstMonsterFightRound;
       firstFightCount += 1;
     }
-    if (state.stats.firstBeastMoveRound !== null) {
-      firstBeastMoveSum += state.stats.firstBeastMoveRound;
-      firstBeastMoveCount += 1;
-    }
     if (state.stats.startingMonsterReachedRound !== null) {
       startMonsterReachedCount += 1;
       startMonsterReachedRoundSum += state.stats.startingMonsterReachedRound;
@@ -252,26 +237,42 @@ function runSimulation(gamesCount = 1000): void {
         startMonsterReachedWithin6 += 1;
       }
     }
-
-    const scoreSummary = computeRunScore(state);
-    totalScore += scoreSummary.score;
-    totalMonstersDefeated += state.stats.monstersDefeated;
-    totalRelicsFound += state.stats.relicsFound;
-    totalObjectivesCompleted += state.stats.objectivesCompleted;
+    totalScore += computeRunScore(state).score;
   }
 
-  const pct = (n: number, d: number) => `${((n / Math.max(1, d)) * 100).toFixed(1)}%`;
-  const avg = (s: number, d: number) => (s / Math.max(1, d)).toFixed(2);
-
-  console.log('=== HOLLOWHEARTH PHASE E SIMULATION (1,000 SEEDED GAMES, 4 EXPLORERS) ===');
-  console.log(`Games simulated:                   ${gamesCount}`);
-  console.log(`Average game length (rounds):      ${avg(totalRounds, gamesCount)}`);
-  console.log(`Win rate:                          ${pct(wins, gamesCount)} (${wins} wins / ${losses} losses / ${timeouts} timeouts)`);
-  console.log(`Knock-out rate (games >= 1 KO):    ${pct(gamesWithKo, gamesCount)} (avg ${avg(totalKos, gamesCount)} KOs/game)`);
-  console.log(`Rounds until first monster fight:  ${avg(firstFightSum, firstFightCount)} (occurred in ${pct(firstFightCount, gamesCount)} of games)`);
-  console.log(`Rounds until first Beast move:     ${avg(firstBeastMoveSum, firstBeastMoveCount)} (occurred in ${pct(firstBeastMoveCount, gamesCount)} of games)`);
-  console.log(`Starting monsters reach <= 6 rds:  ${pct(startMonsterReachedWithin6, gamesCount)} (avg round ${avg(startMonsterReachedRoundSum, startMonsterReachedCount)} when reached)`);
-  console.log(`Average score:                     ${avg(totalScore, gamesCount)} (rounds ${avg(totalRounds, gamesCount)} + kills ${avg(totalMonstersDefeated, gamesCount)} + relics ${avg(totalRelicsFound, gamesCount)} + obj ${avg(totalObjectivesCompleted, gamesCount)})`);
+  return {
+    gamesCount,
+    avgRounds: totalRounds / gamesCount,
+    winRate: (wins / gamesCount) * 100,
+    wins,
+    losses,
+    timeouts,
+    koRate: (gamesWithKo / gamesCount) * 100,
+    avgKos: totalKos / gamesCount,
+    avgFirstFight: firstFightCount > 0 ? firstFightSum / firstFightCount : 0,
+    startReachWithin6Pct: (startMonsterReachedWithin6 / gamesCount) * 100,
+    avgStartReachRound: startMonsterReachedCount > 0 ? startMonsterReachedRoundSum / startMonsterReachedCount : 0,
+    avgScore: totalScore / gamesCount
+  };
 }
 
-runSimulation(1000);
+function main(): void {
+  const content = loadContent();
+  console.log('=== PHASE E SINGLE-PLAYER SIMULATION (1,000 SEEDED GAMES PER EXPLORER) ===');
+  for (const exp of content.lists.explorers) {
+    const r = simulateBatch([exp.id], true, 1000, `sp-${exp.id}`);
+    console.log(
+      `${exp.name.padEnd(10)} | avgLen=${r.avgRounds.toFixed(2)} rds | winRate=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L/${r.timeouts}T) | firstFight=${r.avgFirstFight.toFixed(2)} rds | avgScore=${r.avgScore.toFixed(2)}`
+    );
+  }
+
+  console.log('\n=== PHASE E MULTIPLAYER SIMULATION (1,000 SEEDED GAMES, 4 EXPLORERS) ===');
+  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'brenna'], false, 1000, 'mp-4p');
+  console.log(`Average game length:               ${mp.avgRounds.toFixed(2)} rounds`);
+  console.log(`Win rate:                          ${mp.winRate.toFixed(1)}% (${mp.wins}W / ${mp.losses}L / ${mp.timeouts}T)`);
+  console.log(`Knock-out rate:                    ${mp.koRate.toFixed(1)}% (avg ${mp.avgKos.toFixed(2)} KOs/game)`);
+  console.log(`Starting monsters reach <= 6 rds:  ${mp.startReachWithin6Pct.toFixed(1)}% (avg round ${mp.avgStartReachRound.toFixed(2)})`);
+  console.log(`Average score:                     ${mp.avgScore.toFixed(2)}`);
+}
+
+main();

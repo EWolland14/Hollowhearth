@@ -294,27 +294,32 @@ function isObjectiveOpen(state: GameState, id: ObjectiveId): boolean {
     case 'defeat_small_monster':
       return true;
     case 'revive_explorer':
-      return state.explorers.some((e) => e.knockedOut);
+      return !state.isSinglePlayer && state.explorers.some((e) => e.knockedOut);
     case 'reach_relic_site': {
       const relicTiles = Object.values(state.tiles).filter((t) => t.feature === 'relic_site');
       return relicTiles.length > 0;
     }
     case 'reach_beast_lair':
       return !state.beast.awakened;
+    case 'survive_round':
+      return true;
   }
 }
 
 /** Assigns one open round objective with seeded RNG, never repeating two rounds in a row. */
 function assignRoundObjective(state: GameState, content: ContentBundle, events: GameEvent[]): void {
-  const all = content.lists.objectives;
-  if (all.length === 0) return;
+  // Exclude multiplayer-only objectives (e.g. revive_explorer) permanently in single player
+  const modeAllowed = content.lists.objectives.filter(
+    (o) => !(state.isSinglePlayer && o.multiplayerOnly)
+  );
+  if (modeAllowed.length === 0) return;
 
-  let candidates = all.filter((o) => o.id !== state.lastObjectiveId && isObjectiveOpen(state, o.id));
+  let candidates = modeAllowed.filter((o) => o.id !== state.lastObjectiveId && isObjectiveOpen(state, o.id));
   if (candidates.length === 0) {
-    candidates = all.filter((o) => o.id !== state.lastObjectiveId);
+    candidates = modeAllowed.filter((o) => o.id !== state.lastObjectiveId);
   }
   if (candidates.length === 0) {
-    candidates = [...all];
+    candidates = [...modeAllowed];
   }
 
   const chosen = withRng(state, (r) => r.pick(candidates));
@@ -568,12 +573,14 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
 export function createGame(options: {
   seed: string;
   explorerIds?: string[];
+  singlePlayer?: boolean;
   unlockedIds?: string[];
   content?: ContentBundle;
 }): GameState {
   const content = options.content ?? loadContent();
   const requestedIds =
     options.explorerIds ?? content.lists.explorers.slice(0, content.config.maxPlayers).map((e) => e.id);
+  const isSinglePlayer = options.singlePlayer ?? requestedIds.length === 1;
   if (requestedIds.length < content.config.minPlayers || requestedIds.length > content.config.maxPlayers) {
     throw new Error(
       `Hollowhearth requires between ${content.config.minPlayers} and ${content.config.maxPlayers} explorers (got ${requestedIds.length}).`
@@ -631,6 +638,7 @@ export function createGame(options: {
 
   const state: GameState = {
     seed: options.seed,
+    isSinglePlayer,
     rngState: rng.state,
     nextEntityId,
     width: content.config.gridWidth,
@@ -1281,15 +1289,17 @@ function dealDamageToEnemyTarget(
   events: GameEvent[],
   allowFormation = true
 ): void {
+  const formationEnabled = !state.isSinglePlayer && state.explorers.length > 1;
+
   if (target.targetBeast) {
-    // Formation check on Beast
+    // Formation check on Beast (multiplayer only)
     let totalDamage = amount;
     let formationBonus = 0;
     const hadOtherAttacker = state.beast.attackedByThisRound.some((id) => id !== attacker.id);
-    if (!state.beast.attackedByThisRound.includes(attacker.id)) {
+    if (formationEnabled && !state.beast.attackedByThisRound.includes(attacker.id)) {
       state.beast.attackedByThisRound.push(attacker.id);
     }
-    if (allowFormation && hadOtherAttacker) {
+    if (formationEnabled && allowFormation && hadOtherAttacker) {
       formationBonus = content.config.formationBonusDamage;
       totalDamage += formationBonus;
       emitEvent(state, events, 'formation_bonus', `Formation +${formationBonus} against ${state.beast.name}!`, {
@@ -1323,14 +1333,14 @@ function dealDamageToEnemyTarget(
       state.stats.firstMonsterFightRound = state.round;
     }
 
-    // Phase C.2: Formation (+1 damage when 2 explorers attack the same monster in the same round)
+    // Phase C.2: Formation (multiplayer only: +1 damage when 2 explorers attack the same monster in the same round)
     let totalDamage = amount;
     let formationBonus = 0;
     const hadOtherAttacker = monster.attackedByThisRound.some((id) => id !== attacker.id);
-    if (!monster.attackedByThisRound.includes(attacker.id)) {
+    if (formationEnabled && !monster.attackedByThisRound.includes(attacker.id)) {
       monster.attackedByThisRound.push(attacker.id);
     }
-    if (allowFormation && hadOtherAttacker) {
+    if (formationEnabled && allowFormation && hadOtherAttacker) {
       formationBonus = content.config.formationBonusDamage;
       totalDamage += formationBonus;
       emitEvent(state, events, 'formation_bonus', `Formation +${formationBonus} against ${monster.name}!`, {
@@ -2184,13 +2194,19 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
     return { ok: true, state: next, events };
   }
 
-  // End of round: Monsters -> Beast -> Clear Formation trackers -> Round + 1 -> New Objective
+  // End of round: Monsters -> Beast -> Survive-round objective -> Clear Formation trackers -> Round + 1 -> New Objective
   runMonstersTurnInternal(next, content, events);
   if (next.status === 'active') {
     runBeastTurnInternal(next, content, events);
   }
   if (next.status !== 'active') {
     return { ok: true, state: next, events };
+  }
+
+  // Complete "Survive a round with at least 1 Health" if active/living explorer survived the round
+  const survivor = getLivingExplorers(next).find((e) => e.health >= 1);
+  if (survivor) {
+    tryCompleteObjective(next, 'survive_round', survivor, content, events);
   }
 
   for (const mon of next.monsters) {

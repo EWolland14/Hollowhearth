@@ -80,13 +80,19 @@ export interface MapTemplateDef {
   features: MapTemplateFeature[];
 }
 
-export type ObjectiveId = 'defeat_small_monster' | 'revive_explorer' | 'reach_relic_site' | 'reach_beast_lair';
+export type ObjectiveId =
+  | 'defeat_small_monster'
+  | 'revive_explorer'
+  | 'reach_relic_site'
+  | 'reach_beast_lair'
+  | 'survive_round';
 
 export interface ObjectiveDef {
   id: ObjectiveId;
   name: string;
   description: string;
   rewardArcs: number;
+  multiplayerOnly?: boolean;
 }
 
 export interface UnlockDef {
@@ -459,6 +465,7 @@ export interface GameEvent {
 
 export interface GameState {
   seed: string;
+  isSinglePlayer: boolean;
   rngState: number;
   nextEntityId: number;
   width: number;

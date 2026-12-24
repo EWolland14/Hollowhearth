@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeCenteredMatVertices,
+  computeMapWorldBounds,
   computeTileDepth,
   gridToIso,
   isoToFlatGrid,
@@ -62,6 +64,59 @@ describe('Hollowhearth 4-Step Isometric Camera Rotation & Depth Sorting', () => 
         const prevIso = gridToIso(sorted[i - 1].x, sorted[i - 1].y, 0, W, H, rot);
         const curIso = gridToIso(sorted[i].x, sorted[i].y, 0, W, H, rot);
         expect(curIso.y).toBeGreaterThanOrEqual(prevIso.y - 1e-6);
+      }
+    }
+  });
+
+  it('centers the 144-tile map bounding box on the recessed mat within 2 pixels across all 4 rotations and viewport sizes', () => {
+    const tiles: Array<{ x: number; y: number; height: 0 | 1 | 2; revealed: boolean }> = [];
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const h = ((x + y * 2) % 3) as 0 | 1 | 2;
+        tiles.push({ x, y, height: h, revealed: x + y > 8 });
+      }
+    }
+
+    const viewports = [
+      { width: 1920, height: 1080 },
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 }
+    ];
+    const rotations: RotationStep[] = [0, 1, 2, 3];
+
+    for (const rot of rotations) {
+      const mapBox = computeMapWorldBounds(tiles, W, H, rot, 0);
+      const { bounds: matBox } = computeCenteredMatVertices(mapBox, 64, 38);
+
+      // World-space center alignment (exact)
+      expect(Math.abs(mapBox.centerX - matBox.centerX)).toBeLessThanOrEqual(0.01);
+      expect(Math.abs(mapBox.centerY - matBox.centerY)).toBeLessThanOrEqual(0.01);
+
+      // Screen-space projection alignment across 1920x1080, 1366x768, and 1024x768
+      for (const vp of viewports) {
+        const isNarrow = vp.width <= 1180;
+        const isCompact = vp.width <= 1520 || vp.height <= 840;
+        const topPad = isNarrow ? 128 : isCompact ? 116 : 134;
+        const bottomPad = isNarrow ? 236 : isCompact ? 246 : 276;
+        const sidePad = isNarrow ? 82 : isCompact ? 96 : 114;
+        const usableW = vp.width - sidePad * 2;
+        const usableH = vp.height - topPad - bottomPad;
+        const zoom = Math.max(0.36, Math.min(0.96, Math.min(usableW / (matBox.width + 24), usableH / (matBox.height + 24))));
+        const safeCenterX = vp.width / 2;
+        const safeCenterY = (topPad + (vp.height - bottomPad)) / 2;
+
+        const mapScreenCX = safeCenterX + (mapBox.centerX - matBox.centerX) * zoom;
+        const mapScreenCY = safeCenterY + (mapBox.centerY - matBox.centerY) * zoom;
+        const matScreenCX = safeCenterX;
+        const matScreenCY = safeCenterY;
+
+        expect(Math.abs(mapScreenCX - matScreenCX)).toBeLessThanOrEqual(2);
+        expect(Math.abs(mapScreenCY - matScreenCY)).toBeLessThanOrEqual(2);
+        // Ensure mat stays strictly inside viewport margins
+        expect(matScreenCX - (matBox.width * zoom) / 2).toBeGreaterThanOrEqual(sidePad - 1);
+        expect(matScreenCX + (matBox.width * zoom) / 2).toBeLessThanOrEqual(vp.width - sidePad + 1);
+        expect(matScreenCY - (matBox.height * zoom) / 2).toBeGreaterThanOrEqual(topPad - 1);
+        expect(matScreenCY + (matBox.height * zoom) / 2).toBeLessThanOrEqual(vp.height - bottomPad + 1);
       }
     }
   });

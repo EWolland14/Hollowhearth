@@ -16,6 +16,8 @@ import {
   type TileState
 } from '@hollowhearth/engine';
 import {
+  computeCenteredMatVertices,
+  computeMapWorldBounds,
   computeTileDepth,
   gridToIso,
   HALF_TILE_H,
@@ -24,6 +26,7 @@ import {
   pointInDiamond,
   stepRotation,
   tileSkirtPx,
+  type BoundingBox,
   type RotationStep
 } from './projection.js';
 
@@ -106,11 +109,13 @@ export class IsometricBoardScene extends Phaser.Scene {
   private angleOffsetRad = 0;
   private rotating = false;
 
-  // Canvas texture bounds in world space (centered at (0, 0) for 12x12 diamond + recessed mat)
-  private readonly boardCanvasW = 1660;
-  private readonly boardCanvasH = 1040;
-  private readonly boardOriginX = 830;
-  private readonly boardOriginY = 520;
+  // Dynamic world-space bounding boxes computed from all 144 projected tiles (zero hardcoded map offsets)
+  private lastMapWorldBounds: BoundingBox | null = null;
+  private lastMatWorldBounds: BoundingBox | null = null;
+  private boardCanvasW = 1660;
+  private boardCanvasH = 1040;
+  private boardOriginX = 830;
+  private boardOriginY = 520;
 
   constructor(callbacks: BoardCallbacks) {
     super('IsometricBoardScene');
@@ -227,15 +232,20 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     if (this.state && this.content) {
       this.redrawAll();
+      this.fitCameraToBoard();
     }
   }
 
   public sync(state: GameState, content: ContentBundle, mode: BoardInteractionMode): void {
+    const firstSync = !this.state;
     this.state = state;
     this.content = content;
     this.mode = mode;
     if (this.boardTex) {
       this.redrawAll();
+      if (firstSync) {
+        this.fitCameraToBoard();
+      }
     }
   }
 
@@ -259,7 +269,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     return this.rotation;
   }
 
-  /** Rotates camera left (-1) or right (+1) in four exact 90-degree steps over 0.3s. */
+  /** Rotates camera left (-1) or right (+1) in four exact 90-degree steps over 0.3s, recentering the map on the mat. */
   public rotate(delta: -1 | 1): void {
     if (this.rotating || !this.tweens) return;
     const nextRot = stepRotation(this.rotation, delta);
@@ -268,6 +278,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     if (this.reducedMotion) {
       this.angleOffsetRad = 0;
       this.redrawAll();
+      this.fitCameraToBoard();
       return;
     }
     this.rotating = true;
@@ -285,6 +296,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         this.angleOffsetRad = 0;
         this.rotating = false;
         this.redrawAll();
+        this.fitCameraToBoard();
       }
     });
   }
@@ -516,23 +528,103 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
+  /**
+   * Computes exact screen-space margins and centers the camera on the actual projected bounding box
+   * of all 144 tiles and their aligned recessed mat. Works across 1920x1080, 1366x768, 1024x768,
+   * all 4 rotation steps, and live window resizes without reload.
+   */
   public fitCameraToBoard(): void {
     if (!this.cameras?.main) return;
-    const vw = this.scale.width || 1920;
-    const vh = this.scale.height || 1080;
+    const vw = this.scale.width || window.innerWidth || 1920;
+    const vh = this.scale.height || window.innerHeight || 1080;
+
+    // Recompute exact map & mat world bounds from all 144 projected tiles at the current rotation
+    const w = this.state?.width ?? 12;
+    const h = this.state?.height ?? 12;
+    const tileList = this.state ? Object.values(this.state.tiles) : [];
+    const mapBounds = computeMapWorldBounds(tileList, w, h, this.rotation, this.angleOffsetRad);
+    const { bounds: matBounds } = computeCenteredMatVertices(mapBounds, 64, 38);
+    this.lastMapWorldBounds = mapBounds;
+    this.lastMatWorldBounds = matBounds;
+
+    // Safe viewport margins so the centered map + mat never overlaps HUD panels, card hand, or rotate buttons
+    const isNarrow = vw <= 1180;
     const isCompact = vw <= 1520 || vh <= 840;
-    const topPad = isCompact ? 116 : 134;
-    const bottomPad = isCompact ? 246 : 276;
-    const usableH = Math.max(260, vh - topPad - bottomPad);
-    const usableW = Math.max(460, vw - (isCompact ? 196 : 240));
-    // 12x12 diamond + recessed carved stone mat footprint (~1460 x 800)
-    const zoomX = usableW / 1460;
-    const zoomY = usableH / 800;
-    const zoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.52, 0.94);
+    const topPad = isNarrow ? 128 : isCompact ? 116 : 134;
+    const bottomPad = isNarrow ? 236 : isCompact ? 246 : 276;
+    const sidePad = isNarrow ? 82 : isCompact ? 96 : 114;
+
+    const safeLeft = sidePad;
+    const safeRight = Math.max(safeLeft + 200, vw - sidePad);
+    const safeTop = topPad;
+    const safeBottom = Math.max(safeTop + 180, vh - bottomPad);
+    const usableW = safeRight - safeLeft;
+    const usableH = safeBottom - safeTop;
+
+    const zoomX = usableW / (matBounds.width + 24);
+    const zoomY = usableH / (matBounds.height + 24);
+    const zoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.36, 0.96);
     this.cameras.main.setZoom(zoom);
-    const verticalShift = (bottomPad - topPad) / (2 * zoom);
-    this.cameras.main.centerOn(0, verticalShift - 4);
+
+    // Place exact world center (mapBounds.centerX === matBounds.centerX, mapBounds.centerY === matBounds.centerY)
+    // directly at the center of the safe play area (safeCenterX, safeCenterY).
+    const safeCenterX = (safeLeft + safeRight) / 2;
+    const safeCenterY = (safeTop + safeBottom) / 2;
+    const camCenterWorldX = matBounds.centerX - (safeCenterX - vw / 2) / zoom;
+    const camCenterWorldY = matBounds.centerY - (safeCenterY - vh / 2) / zoom;
+    this.cameras.main.centerOn(camCenterWorldX, camCenterWorldY);
     this.syncTableBackdropToViewport();
+  }
+
+  /** Returns live screen-pixel bounding boxes & centering deltas for map vs recessed mat (used by verification). */
+  public getCenteringMetrics(): {
+    viewport: { width: number; height: number };
+    rotation: RotationStep;
+    mapScreenBox: BoundingBox;
+    matScreenBox: BoundingBox;
+    deltaX: number;
+    deltaY: number;
+  } | null {
+    if (!this.cameras?.main || !this.state) return null;
+    const cam = this.cameras.main;
+    const vw = this.scale.width || window.innerWidth;
+    const vh = this.scale.height || window.innerHeight;
+    const mapW = computeMapWorldBounds(
+      Object.values(this.state.tiles),
+      this.state.width,
+      this.state.height,
+      this.rotation,
+      this.angleOffsetRad
+    );
+    const { bounds: matW } = computeCenteredMatVertices(mapW, 64, 38);
+
+    const toScreenBox = (b: BoundingBox): BoundingBox => {
+      const sx1 = (b.minX - cam.worldView.x) * cam.zoom;
+      const sx2 = (b.maxX - cam.worldView.x) * cam.zoom;
+      const sy1 = (b.minY - cam.worldView.y) * cam.zoom;
+      const sy2 = (b.maxY - cam.worldView.y) * cam.zoom;
+      return {
+        minX: sx1,
+        maxX: sx2,
+        minY: sy1,
+        maxY: sy2,
+        width: sx2 - sx1,
+        height: sy2 - sy1,
+        centerX: (sx1 + sx2) / 2,
+        centerY: (sy1 + sy2) / 2
+      };
+    };
+
+    const mapScreenBox = toScreenBox(mapW);
+    const matScreenBox = toScreenBox(matW);
+    return {
+      viewport: { width: vw, height: vh },
+      rotation: this.rotation,
+      mapScreenBox,
+      matScreenBox,
+      deltaX: Math.abs(mapScreenBox.centerX - matScreenBox.centerX),
+      deltaY: Math.abs(mapScreenBox.centerY - matScreenBox.centerY)
+    };
   }
 
   private syncTableBackdropToViewport(): void {
@@ -647,8 +739,24 @@ export class IsometricBoardScene extends Phaser.Scene {
     const state = this.state;
     const content = this.content;
 
-    // 1. Draw Recessed Dark Slate / Stone Mat inset into the wooden table (framing the 10x10 diamond)
-    this.paintRecessedBoardMat(ctx);
+    // 1. Compute exact world bounding box of all 144 projected tiles & draw the aligned Recessed Stone Mat
+    const mapBounds = computeMapWorldBounds(
+      Object.values(state.tiles),
+      state.width,
+      state.height,
+      this.rotation,
+      this.angleOffsetRad
+    );
+    const { vertices: matWorldVerts, bounds: matBounds } = computeCenteredMatVertices(mapBounds, 64, 38);
+    this.lastMapWorldBounds = mapBounds;
+    this.lastMatWorldBounds = matBounds;
+
+    // Position the board CanvasTexture cleanly around the computed mat center (zero hardcoded offset)
+    this.boardOriginX = Math.round(this.boardCanvasW / 2 - matBounds.centerX);
+    this.boardOriginY = Math.round(this.boardCanvasH / 2 - matBounds.centerY);
+    this.boardImage.setPosition(-this.boardOriginX, -this.boardOriginY);
+
+    this.paintRecessedBoardMat(ctx, matWorldVerts);
 
     // 2. Sort tiles strictly back-to-front by rotated projection depth
     const sorted = Object.values(state.tiles).sort(
@@ -715,23 +823,15 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.boardTex.refresh();
   }
 
-  /** Draws the physical recessed dark slate/stone mat with thin raised carved border around the 12x12 board. */
-  private paintRecessedBoardMat(ctx: CanvasRenderingContext2D): void {
-    const w = this.state?.width ?? 12;
-    const h = this.state?.height ?? 12;
-    const pad = 42;
-    // Always frame the 4 outer isometric corners cleanly (even during 0.3s rotation!)
-    const top = gridToIso(0, 0, 0, w, h, 0, this.angleOffsetRad);
-    const right = gridToIso(w - 1, 0, 0, w, h, 0, this.angleOffsetRad);
-    const bottom = gridToIso(w - 1, h - 1, 0, w, h, 0, this.angleOffsetRad);
-    const left = gridToIso(0, h - 1, 0, w, h, 0, this.angleOffsetRad);
-
-    const pts = [
-      { x: this.boardOriginX + top.x, y: this.boardOriginY + top.y - HALF_TILE_H - pad * 0.65 },
-      { x: this.boardOriginX + right.x + HALF_TILE_W + pad * 1.15, y: this.boardOriginY + right.y + 6 },
-      { x: this.boardOriginX + bottom.x, y: this.boardOriginY + bottom.y + HALF_TILE_H + pad * 0.95 + 14 },
-      { x: this.boardOriginX + left.x - HALF_TILE_W - pad * 1.15, y: this.boardOriginY + left.y + 6 }
-    ];
+  /** Draws the physical recessed dark slate/stone mat strictly centered on the projected 144-tile bounding box. */
+  private paintRecessedBoardMat(
+    ctx: CanvasRenderingContext2D,
+    matWorldVerts: [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }]
+  ): void {
+    const pts = matWorldVerts.map((v) => ({
+      x: this.boardOriginX + v.x,
+      y: this.boardOriginY + v.y
+    }));
 
     const traceMat = (offsetY = 0, expand = 0) => {
       ctx.beginPath();

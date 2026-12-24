@@ -32,7 +32,7 @@ import {
 import { IsometricBoardScene, type BoardInteractionMode, type HoverPayload } from './boardScene.js';
 import './styles.css';
 
-type Screen = 'start' | 'lobby' | 'game';
+type Screen = 'start' | 'char_select' | 'lobby' | 'game';
 
 const STORAGE_BEST_SCORE_KEY = 'hollowhearth_best_score_v1';
 const STORAGE_UNLOCKS_KEY = 'hollowhearth_unlocks_v1';
@@ -439,6 +439,7 @@ class HollowhearthApp {
   private content: ContentBundle;
   private screen: Screen = 'start';
   private isSinglePlayer = true;
+  private selectedSoloExplorerId = 'aldric';
   private state: GameState;
   private mode: BoardInteractionMode = { kind: 'move' };
   private inspectedExplorerId: string | null = null;
@@ -486,7 +487,7 @@ class HollowhearthApp {
     this.requestedPlayerName = params.get('name')?.trim() || '';
 
     this.lastRunBestScore = readBestScore();
-    this.state = this.createSinglePlayerState(this.seed);
+    this.state = this.createSinglePlayerState(this.seed, this.selectedSoloExplorerId);
     this.inspectedExplorerId = getActiveExplorer(this.state).id;
 
     if (this.requestedJoinRoom) {
@@ -537,12 +538,19 @@ class HollowhearthApp {
       }
     });
 
+    window.addEventListener('resize', () => {
+      if (this.boardScene) {
+        this.boardScene.fitCameraToBoard();
+      }
+    });
+
     // Expose read-only inspection & live-verification API without printing any debug text on screen
     (window as unknown as Record<string, unknown>).__HOLLOWHEARTH__ = {
       getState: () => this.state,
       getScreen: () => this.screen,
       getBoardScene: () => this.boardScene,
-      startSinglePlayer: (seed?: string) => this.startSinglePlayerRun(seed),
+      getCenteringMetrics: () => this.boardScene.getCenteringMetrics(),
+      startSinglePlayer: (explorerId?: string, seed?: string) => this.startSinglePlayerRun(explorerId, seed),
       setStateForVerification: (nextState: GameState) => {
         this.state = nextState;
         this.runFinishedRecorded = false;
@@ -558,20 +566,22 @@ class HollowhearthApp {
     this.syncAll();
   }
 
-  private createSinglePlayerState(seed: string): GameState {
+  private createSinglePlayerState(seed: string, explorerId: string): GameState {
     const unlockedIds = readUnlockedIds();
-    const allSixIds = this.content.lists.explorers.map((e) => e.id);
     return createGame({
       seed,
-      explorerIds: allSixIds,
+      explorerIds: [explorerId],
+      singlePlayer: true,
       unlockedIds,
       content: this.content
     });
   }
 
-  private startSinglePlayerRun(explicitSeed?: string): void {
+  private startSinglePlayerRun(explicitExplorerId?: string, explicitSeed?: string): void {
     this.isSinglePlayer = true;
     this.room = null;
+    const chosenId = explicitExplorerId ?? this.selectedSoloExplorerId;
+    this.selectedSoloExplorerId = chosenId;
     const nextSeed = explicitSeed ?? (this.seedWasSpecified ? this.seed : generateRunSeed());
     this.seed = nextSeed;
     this.seedWasSpecified = false;
@@ -580,10 +590,11 @@ class HollowhearthApp {
     this.lastRunUnlock = null;
     this.beastBanner = null;
     this.mode = { kind: 'move' };
-    this.state = this.createSinglePlayerState(nextSeed);
+    this.state = this.createSinglePlayerState(nextSeed, chosenId);
     this.inspectedExplorerId = getActiveExplorer(this.state).id;
     this.screen = 'game';
     this.syncAll();
+    this.boardScene.fitCameraToBoard();
   }
 
   private openPrivateMultiplayerLobby(): void {
@@ -888,7 +899,7 @@ class HollowhearthApp {
           targetSpriteId: spriteId,
           floatingText: dmgNum,
           floatingColor: kind === 'magic' ? '#9be28d' : '#ffcf86',
-          formationText: formBonus > 0 ? `Formation +${formBonus}` : undefined
+          formationText: !this.state.isSinglePlayer && formBonus > 0 ? `Formation +${formBonus}` : undefined
         });
       }
       return;
@@ -1118,7 +1129,7 @@ class HollowhearthApp {
 
           <div class="stone-panel start-menu-panel">
             <button type="button" id="btn-start-single" class="primary start-primary-btn">SINGLE PLAYER</button>
-            <p class="start-subcopy">Lead all six explorers on a seeded hunt across the 12 by 12 Hollow.</p>
+            <p class="start-subcopy">Choose one explorer and venture solo across a new 12 by 12 Hollow.</p>
 
             <div class="start-divider"></div>
 
@@ -1139,11 +1150,102 @@ class HollowhearthApp {
     `;
 
     this.hudOverlay.querySelector('#btn-start-single')?.addEventListener('click', () => {
-      this.startSinglePlayerRun();
+      this.screen = 'char_select';
+      this.renderCharSelect();
     });
 
     this.hudOverlay.querySelector('#btn-start-multiplayer')?.addEventListener('click', () => {
       this.openPrivateMultiplayerLobby();
+    });
+  }
+
+  /** Phase D.1: Single-player Character Choice with the 6 explorers (locked portraits & exact stats). */
+  private renderCharSelect(): void {
+    const selected =
+      this.content.explorers.get(this.selectedSoloExplorerId) ?? this.content.lists.explorers[0];
+    const reusableDefs = selected.reusableCardIds
+      .map((cid) => this.content.cards.get(cid))
+      .filter((c): c is CardDef => Boolean(c));
+
+    const cardsHtml = this.content.lists.explorers
+      .map((ch) => {
+        const isSel = ch.id === selected.id;
+        return `
+          <button type="button" class="char-pick-card ${isSel ? 'is-selected' : ''}" data-solo-pick="${escapeHtml(ch.id)}" style="--char-accent:${escapeHtml(ch.accentColor)}">
+            <div class="char-pick-portrait-wrap">
+              <img src="/assets/chars/${escapeHtml(ch.spriteId)}_card.jpg" alt="${escapeHtml(ch.fullName)}" />
+            </div>
+            <div class="char-pick-body">
+              <div class="char-pick-name">${escapeHtml(ch.name)}</div>
+              <div class="char-pick-role">${escapeHtml(ch.role)}</div>
+              <div class="char-pick-stats num">HP ${ch.maxHealth} | SPD ${ch.speed} | ARCS ${ch.startingArcs}</div>
+            </div>
+          </button>
+        `;
+      })
+      .join('');
+
+    this.hudOverlay.innerHTML = `
+      <div class="campfire-stage char-select-screen" style="--fire-glow:0.38">
+        <div class="campfire-vignette"></div>
+        <div class="char-select-wrap">
+          <div class="char-select-header">
+            <img class="char-select-logo" src="/assets/logo.png" alt="Hollowhearth" />
+            <h2>Choose Your Explorer</h2>
+            <p class="flavor-text">Select one explorer to enter the Hollow alone.</p>
+          </div>
+
+          <div class="char-pick-grid" role="list" aria-label="Choose Explorer">
+            ${cardsHtml}
+          </div>
+
+          <div class="stone-panel char-select-dossier">
+            <div class="char-dossier-top">
+              <div>
+                <h3>${escapeHtml(selected.fullName)}, ${escapeHtml(selected.role)}</h3>
+                <div class="flavor-text">${escapeHtml(selected.flavorText)}</div>
+              </div>
+              <div class="char-dossier-stats num">HP ${selected.maxHealth} | SPD ${selected.speed} | ARCS ${selected.startingArcs}</div>
+            </div>
+            <div class="char-dossier-cards">
+              ${reusableDefs
+                .map(
+                  (c) =>
+                    `<div class="char-dossier-card-line"><strong>${escapeHtml(c.name)} (${c.arcCost} ${c.arcCost === 1 ? 'Arc' : 'Arcs'}):</strong> ${escapeHtml(c.description)}</div>`
+                )
+                .join('')}
+              ${
+                selected.passiveName
+                  ? `<div class="char-dossier-card-line"><strong>Passive (${escapeHtml(selected.passiveName)}):</strong> ${escapeHtml(selected.passiveDescription ?? '')}</div>`
+                  : ''
+              }
+            </div>
+            <div class="char-select-actions">
+              <button type="button" id="btn-char-back">BACK</button>
+              <button type="button" id="btn-char-begin" class="primary">START RUN AS ${escapeHtml(selected.name.toUpperCase())}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.hudOverlay.querySelectorAll<HTMLElement>('[data-solo-pick]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.dataset.soloPick;
+        if (id) {
+          this.selectedSoloExplorerId = id;
+          this.renderCharSelect();
+        }
+      });
+    });
+
+    this.hudOverlay.querySelector('#btn-char-back')?.addEventListener('click', () => {
+      this.screen = 'start';
+      this.renderStartScreen();
+    });
+
+    this.hudOverlay.querySelector('#btn-char-begin')?.addEventListener('click', () => {
+      this.startSinglePlayerRun(this.selectedSoloExplorerId);
     });
   }
 
@@ -1370,7 +1472,13 @@ class HollowhearthApp {
       </section>
     `;
 
-    const rosterItemsHtml = this.content.lists.explorers
+    const shownExplorers = this.state.isSinglePlayer
+      ? this.state.explorers
+          .map((e) => this.content.explorers.get(e.id))
+          .filter((d): d is ExplorerDef => Boolean(d))
+      : this.content.lists.explorers;
+
+    const rosterItemsHtml = shownExplorers
       .map((def) => {
         const snap = this.getExplorerSnapshot(def);
         const classes = ['roster-item'];
@@ -1606,7 +1714,9 @@ class HollowhearthApp {
             <p class="end-copy">${
               this.state.status === 'won'
                 ? 'The Beast falls silent beneath the hearth of Hollowhearth.'
-                : 'Every explorer has fallen. The Hollow claims the campfire.'
+                : this.state.isSinglePlayer
+                  ? `${escapeHtml(this.state.explorers[0]?.name ?? 'Your explorer')} has fallen. The Hollow claims the campfire.`
+                  : 'Every explorer has fallen. The Hollow claims the campfire.'
             }</p>
 
             <div class="end-score-grid">
@@ -1718,7 +1828,8 @@ class HollowhearthApp {
     });
 
     this.hudOverlay.querySelector('#btn-play-again')?.addEventListener('click', () => {
-      this.startSinglePlayerRun();
+      this.screen = 'char_select';
+      this.renderCharSelect();
     });
 
     const endGameHandler = () => {
@@ -1738,6 +1849,8 @@ class HollowhearthApp {
     this.boardScene.sync(this.state, this.content, this.mode);
     if (this.screen === 'start') {
       this.renderStartScreen();
+    } else if (this.screen === 'char_select') {
+      this.renderCharSelect();
     } else if (this.screen === 'lobby') {
       this.renderLobby();
     } else {

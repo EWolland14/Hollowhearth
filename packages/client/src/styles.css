@@ -510,6 +510,183 @@ body,
   color: var(--gold-bright);
 }
 
+/* =========================================================
+   PHASE D.1 SINGLE-PLAYER CHARACTER CHOICE SCREEN
+   ========================================================= */
+
+.char-select-screen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 24px;
+}
+
+.char-select-wrap {
+  position: relative;
+  z-index: 12;
+  width: min(1120px, 95vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.char-select-header {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.char-select-logo {
+  width: min(210px, 42vw);
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.85));
+}
+
+.char-select-header h2 {
+  font-size: 20px;
+}
+
+.char-select-header p {
+  font-size: 14.5px;
+}
+
+.char-pick-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.char-pick-card {
+  padding: 0 !important;
+  text-align: left;
+  text-transform: none !important;
+  letter-spacing: normal !important;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 8px !important;
+  border: 2px solid rgba(141, 107, 56, 0.52) !important;
+  background: linear-gradient(180deg, rgba(24, 22, 31, 0.94) 0%, rgba(14, 13, 19, 0.98) 100%) !important;
+  transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.char-pick-card:hover {
+  transform: translateY(-4px);
+  border-color: var(--gold-bright) !important;
+}
+
+.char-pick-card.is-selected {
+  border-color: #ffe394 !important;
+  box-shadow: 0 0 24px rgba(242, 196, 104, 0.55);
+  transform: translateY(-4px);
+}
+
+.char-pick-portrait-wrap {
+  width: 100%;
+  aspect-ratio: 4 / 4.4;
+  overflow: hidden;
+  background: #121018;
+  border-bottom: 2px solid var(--char-accent, var(--gold-main));
+}
+
+.char-pick-portrait-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 14%;
+  display: block;
+}
+
+.char-pick-body {
+  padding: 8px 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.char-pick-name {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  letter-spacing: 0.04em;
+}
+
+.char-pick-role {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.char-pick-stats {
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-light);
+}
+
+.char-select-dossier {
+  width: 100%;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.char-dossier-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.char-dossier-top h3 {
+  font-size: 16px;
+  margin-bottom: 2px;
+}
+
+.char-dossier-stats {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  white-space: nowrap;
+}
+
+.char-dossier-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.char-dossier-card-line {
+  font-size: 12.5px;
+  color: var(--ink-light);
+}
+
+.char-dossier-card-line strong {
+  color: var(--gold-heading);
+}
+
+.char-select-actions {
+  margin-top: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.char-select-actions button.primary {
+  min-width: 240px;
+  height: 44px;
+  font-size: 13px;
+}
+
 /* ===========================
    IN-GAME TOP STACK: BAR + ROUND OBJECTIVE + BEAST BANNER
    =========================== */
@@ -1802,8 +1979,51 @@ body,
   }
 
   .action-btn {
-    min-width: 108px;
+    min-width: 126px;
     height: 38px;
-    font-size: 11.5px;
+    font-size: 11px;
+  }
+
+  .char-pick-grid {
+    gap: 8px;
+  }
+
+  .char-pick-name {
+    font-size: 12.5px;
+  }
+
+  .char-pick-stats {
+    font-size: 9.5px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .explorer-card {
+    width: 248px;
+  }
+
+  .explorer-card-flavor {
+    display: none;
+  }
+
+  .roster-items-grid {
+    grid-template-columns: repeat(3, minmax(108px, 1fr));
+  }
+
+  .game-card {
+    width: 132px;
+    min-height: 178px;
+  }
+
+  .card-art {
+    height: 38px;
+  }
+
+  .char-pick-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .char-pick-portrait-wrap {
+    aspect-ratio: 4 / 3.2;
   }
 }

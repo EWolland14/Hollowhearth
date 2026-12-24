@@ -32,7 +32,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(content.lists.monsters.length).toBe(8);
     expect(content.lists.reusableCards.length).toBe(12);
     expect(content.lists.earnedCards.length).toBe(14);
-    expect(content.lists.objectives.length).toBe(4);
+    expect(content.lists.objectives.length).toBe(5);
     expect(content.lists.unlocks.length).toBe(1);
     expect(content.beast.maxHealth).toBe(40);
 
@@ -1025,16 +1025,17 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       { id: 'obj_m1', defId: 'ember_imp', name: 'Ember Imp', biomeId: 'lava_depths', position: { x: 5, y: 4 }, health: 1, maxHealth: 4, attack: 2, damageTag: 'Fire', slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] },
       { id: 'obj_m2', defId: 'ember_imp', name: 'Ember Imp', biomeId: 'lava_depths', position: { x: 5, y: 6 }, health: 1, maxHealth: 4, attack: 2, damageTag: 'Fire', slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
     ];
+    const beforeObjCount = state.stats.objectivesCompleted;
     const noDropContent = { ...content, config: { ...content.config, monsterArcDropChance: 0 } };
     const k1 = basicStrike(state, active.id, { monsterId: 'obj_m1' }, noDropContent);
     expect(k1.state.currentObjective!.completed).toBe(true);
-    expect(k1.state.stats.objectivesCompleted).toBe(1);
+    expect(k1.state.stats.objectivesCompleted).toBe(beforeObjCount + 1);
     expect(k1.state.explorers[k1.state.activeExplorerIndex].arcs).toBe(4);
     expect(k1.events.some((e) => e.type === 'objective_completed')).toBe(true);
 
     k1.state.explorers[k1.state.activeExplorerIndex].usedBasicStrikeThisTurn = false;
     const k2 = basicStrike(k1.state, active.id, { monsterId: 'obj_m2' }, noDropContent);
-    expect(k2.state.stats.objectivesCompleted).toBe(1);
+    expect(k2.state.stats.objectivesCompleted).toBe(beforeObjCount + 1);
     expect(k2.state.explorers[k2.state.activeExplorerIndex].arcs).toBe(4);
     expect(k2.events.some((e) => e.type === 'objective_completed')).toBe(false);
 
@@ -1064,5 +1065,48 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(unlocked!.id).toBe('unlock_hearth_lantern');
     expect(unlocked!.cardId).toBe('hearth_lantern');
     expect(computeWinUnlock(state, ['unlock_hearth_lantern'], content)).toBeNull();
+  });
+
+  it('Phase E (Single Player): 1 chosen explorer only, Formation is OFF, revive objective never appears, and survive_round completes', () => {
+    let sp = createGame({ seed: 'phase-e-solo-rules', explorerIds: ['dorvan'], singlePlayer: true, content });
+    expect(sp.isSinglePlayer).toBe(true);
+    expect(sp.explorers.length).toBe(1);
+    expect(sp.explorers[0].id).toBe('dorvan');
+    expect(sp.explorers[0].maxHealth).toBe(14);
+    expect(sp.explorers[0].baseSpeed).toBe(2);
+    expect(sp.explorers[0].hand.length).toBe(2);
+
+    // Clear monsters and run 40 rounds verifying revive_explorer NEVER appears and objectives never repeat
+    sp.monsters = [];
+    let prevObj = sp.currentObjective!.id;
+    expect(prevObj).not.toBe('revive_explorer');
+    let sawSurviveComplete = false;
+    for (let r = 0; r < 40; r++) {
+      const res = endTurn(sp, content);
+      if (res.events.some((e) => e.type === 'objective_completed' && e.data?.objectiveId === 'survive_round')) {
+        sawSurviveComplete = true;
+      }
+      sp = res.state;
+      expect(sp.currentObjective).not.toBeNull();
+      expect(sp.currentObjective!.id).not.toBe('revive_explorer');
+      expect(sp.currentObjective!.id).not.toBe(prevObj);
+      prevObj = sp.currentObjective!.id;
+    }
+    expect(sawSurviveComplete).toBe(true);
+
+    // Formation NEVER triggers in single player (even if attackedByThisRound had another id)
+    sp.explorers[0].position = { x: 5, y: 5 };
+    sp.explorers[0].usedBasicStrikeThisTurn = false;
+    sp.monsters = [
+      { id: 'sp_mob', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 5, y: 4 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: ['other_fake'] }
+    ];
+    const hit = basicStrike(sp, 'dorvan', { monsterId: 'sp_mob' }, content);
+    expect(hit.ok).toBe(true);
+    expect(hit.events.some((e) => e.type === 'formation_bonus')).toBe(false);
+    expect(hit.state.monsters[0].health).toBe(10); // strictly 1 dmg, zero Formation bonus!
+
+    // Single-player targeting always targets the sole explorer
+    const spIntents = getMonsterIntents(hit.state, content);
+    expect(spIntents[0].targetExplorerId).toBe('dorvan');
   });
 });

@@ -158,3 +158,103 @@ export function computeTileDepth(
 export function tileSkirtPx(heightLevel: HeightLevel): number {
   return BASE_SKIRT_PX + heightLevel * HEIGHT_LEVEL_PX;
 }
+
+export interface BoundingBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  width: number;
+  height: number;
+  centerX: number;
+  centerY: number;
+}
+
+/**
+ * Projects all (width * height) tiles at the given rotation and computes the exact world-space
+ * bounding box of the map (including tile diamond extents and elevated height/skirt bounds).
+ */
+export function computeMapWorldBounds(
+  tiles: Iterable<{ x: number; y: number; height: HeightLevel; revealed?: boolean }>,
+  width = 12,
+  height = 12,
+  rotation: RotationStep = 0,
+  angleOffsetRad = 0
+): BoundingBox {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let count = 0;
+
+  for (const t of tiles) {
+    count += 1;
+    const h = t.revealed === false ? 0 : t.height;
+    const iso = gridToIso(t.x, t.y, h, width, height, rotation, angleOffsetRad);
+    const skirt = tileSkirtPx(h);
+    if (iso.x - HALF_TILE_W < minX) minX = iso.x - HALF_TILE_W;
+    if (iso.x + HALF_TILE_W > maxX) maxX = iso.x + HALF_TILE_W;
+    if (iso.y - HALF_TILE_H < minY) minY = iso.y - HALF_TILE_H;
+    if (iso.y + HALF_TILE_H + skirt > maxY) maxY = iso.y + HALF_TILE_H + skirt;
+  }
+
+  if (count === 0) {
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const iso = gridToIso(x, y, 0, width, height, rotation, angleOffsetRad);
+        const skirt = tileSkirtPx(0);
+        if (iso.x - HALF_TILE_W < minX) minX = iso.x - HALF_TILE_W;
+        if (iso.x + HALF_TILE_W > maxX) maxX = iso.x + HALF_TILE_W;
+        if (iso.y - HALF_TILE_H < minY) minY = iso.y - HALF_TILE_H;
+        if (iso.y + HALF_TILE_H + skirt > maxY) maxY = iso.y + HALF_TILE_H + skirt;
+      }
+    }
+  }
+
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    width: maxX - minX,
+    height: maxY - minY,
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2
+  };
+}
+
+/**
+ * Computes the recessed stone mat's 4 diamond vertices strictly centered on the exact map bounding box
+ * center `(mapBounds.centerX, mapBounds.centerY)` in the same coordinate space, guaranteeing that the
+ * map's bounding box center and the mat's bounding box center align within 0px at every rotation.
+ */
+export function computeCenteredMatVertices(
+  mapBounds: BoundingBox,
+  padX = 64,
+  padY = 38
+): { vertices: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]; bounds: BoundingBox } {
+  const halfW = mapBounds.width / 2 + padX;
+  const halfH = mapBounds.height / 2 + padY;
+  const cx = mapBounds.centerX;
+  const cy = mapBounds.centerY;
+
+  const vertices: [IsoPoint, IsoPoint, IsoPoint, IsoPoint] = [
+    { x: cx, y: cy - halfH }, // top
+    { x: cx + halfW, y: cy }, // right
+    { x: cx, y: cy + halfH }, // bottom
+    { x: cx - halfW, y: cy }  // left
+  ];
+
+  const bounds: BoundingBox = {
+    minX: cx - halfW,
+    maxX: cx + halfW,
+    minY: cy - halfH,
+    maxY: cy + halfH,
+    width: halfW * 2,
+    height: halfH * 2,
+    centerX: cx,
+    centerY: cy
+  };
+
+  return { vertices, bounds };
+}
