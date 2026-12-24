@@ -380,7 +380,7 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
 
 function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount: number, seedPrefix: string) {
   const content = loadContent();
-  const maxRounds = 45;
+  const maxRounds = singlePlayer ? content.config.maxRounds : 45;
 
   let wins = 0;
   let losses = 0;
@@ -389,13 +389,21 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
   let totalEndHealth = 0;
   let totalMarketPurchases = 0;
   let gamesWithMarket = 0;
+  let totalShrines = 0;
   let totalRests = 0;
   let gamesWithPet = 0;
   let totalScars = 0;
   let totalDamageTurns = 0;
   let totalHealTurns = 0;
   let totalTurns = 0;
+  let monsterReachedWithin6 = 0;
   let totalScore = 0;
+  const biomeTotals = {
+    frozen_span: 0,
+    sunken_ruins: 0,
+    lava_depths: 0,
+    overgrown_terraces: 0
+  };
 
   for (let i = 0; i < gamesCount; i++) {
     let state = createGame({
@@ -428,8 +436,16 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
     totalEndHealth += state.explorers.reduce((s, e) => s + e.health, 0) / state.explorers.length;
     totalMarketPurchases += gameMarketBuys;
     if (gameMarketBuys > 0) gamesWithMarket += 1;
+    totalShrines += state.stats.shrinesUsed;
     if (state.stats.petUsed || state.pet !== null) gamesWithPet += 1;
     totalScars += state.stats.scarsTaken;
+    if (state.stats.startingMonsterReachedRound !== null && state.stats.startingMonsterReachedRound <= 6) {
+      monsterReachedWithin6 += 1;
+    }
+    biomeTotals.frozen_span += state.stats.biomesEntered.frozen_span ?? 0;
+    biomeTotals.sunken_ruins += state.stats.biomesEntered.sunken_ruins ?? 0;
+    biomeTotals.lava_depths += state.stats.biomesEntered.lava_depths ?? 0;
+    biomeTotals.overgrown_terraces += state.stats.biomesEntered.overgrown_terraces ?? 0;
     totalScore += computeRunScore(state).score;
   }
 
@@ -443,29 +459,37 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
     avgEndHealth: totalEndHealth / gamesCount,
     avgMarketBuys: totalMarketPurchases / gamesCount,
     marketUsePct: (gamesWithMarket / gamesCount) * 100,
+    avgShrines: totalShrines / gamesCount,
     avgRests: totalRests / gamesCount,
     petUsePct: (gamesWithPet / gamesCount) * 100,
     avgScars: totalScars / gamesCount,
+    monsterReach6Pct: (monsterReachedWithin6 / gamesCount) * 100,
     damageTurnsPct: totalTurns > 0 ? (totalDamageTurns / totalTurns) * 100 : 0,
     healTurnsPct: totalTurns > 0 ? (totalHealTurns / totalTurns) * 100 : 0,
+    biomesPerGame: {
+      frozen_span: biomeTotals.frozen_span / gamesCount,
+      sunken_ruins: biomeTotals.sunken_ruins / gamesCount,
+      lava_depths: biomeTotals.lava_depths / gamesCount,
+      overgrown_terraces: biomeTotals.overgrown_terraces / gamesCount
+    },
     avgScore: totalScore / gamesCount
   };
 }
 
 function main(): void {
   const content = loadContent();
-  console.log('=== SINGLE-PLAYER OVERHAUL SIMULATION (1,000 SEEDED GAMES PER EXPLORER, BEAST STATS UNCHANGED) ===');
+  console.log('=== STAGE 1 SINGLE-PLAYER SIMULATION (1,000 SEEDED GAMES PER EXPLORER, 15-ROUND LIMIT, BEAST STATS UNCHANGED) ===');
   for (const exp of content.lists.explorers) {
-    const r = simulateBatch([exp.id], true, 1000, `oh-sp-${exp.id}`);
+    const r = simulateBatch([exp.id], true, 1000, `s1-sp-${exp.id}`);
     console.log(
-      `${exp.name.padEnd(10)} | len=${r.avgRounds.toFixed(1)} rds | win=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L/${r.timeouts}T) | endHP=${r.avgEndHealth.toFixed(2)} | mkt=${r.avgMarketBuys.toFixed(2)}/g (${r.marketUsePct.toFixed(0)}%) | rest=${r.avgRests.toFixed(2)}/g | pet=${r.petUsePct.toFixed(1)}% | scars=${r.avgScars.toFixed(2)}/g | dmgTurns=${r.damageTurnsPct.toFixed(1)}% vs healTurns=${r.healTurnsPct.toFixed(1)}% | score=${r.avgScore.toFixed(1)}`
+      `${exp.name.padEnd(10)} | len=${r.avgRounds.toFixed(1)} | win=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L) | endHP=${r.avgEndHealth.toFixed(2)} | mkt=${r.avgMarketBuys.toFixed(2)}/g shr=${r.avgShrines.toFixed(2)}/g | rest=${r.avgRests.toFixed(2)}/g | pet=${r.petUsePct.toFixed(1)}% | scars=${r.avgScars.toFixed(2)}/g | mob<=6=${r.monsterReach6Pct.toFixed(1)}% | dmg=${r.damageTurnsPct.toFixed(1)}% vs heal=${r.healTurnsPct.toFixed(1)}% | biomes(F/S/L/O)=${r.biomesPerGame.frozen_span.toFixed(1)}/${r.biomesPerGame.sunken_ruins.toFixed(1)}/${r.biomesPerGame.lava_depths.toFixed(1)}/${r.biomesPerGame.overgrown_terraces.toFixed(1)}`
     );
   }
 
   console.log('\n=== 4-PLAYER MULTIPLAYER SIMULATION (1,000 SEEDED GAMES) ===');
-  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'brenna'], false, 1000, 'oh-mp-4p');
+  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'brenna'], false, 1000, 's1-mp-4p');
   console.log(
-    `4P Co-op   | len=${mp.avgRounds.toFixed(1)} rds | win=${mp.winRate.toFixed(1)}% (${mp.wins}W/${mp.losses}L/${mp.timeouts}T) | endHP=${mp.avgEndHealth.toFixed(2)} | mkt=${mp.avgMarketBuys.toFixed(2)}/g | rest=${mp.avgRests.toFixed(2)}/g | pet=${mp.petUsePct.toFixed(1)}% | scars=${mp.avgScars.toFixed(2)}/g | dmgTurns=${mp.damageTurnsPct.toFixed(1)}% vs healTurns=${mp.healTurnsPct.toFixed(1)}%`
+    `4P Co-op   | len=${mp.avgRounds.toFixed(1)} | win=${mp.winRate.toFixed(1)}% (${mp.wins}W/${mp.losses}L/${mp.timeouts}T) | endHP=${mp.avgEndHealth.toFixed(2)} | mkt=${mp.avgMarketBuys.toFixed(2)}/g | mob<=6=${mp.monsterReach6Pct.toFixed(1)}% | pet=${mp.petUsePct.toFixed(1)}% | scars=${mp.avgScars.toFixed(2)}/g`
   );
 }
 

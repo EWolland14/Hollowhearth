@@ -10,8 +10,10 @@ export type TileBiomeId = BiomeId | 'camp';
 export type HeightLevel = 0 | 1 | 2;
 
 export interface BiomeDiscoveryModifiers {
-  relicMultiplier: number;
-  trapMultiplier: number;
+  relicMultiplier?: number;
+  trapMultiplier?: number;
+  healingHerbMultiplier?: number;
+  petDiscoveryMultiplier?: number;
 }
 
 export interface BiomeDef {
@@ -174,6 +176,7 @@ export interface MonsterDef {
   biomeId: BiomeId;
   maxHealth: number;
   attack: number;
+  moveSteps: number;
   damageTag: string | null;
   onHitEffect: MonsterOnHitEffect | null;
 }
@@ -183,6 +186,7 @@ export type CardCategory = 'reusable' | 'earned';
 export type CardTargeting =
   | 'self'
   | 'adjacent_enemy'
+  | 'reach_line'
   | 'all_adjacent_enemies'
   | 'line_enemy'
   | 'self_or_adjacent_ally'
@@ -246,6 +250,8 @@ export interface PetDef {
   reviveHealthOnRest: number;
   reviveHealthOnMend: number;
   marketArcCost: number;
+  rareDiscoveryChance?: number;
+  overgrownDiscoveryMultiplier?: number;
   firstPassive: PetPassiveDef;
   secondAbilityObjectivesRequired: number;
   secondAbility: PetPassiveDef;
@@ -265,7 +271,7 @@ export interface PetState {
 
 export type GearSlot = 'weapon' | 'charm';
 
-export type DiscoveryId = 'empty' | 'monster' | 'arc_cache' | 'healing_herb' | 'relic' | 'trap' | 'pet';
+export type DiscoveryId = 'monster' | 'arc_cache' | 'healing_herb' | 'relic' | 'trap' | 'clue' | 'pet';
 
 export interface DiscoveryDef {
   id: DiscoveryId;
@@ -301,6 +307,11 @@ export interface GameConfig {
   gridHeight: number;
   campPosition: Coord;
   beastLairMinDistance: number;
+  maxRounds: number;
+  maxPlateaus: number;
+  clueRevealRadius: number;
+  beastEnrageStartRound: number;
+  beastEnrageDamagePerRound: number;
   minPlayers: number;
   maxPlayers: number;
   maxArcs: number;
@@ -606,6 +617,8 @@ export interface GameState {
   marketLastRefreshRound: number;
   pendingRelicChoice: PendingRelicChoice | null;
   emberTideWarningCoord: Coord | null;
+  clueRegionCenter: Coord | null;
+  clueRegionRadius: number;
   currentObjective: RoundObjectiveState | null;
   lastObjectiveId: ObjectiveId | null;
   unlockedIds: string[];
@@ -626,6 +639,7 @@ export interface GameState {
     scarsTaken: number;
     damageTurns: number;
     healTurns: number;
+    biomesEntered: Record<BiomeId, number>;
     arcsEarnedTotal: number;
     arcsEarnedFromMonuments: number;
     arcsEarnedFromDrops: number;

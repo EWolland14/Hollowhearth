@@ -9,7 +9,7 @@
     "obstacles": ["ice_wall", "frozen_lake"],
     "specialFeature": "frost_ridge",
     "discoveryModifiers": null,
-    "description": "Cracked blue ice and frost. Frost ridge tiles grant 2 Shield at the start of your turn."
+    "description": "Ice spires and blue mist. Frost ridge tiles grant 2 Shield at the start of your turn; ice walls block paths."
   },
   {
     "id": "sunken_ruins",
@@ -24,7 +24,7 @@
       "relicMultiplier": 3,
       "trapMultiplier": 2
     },
-    "description": "Broken white and grey stone paving. Relics are 3x as likely and traps are 2x as likely here."
+    "description": "Glowing carved glyphs on weathered stone. Relics are 3x as likely and traps are 2x as likely here."
   },
   {
     "id": "lava_depths",
@@ -36,7 +36,7 @@
     "obstacles": ["lava_river", "rock_wall"],
     "specialFeature": "vent",
     "discoveryModifiers": null,
-    "description": "Cracked white slabs over glowing lava. Vent tiles grant 1 Arc at turn start; lava tiles deal 1 damage unless you have Shield."
+    "description": "Smoke columns and heat shimmer. Vent tiles grant +1 Arc at turn start; lava tiles deal 1 damage unless you have Shield."
   },
   {
     "id": "overgrown_terraces",
@@ -47,7 +47,10 @@
     "surfaces": ["grass_platform", "mossy_blocks", "packed_earth", "fern_glade"],
     "obstacles": ["thicket", "tall_tree"],
     "specialFeature": "herb",
-    "discoveryModifiers": null,
-    "description": "Pale stone blocks and grassy terraces with mossy seams. Herb tiles heal 2 Health on entry; thickets cost 2 Speed."
+    "discoveryModifiers": {
+      "healingHerbMultiplier": 1.5,
+      "petDiscoveryMultiplier": 2.5
+    },
+    "description": "Lush tree crowns and birdsong. Herb tiles heal 2 Health on entry and pets are more likely here; thickets cost 2 Speed."
   }
 ]

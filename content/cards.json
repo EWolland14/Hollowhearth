@@ -127,13 +127,13 @@
     "reusable": true,
     "ownerId": "brenna",
     "arcCost": 1,
-    "targeting": "adjacent_enemy",
-    "range": 1,
+    "targeting": "reach_line",
+    "range": 2,
     "effect": {
       "damage": 2,
       "hits": 1
     },
-    "description": "Deal 2 damage to an adjacent target."
+    "description": "Deal 2 damage to a target up to 2 tiles away in a straight line (middle tile must be open)."
   },
   {
     "id": "stone_strike",
@@ -181,7 +181,7 @@
       "hits": 1,
       "isBowShot": true
     },
-    "description": "Bow Shot with range 4 for 4 damage in a straight line (5 from high ground)."
+    "description": "Bow Shot with range 4 for 4 damage in a straight line."
   },
   {
     "id": "snare_arrow",
@@ -227,7 +227,7 @@
       "hits": 1,
       "isBowShot": true
     },
-    "description": "Deal 3 damage to a target up to 3 tiles away in a straight line (4 from high ground)."
+    "description": "Deal 3 damage to a target up to 3 tiles away in a straight line."
   },
   {
     "id": "shield",

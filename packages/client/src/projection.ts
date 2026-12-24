@@ -126,8 +126,8 @@ export function isoToFlatGrid(
 ): Coord {
   const ux = (worldX / HALF_TILE_W + worldY / HALF_TILE_H) / 2;
   const uy = (worldY / HALF_TILE_H - worldX / HALF_TILE_W) / 2;
-  const rx = Math.round(ux + (width - 1) / 2);
-  const ry = Math.round(uy + (height - 1) / 2);
+  const rx = Math.round(ux + (width - 1) / 2) || 0;
+  const ry = Math.round(uy + (height - 1) / 2) || 0;
   return unrotateGridCoord(rx, ry, width, height, rotation);
 }
 

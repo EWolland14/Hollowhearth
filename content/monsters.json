@@ -5,6 +5,7 @@
     "biomeId": "frozen_span",
     "maxHealth": 6,
     "attack": 2,
+    "moveSteps": 2,
     "damageTag": null,
     "onHitEffect": null
   },
@@ -14,6 +15,7 @@
     "biomeId": "frozen_span",
     "maxHealth": 5,
     "attack": 1,
+    "moveSteps": 1,
     "damageTag": null,
     "onHitEffect": {
       "kind": "slow",
@@ -27,6 +29,7 @@
     "biomeId": "sunken_ruins",
     "maxHealth": 6,
     "attack": 2,
+    "moveSteps": 1,
     "damageTag": null,
     "onHitEffect": null
   },
@@ -36,6 +39,7 @@
     "biomeId": "sunken_ruins",
     "maxHealth": 9,
     "attack": 3,
+    "moveSteps": 1,
     "damageTag": null,
     "onHitEffect": null
   },
@@ -45,6 +49,7 @@
     "biomeId": "lava_depths",
     "maxHealth": 4,
     "attack": 2,
+    "moveSteps": 1,
     "damageTag": "Fire",
     "onHitEffect": null
   },
@@ -54,6 +59,7 @@
     "biomeId": "lava_depths",
     "maxHealth": 11,
     "attack": 4,
+    "moveSteps": 1,
     "damageTag": null,
     "onHitEffect": null
   },
@@ -63,6 +69,7 @@
     "biomeId": "overgrown_terraces",
     "maxHealth": 7,
     "attack": 2,
+    "moveSteps": 1,
     "damageTag": null,
     "onHitEffect": {
       "kind": "poison",
@@ -76,6 +83,7 @@
     "biomeId": "overgrown_terraces",
     "maxHealth": 5,
     "attack": 1,
+    "moveSteps": 1,
     "damageTag": null,
     "onHitEffect": {
       "kind": "web",

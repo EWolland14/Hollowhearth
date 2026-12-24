@@ -5,6 +5,8 @@
   "reviveHealthOnRest": 2,
   "reviveHealthOnMend": 3,
   "marketArcCost": 4,
+  "rareDiscoveryChance": 0.04,
+  "overgrownDiscoveryMultiplier": 2.5,
   "firstPassive": {
     "id": "ward_howl",
     "name": "Ward Howl",

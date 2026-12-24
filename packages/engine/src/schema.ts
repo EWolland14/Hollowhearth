@@ -34,6 +34,7 @@ const VALID_CARD_CATEGORIES = new Set(['reusable', 'earned']);
 const VALID_TARGETING = new Set([
   'self',
   'adjacent_enemy',
+  'reach_line',
   'all_adjacent_enemies',
   'line_enemy',
   'self_or_adjacent_ally',
@@ -41,12 +42,12 @@ const VALID_TARGETING = new Set([
   'adjacent_tile'
 ]);
 const VALID_DISCOVERY_IDS = new Set([
-  'empty',
   'monster',
   'arc_cache',
   'healing_herb',
   'relic',
   'trap',
+  'clue',
   'pet'
 ]);
 const VALID_OBJECTIVE_IDS = new Set<ObjectiveId>([
@@ -122,6 +123,11 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     );
   }
   const beastLairMinDistance = assertInt(cfg, 'beastLairMinDistance', 'config.json', 1);
+  const maxRounds = typeof cfg.maxRounds === 'number' ? assertInt(cfg, 'maxRounds', 'config.json', 1) : 15;
+  const maxPlateaus = typeof cfg.maxPlateaus === 'number' ? assertInt(cfg, 'maxPlateaus', 'config.json', 1) : 2;
+  const clueRevealRadius = typeof cfg.clueRevealRadius === 'number' ? assertInt(cfg, 'clueRevealRadius', 'config.json', 1) : 4;
+  const beastEnrageStartRound = typeof cfg.beastEnrageStartRound === 'number' ? assertInt(cfg, 'beastEnrageStartRound', 'config.json', 1) : 15;
+  const beastEnrageDamagePerRound = typeof cfg.beastEnrageDamagePerRound === 'number' ? assertInt(cfg, 'beastEnrageDamagePerRound', 'config.json', 0) : 1;
   const minPlayers = assertInt(cfg, 'minPlayers', 'config.json', 1);
   const maxPlayers = assertInt(cfg, 'maxPlayers', 'config.json', minPlayers);
   const maxArcs = assertInt(cfg, 'maxArcs', 'config.json', 1);
@@ -179,6 +185,11 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     gridHeight,
     campPosition: { x: campX, y: campY },
     beastLairMinDistance,
+    maxRounds,
+    maxPlateaus,
+    clueRevealRadius,
+    beastEnrageStartRound,
+    beastEnrageDamagePerRound,
     minPlayers,
     maxPlayers,
     maxArcs,
@@ -333,9 +344,12 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       if (!isRecord(item.discoveryModifiers)) {
         throw new Error(`${ctx}: discoveryModifiers must be an object or null`);
       }
+      const dm = item.discoveryModifiers;
       discoveryModifiers = {
-        relicMultiplier: assertInt(item.discoveryModifiers, 'relicMultiplier', `${ctx}.discoveryModifiers`, 1),
-        trapMultiplier: assertInt(item.discoveryModifiers, 'trapMultiplier', `${ctx}.discoveryModifiers`, 1)
+        relicMultiplier: typeof dm.relicMultiplier === 'number' ? dm.relicMultiplier : undefined,
+        trapMultiplier: typeof dm.trapMultiplier === 'number' ? dm.trapMultiplier : undefined,
+        healingHerbMultiplier: typeof dm.healingHerbMultiplier === 'number' ? dm.healingHerbMultiplier : undefined,
+        petDiscoveryMultiplier: typeof dm.petDiscoveryMultiplier === 'number' ? dm.petDiscoveryMultiplier : undefined
       };
     }
 
@@ -484,6 +498,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       biomeId,
       maxHealth: assertInt(item, 'maxHealth', ctx, 1),
       attack: assertInt(item, 'attack', ctx, 1),
+      moveSteps: typeof item.moveSteps === 'number' ? assertInt(item, 'moveSteps', ctx, 1) : monsterMoveSteps,
       damageTag: typeof item.damageTag === 'string' ? item.damageTag : null,
       onHitEffect
     };
@@ -698,6 +713,9 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
         reviveHealthOnRest: assertInt(rawPet, 'reviveHealthOnRest', 'pet.json', 1),
         reviveHealthOnMend: assertInt(rawPet, 'reviveHealthOnMend', 'pet.json', 1),
         marketArcCost: assertInt(rawPet, 'marketArcCost', 'pet.json', 1),
+        rareDiscoveryChance: typeof rawPet.rareDiscoveryChance === 'number' ? rawPet.rareDiscoveryChance : 0.04,
+        overgrownDiscoveryMultiplier:
+          typeof rawPet.overgrownDiscoveryMultiplier === 'number' ? rawPet.overgrownDiscoveryMultiplier : 2.5,
         firstPassive: rawPet.firstPassive as PetDef['firstPassive'],
         secondAbilityObjectivesRequired: assertInt(rawPet, 'secondAbilityObjectivesRequired', 'pet.json', 1),
         secondAbility: rawPet.secondAbility as PetDef['secondAbility']

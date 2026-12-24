@@ -1,10 +1,5 @@
 [
   {
-    "id": "empty",
-    "name": "Empty",
-    "weight": 32
-  },
-  {
     "id": "monster",
     "name": "Monster",
     "weight": 30
@@ -12,29 +7,29 @@
   {
     "id": "arc_cache",
     "name": "Arc Cache",
-    "weight": 15,
+    "weight": 25,
     "arcGain": 3
   },
   {
     "id": "healing_herb",
     "name": "Healing Herb",
-    "weight": 10,
+    "weight": 15,
     "healAmount": 3
   },
   {
     "id": "relic",
     "name": "Relic",
-    "weight": 5
+    "weight": 10
   },
   {
     "id": "trap",
     "name": "Trap",
-    "weight": 5,
+    "weight": 10,
     "damage": 2
   },
   {
-    "id": "pet",
-    "name": "Companion Pet",
-    "weight": 3
+    "id": "clue",
+    "name": "Clue",
+    "weight": 10
   }
 ]

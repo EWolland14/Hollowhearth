@@ -96,21 +96,37 @@ export function canStepBetweenTiles(
   return { ok: true, moveCost: baseCost + uphillCost };
 }
 
+/** True if the tile hosts a map structure that monsters cannot enter. */
+export function isStructureTile(tile: TileState): boolean {
+  if (tile.isCamp) return true;
+  if (
+    tile.feature === 'market' ||
+    tile.feature === 'shrine' ||
+    tile.feature === 'healing_spring' ||
+    tile.feature === 'pet_den' ||
+    tile.feature === 'watchtower'
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Checks Bow Shot / Piercing Shot line of sight along a cardinal straight line:
- * - Blocked by obstacles with blocksLineOfSight (walls, tall trees, outcrops).
- * - Low tiles directly behind a higher tile are blocked (intervening tile.height > targetTile.height).
- * - Monuments do NOT block Bow Shot.
+ * Inspects line of sight along a cardinal straight line for ranged or reach attacks.
+ * - 'ranged': blocked by obstacles with blocksLineOfSight (walls, outcrops, tall trees).
+ * - 'reach': middle tile must be open (no blocking obstacle, tall tree, thicket, or Monument).
+ * - High ground gives no attack or LOS penalty (only the cliff rule applies).
  */
-export function hasBowLineOfSight(
+export function inspectLineOfSight(
   state: GameState,
   origin: Coord,
   target: Coord,
+  kind: 'ranged' | 'reach',
   content: ContentBundle
-): { ok: true } | { ok: false; reason: string } {
+): { ok: true } | { ok: false; blockedAt?: Coord; reason: string } {
   if (sameCoord(origin, target)) return { ok: true };
   if (origin.x !== target.x && origin.y !== target.y) {
-    return { ok: false, reason: 'Bow Shot must fire along a straight grid line.' };
+    return { ok: false, reason: 'Attack must follow a straight grid line.' };
   }
   const targetTile = state.tiles[coordKey(target)];
   if (!targetTile) return { ok: false, reason: 'Target tile is out of bounds.' };
@@ -123,15 +139,40 @@ export function hasBowLineOfSight(
     const midCoord = { x: origin.x + dx * step, y: origin.y + dy * step };
     const midTile = state.tiles[coordKey(midCoord)];
     if (!midTile) return { ok: false, reason: 'Line of sight leaves map bounds.' };
-    if (isObstacleBlockingLineOfSight(midTile, content)) {
-      const obsName = content.obstacles.get(midTile.obstacle!)?.name ?? 'Obstacle';
-      return { ok: false, reason: `Line of sight blocked by ${obsName}.` };
-    }
-    if (midTile.height > targetTile.height) {
-      return { ok: false, reason: 'Target is blocked behind higher ground.' };
+    if (kind === 'reach') {
+      if (midTile.monument) {
+        return { ok: false, blockedAt: midCoord, reason: 'Middle tile is blocked by a Monument.' };
+      }
+      if (midTile.obstacle && isObstacleBlockingMovement(midTile, content)) {
+        const obsName = content.obstacles.get(midTile.obstacle)?.name ?? 'Obstacle';
+        return { ok: false, blockedAt: midCoord, reason: `Middle tile blocked by ${obsName}.` };
+      }
+      if (midTile.obstacle && isObstacleBlockingLineOfSight(midTile, content)) {
+        const obsName = content.obstacles.get(midTile.obstacle)?.name ?? 'Obstacle';
+        return { ok: false, blockedAt: midCoord, reason: `Middle tile blocked by ${obsName}.` };
+      }
+    } else {
+      if (isObstacleBlockingLineOfSight(midTile, content)) {
+        const obsName = content.obstacles.get(midTile.obstacle!)?.name ?? 'Obstacle';
+        return { ok: false, blockedAt: midCoord, reason: `Line of sight blocked by ${obsName}.` };
+      }
     }
   }
   return { ok: true };
+}
+
+/**
+ * Checks Bow Shot / Piercing Shot / Snare Arrow line of sight along a cardinal straight line:
+ * - Blocked by obstacles with blocksLineOfSight (walls, tall trees, outcrops).
+ * - Monuments do NOT block Bow Shot.
+ */
+export function hasBowLineOfSight(
+  state: GameState,
+  origin: Coord,
+  target: Coord,
+  content: ContentBundle
+): { ok: true } | { ok: false; blockedAt?: Coord; reason: string } {
+  return inspectLineOfSight(state, origin, target, 'ranged', content);
 }
 
 /** True if a visible enemy (awakened Beast or non-hidden monster) occupies `coord`. */
@@ -473,6 +514,14 @@ export function validateGeneratedMap(
     }
   }
 
+  // Verify total raised plateaus (height >= 1) does not exceed maxPlateaus (2)
+  const raisedPlateaus = getPlateauComponents(tiles, 1, width, height).filter((comp) =>
+    comp.some((t) => !isObstacleBlockingMovement(t, content))
+  );
+  if (raisedPlateaus.length > content.config.maxPlateaus) {
+    errors.push(`Map has ${raisedPlateaus.length} raised plateaus; maximum allowed is ${content.config.maxPlateaus}.`);
+  }
+
   // Verify every plateau (both elevated height >= 1 and high height === 2) has at least 2 ramps on its edge
   for (const minH of [1, 2] as HeightLevel[]) {
     const plateaus = getPlateauComponents(tiles, minH, width, height);
@@ -701,26 +750,34 @@ function buildMapOnce(
   }
 
   // 4. Stamp hand-designed biome templates (heights, ramps, obstacles, features) onto each quadrant!
-  for (const q of quadrants) {
+  // Select at most `maxPlateaus` (2) quadrants to raise terrain heights so the map has at most 2 raised plateaus.
+  const elevatedQuadIndices = new Set<number>(
+    rng.shuffle([0, 1, 2, 3]).slice(0, Math.min(content.config.maxPlateaus, 4))
+  );
+  for (let qi = 0; qi < quadrants.length; qi++) {
+    const q = quadrants[qi];
     const tpl = q.template;
-    for (let ly = 0; ly < 6; ly++) {
-      for (let lx = 0; lx < 6; lx++) {
-        const tc = transformTemplateCoord(lx, ly, q.flipX, q.flipY);
-        const gx = q.ox + tc.x;
-        const gy = q.oy + tc.y;
-        const key = coordKey({ x: gx, y: gy });
-        const tile = tiles[key];
-        if (!tile || campSafeKeys.has(key)) continue;
-        tile.height = tpl.heights[ly][lx];
+    const applyHeights = elevatedQuadIndices.has(qi);
+    if (applyHeights) {
+      for (let ly = 0; ly < 6; ly++) {
+        for (let lx = 0; lx < 6; lx++) {
+          const tc = transformTemplateCoord(lx, ly, q.flipX, q.flipY);
+          const gx = q.ox + tc.x;
+          const gy = q.oy + tc.y;
+          const key = coordKey({ x: gx, y: gy });
+          const tile = tiles[key];
+          if (!tile || campSafeKeys.has(key)) continue;
+          tile.height = tpl.heights[ly][lx];
+        }
       }
-    }
 
-    for (const [rx, ry] of tpl.ramps) {
-      const tc = transformTemplateCoord(rx, ry, q.flipX, q.flipY);
-      const key = coordKey({ x: q.ox + tc.x, y: q.oy + tc.y });
-      const tile = tiles[key];
-      if (tile && !campSafeKeys.has(key)) {
-        tile.crossing = 'ramp';
+      for (const [rx, ry] of tpl.ramps) {
+        const tc = transformTemplateCoord(rx, ry, q.flipX, q.flipY);
+        const key = coordKey({ x: q.ox + tc.x, y: q.oy + tc.y });
+        const tile = tiles[key];
+        if (tile && !campSafeKeys.has(key)) {
+          tile.crossing = 'ramp';
+        }
       }
     }
 
@@ -755,6 +812,19 @@ function buildMapOnce(
       t.height = 0;
       t.obstacle = null;
       t.crossing = null;
+    }
+  }
+
+  // Enforce at most maxPlateaus (2) raised plateau components across the entire 12x12 map
+  const allRaisedComps = getPlateauComponents(tiles, 1, width, height)
+    .filter((comp) => comp.some((t) => !isObstacleBlockingMovement(t, content)))
+    .sort((a, b) => b.length - a.length);
+  if (allRaisedComps.length > content.config.maxPlateaus) {
+    for (const extraComp of allRaisedComps.slice(content.config.maxPlateaus)) {
+      for (const et of extraComp) {
+        et.height = 0;
+        if (et.crossing === 'ramp') et.crossing = null;
+      }
     }
   }
 

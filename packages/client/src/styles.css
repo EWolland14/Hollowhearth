@@ -847,6 +847,9 @@ body,
   font-weight: 500;
   color: var(--ink-muted);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 108px;
 }
 
 .explorer-stat-row {
@@ -1053,8 +1056,101 @@ body,
 
 .corner-actions {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
   pointer-events: auto;
+}
+
+.lair-compass {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px 5px 8px;
+  border-radius: 9px;
+  border: 1.5px solid var(--bronze-border);
+  background: linear-gradient(180deg, rgba(25, 32, 48, 0.96), rgba(14, 18, 28, 0.96));
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+
+.compass-dial {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(38, 49, 74, 0.8), rgba(11, 15, 24, 0.95));
+  border: 1px solid rgba(212, 168, 79, 0.55);
+}
+
+.compass-meta {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.05;
+}
+
+.compass-kicker {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+}
+
+.compass-dir {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  letter-spacing: 0.06em;
+}
+
+.zoom-controls-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1.25px solid var(--bronze-border);
+  background: linear-gradient(180deg, rgba(23, 29, 44, 0.95), rgba(13, 17, 26, 0.95));
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.4);
+}
+
+.zoom-btn {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(169, 134, 72, 0.45);
+  background: rgba(34, 44, 68, 0.72);
+  color: var(--ink-light);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zoom-btn:hover {
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
+  background: rgba(48, 61, 92, 0.92);
+}
+
+.zoom-reset-btn {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  padding: 0 7px;
+  color: var(--gold-bright);
+}
+
+.zoom-readout {
+  min-width: 34px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-light);
 }
 
 .corner-menu-btn {

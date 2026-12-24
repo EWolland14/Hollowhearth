@@ -5,9 +5,13 @@ import Phaser from 'phaser';
 import {
   coordKey,
   getActiveExplorer,
+  getBowRange,
   getMonsterIntents,
+  getMonsterThreatTiles,
   getReachableTiles,
   getValidCardTargets,
+  inspectLineOfSight,
+  isInStraightLine,
   manhattanDistance,
   type ActionTarget,
   type ContentBundle,
@@ -48,6 +52,7 @@ export interface BoardCallbacks {
   onTargetAllyClick: (explorerId: string) => void;
   onSelectTile: (coord: Coord | null) => void;
   onHover: (payload: HoverPayload | null) => void;
+  onZoomChange?: (zoom: number) => void;
 }
 
 function hexToInt(hex: string): number {
@@ -101,8 +106,17 @@ export class IsometricBoardScene extends Phaser.Scene {
   private hoveredCoord: Coord | null = null;
   private selectedCoord: Coord | null = null;
   private isDragging = false;
+  private didPanDrag = false;
   private dragStart = { x: 0, y: 0 };
   private camStart = { x: 0, y: 0 };
+
+  // Section 8 Zoom & Pan state (0.6x to 2.0x relative to fitted base zoom)
+  private baseFitZoom = 0.72;
+  private userZoom = 1.0;
+  private panOffsetX = 0;
+  private panOffsetY = 0;
+  private readonly minUserZoom = 0.6;
+  private readonly maxUserZoom = 2.0;
 
   // 4-step 90-degree camera rotation state (animates smoothly over 0.3s)
   private rotation: RotationStep = 0;
@@ -177,12 +191,44 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     this.fitCameraToBoard();
 
-    // Pointer interaction: clicks NEVER move the camera (map stays locked centered on the mat)
+    // Pointer interaction (Section 8):
+    // - Drag on empty space or hold middle mouse button to pan. Left-clicks on tiles NEVER pan.
+    // - Mouse wheel & trackpad pinch zoom toward cursor between 0.6x and 2.0x.
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (!this.cameras?.main) return;
+      const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      const hitTile = this.pickTileAt(wp.x, wp.y);
+      const isMiddle = pointer.button === 1 || pointer.middleButtonDown();
+      if (isMiddle || (pointer.button === 0 && !hitTile)) {
+        this.isDragging = true;
+        this.didPanDrag = false;
+        this.dragStart = { x: pointer.x, y: pointer.y };
+        this.camStart = { x: this.panOffsetX, y: this.panOffsetY };
+      } else {
+        this.isDragging = false;
+        this.didPanDrag = false;
+      }
+    });
+
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (this.isDragging && (pointer.leftButtonDown() || pointer.middleButtonDown())) {
+        const dx = pointer.x - this.dragStart.x;
+        const dy = pointer.y - this.dragStart.y;
+        if (Math.hypot(dx, dy) > 5) {
+          this.didPanDrag = true;
+          const effZoom = Math.max(0.2, this.baseFitZoom * this.userZoom);
+          this.panOffsetX = Phaser.Math.Clamp(this.camStart.x - dx / effZoom, -620, 620);
+          this.panOffsetY = Phaser.Math.Clamp(this.camStart.y - dy / effZoom, -460, 460);
+          this.applyCameraTransform();
+          this.callbacks.onHover(null);
+          return;
+        }
+      }
       this.handleHover(pointer);
     });
 
     this.input.on('gameout', () => {
+      this.isDragging = false;
       if (this.hoveredCoord) {
         this.hoveredCoord = null;
         this.redrawHighlights();
@@ -191,10 +237,27 @@ export class IsometricBoardScene extends Phaser.Scene {
     });
 
     this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
-      if (pointer.button === 0) {
+      const wasPan = this.didPanDrag;
+      this.isDragging = false;
+      this.didPanDrag = false;
+      if (pointer.button === 0 && !wasPan) {
         this.handleClick(pointer);
       }
     });
+
+    this.input.on(
+      'wheel',
+      (
+        pointer: Phaser.Input.Pointer,
+        _gameObjects: unknown,
+        _deltaX: number,
+        deltaY: number
+      ) => {
+        if (!deltaY) return;
+        const factor = deltaY < 0 ? 1.12 : 1 / 1.12;
+        this.setUserZoom(this.userZoom * factor, pointer.x, pointer.y);
+      }
+    );
 
     this.scale.on('resize', (gameSize: Phaser.Structs.Size) => {
       const w = Math.max(320, Math.round(gameSize.width));
@@ -504,6 +567,161 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
+  /** Spawns a crisp short floating label directly above a board tile (start-of-turn effects, discoveries, heals). */
+  public spawnFloatingLabel(coord: Coord, text: string, colorHex = '#f5d27a', delayMs = 0): void {
+    if (!this.fxLayer || !this.state || !this.tweens) return;
+    const run = () => {
+      if (!this.fxLayer || !this.state) return;
+      const tile = this.state.tiles[coordKey(coord)];
+      const p = this.project(coord.x, coord.y, tile?.revealed ? tile.height : 0);
+      const labelScale = Phaser.Math.Clamp(1 / Math.sqrt(this.userZoom), 0.72, 1.35);
+      const lbl = this.add
+        .text(p.x, p.y - 34, text, {
+          fontFamily: '"Inter", system-ui, sans-serif',
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: colorHex,
+          backgroundColor: 'rgba(12, 16, 28, 0.88)',
+          padding: { x: 6, y: 2 },
+          stroke: '#070a12',
+          strokeThickness: 3
+        })
+        .setOrigin(0.5)
+        .setScale(labelScale);
+      this.fxLayer.add(lbl);
+      const duration = this.reducedMotion ? 320 : 1250;
+      this.tweens.add({
+        targets: lbl,
+        y: p.y - 68,
+        alpha: 0,
+        duration,
+        ease: 'Cubic.easeOut',
+        onComplete: () => lbl.destroy()
+      });
+    };
+    if (delayMs > 0) {
+      this.time.delayedCall(delayMs, run);
+    } else {
+      run();
+    }
+  }
+
+  public getUserZoom(): number {
+    return this.userZoom;
+  }
+
+  /** Sets user zoom strictly clamped to [0.6, 2.0], zooming toward (anchorScreenX, anchorScreenY) when provided. */
+  public setUserZoom(nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): number {
+    const clamped = Phaser.Math.Clamp(Math.round(nextZoom * 100) / 100, this.minUserZoom, this.maxUserZoom);
+    if (!this.cameras?.main) {
+      this.userZoom = clamped;
+      this.callbacks.onZoomChange?.(clamped);
+      return clamped;
+    }
+
+    const cam = this.cameras.main;
+    const beforeWorld =
+      anchorScreenX !== undefined && anchorScreenY !== undefined
+        ? cam.getWorldPoint(anchorScreenX, anchorScreenY)
+        : null;
+
+    this.userZoom = clamped;
+    this.applyCameraTransform();
+
+    if (beforeWorld && anchorScreenX !== undefined && anchorScreenY !== undefined) {
+      const afterWorld = cam.getWorldPoint(anchorScreenX, anchorScreenY);
+      this.panOffsetX = Phaser.Math.Clamp(this.panOffsetX + (beforeWorld.x - afterWorld.x), -620, 620);
+      this.panOffsetY = Phaser.Math.Clamp(this.panOffsetY + (beforeWorld.y - afterWorld.y), -460, 460);
+      this.applyCameraTransform();
+    }
+
+    // Keep token labels readable at every zoom level
+    this.redrawTokensAndLabels();
+    this.callbacks.onZoomChange?.(clamped);
+    return clamped;
+  }
+
+  /** Section 8: Reset view fits the 12x12 map to the mat, centers it cleanly, and resets zoom to 1.0x. */
+  public resetView(): void {
+    this.userZoom = 1.0;
+    this.panOffsetX = 0;
+    this.panOffsetY = 0;
+    this.fitCameraToBoard();
+    this.redrawTokensAndLabels();
+    this.callbacks.onZoomChange?.(1.0);
+  }
+
+  /** Section 8: Moves camera to active explorer at turn start while preserving the current zoom level. */
+  public focusOnCoord(coord: Coord): void {
+    if (!this.cameras?.main || !this.state || !this.lastMatWorldBounds) return;
+    // When at default 1.0x view and unpanned, keep full centered board view; when zoomed or panned, center on explorer!
+    if (Math.abs(this.userZoom - 1.0) < 0.02 && Math.abs(this.panOffsetX) < 4 && Math.abs(this.panOffsetY) < 4) {
+      return;
+    }
+    const tile = this.state.tiles[coordKey(coord)];
+    const iso = this.project(coord.x, coord.y, tile?.revealed ? tile.height : 0);
+    const targetPanX = Phaser.Math.Clamp(iso.x - this.lastMatWorldBounds.centerX, -620, 620);
+    const targetPanY = Phaser.Math.Clamp(iso.y - this.lastMatWorldBounds.centerY, -460, 460);
+    if (this.reducedMotion || !this.tweens) {
+      this.panOffsetX = targetPanX;
+      this.panOffsetY = targetPanY;
+      this.applyCameraTransform();
+      return;
+    }
+    this.tweens.add({
+      targets: this,
+      panOffsetX: targetPanX,
+      panOffsetY: targetPanY,
+      duration: 280,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => this.applyCameraTransform()
+    });
+  }
+
+  /** Returns viewport screen coordinates for a tile center (useful for accurate zoom-click verification). */
+  public getTileScreenPosition(coord: Coord): { x: number; y: number } | null {
+    if (!this.cameras?.main || !this.state) return null;
+    const tile = this.state.tiles[coordKey(coord)];
+    if (!tile) return null;
+    const iso = this.project(tile.x, tile.y, tile.revealed ? tile.height : 0);
+    const cam = this.cameras.main;
+    return {
+      x: (iso.x - cam.worldView.x) * cam.zoom,
+      y: (iso.y - cam.worldView.y) * cam.zoom
+    };
+  }
+
+  private getSafePlayAreaCenter(): { vw: number; vh: number; safeCenterX: number; safeCenterY: number } {
+    const vw = this.scale.width || window.innerWidth || 1920;
+    const vh = this.scale.height || window.innerHeight || 1080;
+    const isNarrow = vw <= 1180;
+    const isCompact = vw <= 1520 || vh <= 840;
+    const topPad = isNarrow ? 128 : isCompact ? 116 : 134;
+    const bottomPad = isNarrow ? 236 : isCompact ? 246 : 276;
+    const sidePad = isNarrow ? 82 : isCompact ? 96 : 114;
+    const safeLeft = sidePad;
+    const safeRight = Math.max(safeLeft + 200, vw - sidePad);
+    const safeTop = topPad;
+    const safeBottom = Math.max(safeTop + 180, vh - bottomPad);
+    return {
+      vw,
+      vh,
+      safeCenterX: (safeLeft + safeRight) / 2,
+      safeCenterY: (safeTop + safeBottom) / 2
+    };
+  }
+
+  private applyCameraTransform(): void {
+    if (!this.cameras?.main || !this.lastMatWorldBounds) return;
+    const { vw, vh, safeCenterX, safeCenterY } = this.getSafePlayAreaCenter();
+    const effZoom = this.baseFitZoom * this.userZoom;
+    this.cameras.main.setZoom(effZoom);
+    const camCenterWorldX = this.lastMatWorldBounds.centerX + this.panOffsetX - (safeCenterX - vw / 2) / effZoom;
+    const camCenterWorldY = this.lastMatWorldBounds.centerY + this.panOffsetY - (safeCenterY - vh / 2) / effZoom;
+    this.cameras.main.centerOn(camCenterWorldX, camCenterWorldY);
+    this.syncTableBackdropToViewport();
+  }
+
   /**
    * Computes exact screen-space margins and centers the camera on the actual projected bounding box
    * of all 144 tiles and their aligned recessed mat. Works across 1920x1080, 1366x768, 1024x768,
@@ -539,17 +757,8 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     const zoomX = usableW / (matBounds.width + 24);
     const zoomY = usableH / (matBounds.height + 24);
-    const zoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.36, 0.96);
-    this.cameras.main.setZoom(zoom);
-
-    // Place exact world center (mapBounds.centerX === matBounds.centerX, mapBounds.centerY === matBounds.centerY)
-    // directly at the center of the safe play area (safeCenterX, safeCenterY).
-    const safeCenterX = (safeLeft + safeRight) / 2;
-    const safeCenterY = (safeTop + safeBottom) / 2;
-    const camCenterWorldX = matBounds.centerX - (safeCenterX - vw / 2) / zoom;
-    const camCenterWorldY = matBounds.centerY - (safeCenterY - vh / 2) / zoom;
-    this.cameras.main.centerOn(camCenterWorldX, camCenterWorldY);
-    this.syncTableBackdropToViewport();
+    this.baseFitZoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.36, 0.96);
+    this.applyCameraTransform();
   }
 
   /** Returns live screen-pixel bounding boxes & centering deltas for map vs recessed mat (used by verification). */
@@ -914,6 +1123,84 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.arc(cx + ox, cy + oy, rad, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    // Section 3: Subtle atmospheric biome hints on face-down regions (zero grid lines, never reveals discovery contents)
+    const hintRoll = tileHash(tile.x, tile.y, 91);
+    ctx.save();
+    if (tile.biome === 'frozen_span') {
+      // Blue mist wash + miniature ice spire silhouette hints
+      ctx.fillStyle = 'rgba(116, 186, 232, 0.08)';
+      this.traceDiamond(ctx, cx, cy, 1);
+      ctx.fill();
+      if (hintRoll < 0.24) {
+        ctx.fillStyle = 'rgba(154, 212, 248, 0.44)';
+        ctx.beginPath();
+        ctx.moveTo(cx - 5, cy + 4);
+        ctx.lineTo(cx, cy - 11);
+        ctx.lineTo(cx + 5, cy + 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(204, 236, 255, 0.35)';
+        ctx.beginPath();
+        ctx.moveTo(cx + 6, cy + 5);
+        ctx.lineTo(cx + 9, cy - 4);
+        ctx.lineTo(cx + 12, cy + 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (tile.biome === 'sunken_ruins') {
+      // Glowing carved cyan-gold edge glyphs
+      ctx.fillStyle = 'rgba(160, 178, 194, 0.05)';
+      this.traceDiamond(ctx, cx, cy, 1);
+      ctx.fill();
+      if (hintRoll < 0.26) {
+        ctx.strokeStyle = 'rgba(126, 216, 224, 0.42)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 7, 0, Math.PI * 1.5);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(222, 192, 122, 0.48)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (tile.biome === 'lava_depths') {
+      // Warm heat shimmer & rising smoke column hints
+      ctx.fillStyle = 'rgba(232, 92, 38, 0.07)';
+      this.traceDiamond(ctx, cx, cy, 1);
+      ctx.fill();
+      if (hintRoll < 0.26) {
+        ctx.strokeStyle = 'rgba(255, 114, 52, 0.48)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(cx - 8, cy + 2);
+        ctx.lineTo(cx - 1, cy - 1);
+        ctx.lineTo(cx + 7, cy + 3);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(180, 162, 152, 0.22)';
+        ctx.beginPath();
+        ctx.ellipse(cx + 1, cy - 8, 5, 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (tile.biome === 'overgrown_terraces') {
+      // Soft mossy canopy tint & miniature tree crown hints
+      ctx.fillStyle = 'rgba(116, 176, 94, 0.08)';
+      this.traceDiamond(ctx, cx, cy, 1);
+      ctx.fill();
+      if (hintRoll < 0.25) {
+        ctx.fillStyle = 'rgba(92, 148, 76, 0.46)';
+        ctx.beginPath();
+        ctx.arc(cx - 4, cy - 2, 5.5, 0, Math.PI * 2);
+        ctx.arc(cx + 4, cy - 1, 4.8, 0, Math.PI * 2);
+        ctx.arc(cx, cy - 6, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(196, 226, 134, 0.45)';
+        ctx.beginPath();
+        ctx.arc(cx + 7, cy - 7, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
   }
 
   /** Renders a revealed raised isometric tile block with material-matched top, layered side faces & cliffs. */
@@ -1802,6 +2089,24 @@ export class IsometricBoardScene extends Phaser.Scene {
     };
 
     if (state.status === 'active' && active && !active.knockedOut) {
+      // Section 5: Threat rings — every tile a visible monster can reach next turn is shown in red during the explorer's turn
+      const threatTiles = getMonsterThreatTiles(state, content);
+      for (const tk of threatTiles) {
+        const t = state.tiles[tk];
+        if (t) {
+          drawHighlight({ x: t.x, y: t.y }, 0xd94336, 0.72, 2.0, 0.14);
+        }
+      }
+
+      // Section 3: Clue-revealed Beast lair region halo (4-tile radius around lair)
+      if (state.clueRegionCenter && state.clueRegionRadius > 0 && !state.beast.awakened) {
+        for (const t of Object.values(state.tiles)) {
+          if (manhattanDistance(t, state.clueRegionCenter) === state.clueRegionRadius) {
+            drawHighlight({ x: t.x, y: t.y }, 0xe6b95c, 0.42, 1.5, 0.04);
+          }
+        }
+      }
+
       if (this.mode.kind === 'move') {
         const reachable = getReachableTiles(state, active.id, content);
         for (const info of reachable.values()) {
@@ -1817,18 +2122,77 @@ export class IsometricBoardScene extends Phaser.Scene {
           drawHighlight(state.beast.position, 0xe05242, 0.96, 3, 0.25);
         }
       } else if (this.mode.kind === 'card') {
+        const cardDef = content.cards.get(this.mode.cardId);
         const targets = getValidCardTargets(state, active.id, this.mode.cardId, content);
+
+        // Section 5: For reach_line (Thornbark Strike) and line_enemy (Bow Shot, Snare Arrow, Piercing Shot),
+        // show valid straight-line tiles in teal/gold AND draw blocked straight lines in red!
+        if (cardDef && (cardDef.targeting === 'reach_line' || cardDef.targeting === 'line_enemy')) {
+          const effectiveRange =
+            cardDef.targeting === 'line_enemy' && cardDef.effect.isBowShot
+              ? getBowRange(state, active, cardDef, content)
+              : cardDef.range;
+          const losKind = cardDef.targeting === 'reach_line' ? 'reach' : 'ranged';
+          const originTile = state.tiles[coordKey(active.position)];
+          const p0 = this.project(active.position.x, active.position.y, originTile?.revealed ? originTile.height : 0);
+
+          const dirs: Coord[] = [
+            { x: 1, y: 0 },
+            { x: -1, y: 0 },
+            { x: 0, y: 1 },
+            { x: 0, y: -1 }
+          ];
+          for (const d of dirs) {
+            for (let step = 1; step <= effectiveRange; step++) {
+              const tc = { x: active.position.x + d.x * step, y: active.position.y + d.y * step };
+              const tile = state.tiles[coordKey(tc)];
+              if (!tile) break;
+              const los = inspectLineOfSight(state, active.position, tc, losKind, content);
+              if (los.ok) {
+                drawHighlight(tc, 0x4fd1c5, 0.65, 1.8, 0.11);
+              } else {
+                // Draw blocked straight-line segment in bright red through the blocking obstacle!
+                const pEnd = this.project(tc.x, tc.y, tile.revealed ? tile.height : 0);
+                this.highlightGfx.lineStyle(3.2, 0xf2483b, 0.92);
+                this.highlightGfx.beginPath();
+                this.highlightGfx.moveTo(p0.x, p0.y - 4);
+                this.highlightGfx.lineTo(pEnd.x, pEnd.y - 4);
+                this.highlightGfx.strokePath();
+                if (los.blockedAt) {
+                  const bt = state.tiles[coordKey(los.blockedAt)];
+                  const bp = this.project(los.blockedAt.x, los.blockedAt.y, bt?.revealed ? bt.height : 0);
+                  this.highlightGfx.lineStyle(3.2, 0xff5a4f, 1);
+                  this.highlightGfx.beginPath();
+                  this.highlightGfx.moveTo(bp.x - 9, bp.y - 11);
+                  this.highlightGfx.lineTo(bp.x + 9, bp.y + 7);
+                  this.highlightGfx.moveTo(bp.x + 9, bp.y - 11);
+                  this.highlightGfx.lineTo(bp.x - 9, bp.y + 7);
+                  this.highlightGfx.strokePath();
+                }
+                // Highlight blocked enemy tile with red warning outline if an enemy stands behind the obstacle
+                const hasBlockedEnemy =
+                  (state.beast.awakened && state.beast.health > 0 && state.beast.position.x === tc.x && state.beast.position.y === tc.y) ||
+                  state.monsters.some((m) => !m.hidden && m.position.x === tc.x && m.position.y === tc.y);
+                if (hasBlockedEnemy || (this.hoveredCoord && this.hoveredCoord.x === tc.x && this.hoveredCoord.y === tc.y)) {
+                  drawHighlight(tc, 0xf2483b, 0.92, 2.6, 0.16);
+                }
+              }
+            }
+          }
+        }
+
+        // Highlight valid targets within range prominently in gold/red
         for (const t of targets) {
           if (t.targetBeast) {
-            drawHighlight(state.beast.position, 0xe05242, 0.96, 2.8, 0.22);
+            drawHighlight(state.beast.position, 0xf2c96b, 1.0, 3.2, 0.28);
           } else if (t.monsterId) {
             const mon = state.monsters.find((m) => m.id === t.monsterId && !m.hidden);
-            if (mon) drawHighlight(mon.position, 0xe05242, 0.96, 2.8, 0.22);
+            if (mon) drawHighlight(mon.position, 0xf2c96b, 1.0, 3.2, 0.28);
           } else if (t.explorerId) {
             const ally = state.explorers.find((e) => e.id === t.explorerId);
-            if (ally) drawHighlight(ally.position, 0xe05242, 0.92, 2.6, 0.16);
+            if (ally) drawHighlight(ally.position, 0x4fd1c5, 0.96, 2.8, 0.2);
           } else if (t.coord) {
-            drawHighlight(t.coord, 0xe05242, 0.92, 2.6, 0.16);
+            drawHighlight(t.coord, 0xf2c96b, 0.96, 2.8, 0.2);
           }
         }
       }
@@ -1917,16 +2281,17 @@ export class IsometricBoardScene extends Phaser.Scene {
     };
 
     const placedLabels: Array<{ x: number; y: number; halfW: number }> = [];
+    const labelScale = Phaser.Math.Clamp(1 / Math.sqrt(this.userZoom), 0.72, 1.38);
     const addLabel = (x: number, y: number, text: string, style: Phaser.Types.GameObjects.Text.TextStyle) => {
-      const halfW = Math.max(32, text.length * 3.6);
+      const halfW = Math.max(32, text.length * 3.6) * labelScale;
       let ly = y;
       for (let i = 0; i < 8; i++) {
-        const hit = placedLabels.some((p) => Math.abs(x - p.x) < halfW + p.halfW + 8 && Math.abs(ly - p.y) < 18);
+        const hit = placedLabels.some((p) => Math.abs(x - p.x) < halfW + p.halfW + 8 && Math.abs(ly - p.y) < 18 * labelScale);
         if (!hit) break;
-        ly -= 19;
+        ly -= 19 * labelScale;
       }
       placedLabels.push({ x, y: ly, halfW });
-      this.labelLayer.add(this.add.text(x, ly, text, style).setOrigin(0.5));
+      this.labelLayer.add(this.add.text(x, ly, text, style).setOrigin(0.5).setScale(labelScale));
     };
 
     // Campfire sprite on Camp tile

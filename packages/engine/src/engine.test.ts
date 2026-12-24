@@ -13,7 +13,10 @@ import {
   getActiveExplorer,
   getEffectiveDiscoveryTable,
   getExplorerEffectiveSpeed,
+  getLairCompassDirection,
   getMonsterIntents,
+  getMonsterThreatTiles,
+  inspectLineOfSight,
   loadContent,
   manhattanDistance,
   moveExplorer,
@@ -57,8 +60,11 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
         explorers: [...content.lists.explorers],
         monsters: [...content.lists.monsters],
         cards: [...content.lists.cards],
-        discovery: [{ id: 'empty', name: 'Empty', weight: 50 }],
-        beast: content.beast
+        discovery: [{ id: 'monster', name: 'Monster', weight: 50 }],
+        beast: content.beast,
+        mapTemplates: {},
+        objectives: [...content.lists.objectives],
+        unlocks: [...content.lists.unlocks]
       })
     ).toThrow(/sum to 100/i);
 
@@ -79,7 +85,10 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
         monsters: [...content.lists.monsters],
         cards: [...content.lists.cards],
         discovery: [...content.discoveryTable],
-        beast: content.beast
+        beast: content.beast,
+        mapTemplates: {},
+        objectives: [...content.lists.objectives],
+        unlocks: [...content.lists.unlocks]
       })
     ).toThrow(/reusableCardId/i);
   });
@@ -170,7 +179,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(state.tiles[coordKey({ x: cx + 1, y: cy - 3 })].revealed).toBe(true);
   });
 
-  it('Bow Shot high-ground +1 range, blocked LOS behind higher tile & walls/tall trees, and NOT blocked by Monuments', () => {
+  it('Bow Shot range (no high-ground bonus), blocked LOS by tall trees/walls, and NOT blocked by Monuments', () => {
     let state = createGame({ seed: 'bow-los', explorerIds: ['aldric', 'kestrel'], content });
     for (let y = 2; y <= 9; y++) {
       const t = state.tiles[coordKey({ x: 4, y })];
@@ -186,30 +195,28 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     state.explorers[0].hand = [
       { instanceId: 'b1', cardId: 'bow_shot' },
       { instanceId: 'b2', cardId: 'bow_shot' },
-      { instanceId: 'b3', cardId: 'bow_shot' },
-      { instanceId: 'b4', cardId: 'bow_shot' }
+      { instanceId: 'b3', cardId: 'bow_shot' }
     ];
     state.monsters = [
-      { id: 'm1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 4, y: 5 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+      { id: 'm1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 4, y: 5 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
     ];
 
-    // Distance 4 from height 0 -> out of base Bow Shot range (3)
+    // Distance 4 is out of Bow Shot range (3) even from high ground (high ground gives NO attack bonus!)
+    state.tiles[coordKey({ x: 4, y: 9 })].height = 2;
     expect(playCard(state, 'aldric', 'b1', { monsterId: 'm1' }, content).ok).toBe(false);
 
-    // Place Aldric on high ground (height 2) -> Bow Shot gains +1 range (4) -> HITS!
-    state.tiles[coordKey({ x: 4, y: 9 })].height = 2;
-    const highShot = playCard(state, 'aldric', 'b1', { monsterId: 'm1' }, content);
-    expect(highShot.ok).toBe(true);
-    state = highShot.state;
+    // Move monster to distance 3 -> HITS!
+    state.monsters[0].position = { x: 4, y: 6 };
+    const hitShot = playCard(state, 'aldric', 'b1', { monsterId: 'm1' }, content);
+    expect(hitShot.ok).toBe(true);
+    state = hitShot.state;
     expect(state.monsters[0].health).toBe(3);
 
-    // Low tile (4,5 h=0) directly behind a higher tile (4,7 h=1) -> BLOCKED!
-    state.tiles[coordKey({ x: 4, y: 7 })].height = 1;
-    expect(playCard(state, 'aldric', 'b2', { monsterId: 'm1' }, content).ok).toBe(false);
-    state.tiles[coordKey({ x: 4, y: 7 })].height = 0;
-
-    // Tall tree / rock wall on (4,7) blocks Bow Shot
+    // Tall tree on (4,7) blocks Bow Shot and inspectLineOfSight reports exact blockedAt tile!
     state.tiles[coordKey({ x: 4, y: 7 })].obstacle = 'tall_tree';
+    const blocked = inspectLineOfSight(state, { x: 4, y: 9 }, { x: 4, y: 6 }, 'ranged', content);
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.blockedAt).toEqual({ x: 4, y: 7 });
     expect(playCard(state, 'aldric', 'b2', { monsterId: 'm1' }, content).ok).toBe(false);
     state.tiles[coordKey({ x: 4, y: 7 })].obstacle = null;
 
@@ -309,14 +316,16 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(moveExplorer(state, 'aldric', { x: 4, y: 7 }, content).ok).toBe(true);
   });
 
-  it('Discovery outcomes are deterministic from seed and Sunken Ruins applies 3x Relic and 2x Trap re-normalized to 100%', () => {
+  it('Discovery outcomes never produce Empty, are deterministic from seed, and Sunken Ruins re-normalizes 3x Relic and 2x Trap to 100%', () => {
     const baseTable = getEffectiveDiscoveryTable('frozen_span', content);
     expect(baseTable.reduce((s, d) => s + d.weight, 0)).toBeCloseTo(100, 6);
+    expect(baseTable.some((d) => (d.id as string) === 'empty')).toBe(false);
 
     const sunkenTable = getEffectiveDiscoveryTable('sunken_ruins', content);
     expect(sunkenTable.reduce((s, d) => s + d.weight, 0)).toBeCloseTo(100, 6);
-    expect(sunkenTable.find((d) => d.id === 'relic')!.weight).toBe(15); // 3 * 5
-    expect(sunkenTable.find((d) => d.id === 'trap')!.weight).toBe(10); // 2 * 5
+    // Base weights: 30, 25, 15, 10, 10, 10 -> Sunken Ruins: relic 30, trap 20, total 130 -> relic = 30/130*100 = 23.08%
+    expect(sunkenTable.find((d) => d.id === 'relic')!.weight).toBeCloseTo((30 / 130) * 100, 3);
+    expect(sunkenTable.find((d) => d.id === 'trap')!.weight).toBeCloseTo((20 / 130) * 100, 3);
 
     // Fixed seed reproducibility
     const s1 = createGame({ seed: 'disc-fixed', explorerIds: ['aldric', 'kestrel'], content });
@@ -330,22 +339,25 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       r2.state.tiles[coordKey(targetStep)].discoveryOutcome
     );
 
-    // Statistical verification of Sunken Ruins boosted Relic (~15%) and Trap (~10%)
+    // Statistical verification: Empty NEVER occurs across 1000 Sunken Ruins rolls; Relic & Trap boosted
     const probe = createGame({ seed: 'sunken-stat', explorerIds: ['aldric', 'kestrel'], content });
     const tk = coordKey({ x: 1, y: 1 });
     probe.tiles[tk].biome = 'sunken_ruins';
     probe.tiles[tk].isBeastLair = false;
     probe.tiles[tk].isCamp = false;
-    const counts: Record<DiscoveryId, number> = { empty: 0, monster: 0, arc_cache: 0, healing_herb: 0, relic: 0, trap: 0, pet: 0 };
-    for (let i = 0; i < 2000; i++) {
+    const counts: Record<DiscoveryId, number> = { monster: 0, arc_cache: 0, healing_herb: 0, relic: 0, trap: 0, clue: 0, pet: 0 };
+    for (let i = 0; i < 1000; i++) {
       probe.explorers[0].health = 12;
       probe.explorers[0].arcs = 0;
       probe.monsters = [];
       resolveDiscovery(probe, probe.explorers[0], tk, content, []);
-      counts[probe.tiles[tk].discoveryOutcome as DiscoveryId] += 1;
+      const out = probe.tiles[tk].discoveryOutcome as DiscoveryId;
+      expect(out).not.toBe('empty');
+      counts[out] += 1;
     }
-    expect(counts.relic).toBeGreaterThan(220); // ~15% = 300
-    expect(counts.trap).toBeGreaterThan(140); // ~10% = 200
+    expect(counts.relic).toBeGreaterThan(170);
+    expect(counts.trap).toBeGreaterThan(100);
+    expect(counts.clue).toBeGreaterThan(30);
   });
 
   it('All 6 signature cards, card costs, Relics, and Monster Arc drops (small monsters only, to killer only, never Beast)', () => {
@@ -718,7 +730,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     state.activeExplorerIndex = 3;
     state.explorers[3].arcs = 5;
     state.monsters = [
-      { id: 'm_snare', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: px, y: py - 2 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+      { id: 'm_snare', defId: 'bone_crawler', name: 'Bone Crawler', biomeId: 'sunken_ruins', position: { x: px, y: py - 2 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
     ];
     const sa = state.explorers[3].hand.find((c) => c.cardId === 'snare_arrow')!;
     const saRes = playCard(state, 'corin', sa.instanceId, { monsterId: 'm_snare' }, content);
@@ -830,7 +842,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     const reenter = moveExplorer(back, 'aldric', { x: 4, y: 4 }, content);
     expect(reenter.events.some((e) => e.type === 'discovery')).toBe(false);
 
-    // Standing on high ground (height 2) reveals 2 tiles farther out (radius 3 vs 1)
+    // Standing on high ground gives NO extra reveal bonus (radius stays 1 per Section 5!)
     const highState = createGame({ seed: 'phase-e-high-reveal', explorerIds: ['aldric', 'kestrel'], content });
     for (const t of Object.values(highState.tiles)) {
       t.height = 0;
@@ -850,9 +862,8 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
 
     const climbed = moveExplorer(highState, 'aldric', { x: 5, y: 4 }, content);
     expect(climbed.ok).toBe(true);
-    expect(climbed.state.tiles[coordKey({ x: 5, y: 1 })].revealed).toBe(true);
-    expect(climbed.state.tiles[coordKey({ x: 5, y: 1 })].entered).toBe(false);
-    expect(climbed.state.tiles[coordKey({ x: 5, y: 0 })].revealed).toBe(false);
+    expect(climbed.state.tiles[coordKey({ x: 5, y: 3 })].revealed).toBe(true);
+    expect(climbed.state.tiles[coordKey({ x: 5, y: 1 })].revealed).toBe(false);
   });
 
   it('Phase E: Noise wakes hidden monsters within 3 tiles only and pulls them toward the noise', () => {
@@ -889,7 +900,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     const afterMob = runMonstersTurn(res.state, content).state;
     const movedNear = afterMob.monsters.find((m) => m.id === 'hid_near')!;
     const stayedFar = afterMob.monsters.find((m) => m.id === 'hid_far')!;
-    expect(manhattanDistance(movedNear.position, { x: 5, y: 5 })).toBe(2);
+    expect(manhattanDistance(movedNear.position, { x: 5, y: 5 })).toBe(1); // Frost Wolf moves 2 steps toward noise (3 -> 1)!
     expect(stayedFar.position).toEqual({ x: 9, y: 5 });
   });
 
@@ -929,16 +940,19 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(r4.state.monsters[0].health).toBe(5);
   });
 
-  it('Phase E: Monster targeting picks lowest-Health reachable explorer with nearest tiebreak and matching intent', () => {
+  it('Stage 1: Monster targeting picks lowest-HP adjacent explorer (attacks ONLY if already adjacent), pursues within 3 tiles only, and waits beyond 3 tiles', () => {
     const state = createGame({ seed: 'phase-e-targeting', explorerIds: ['aldric', 'kestrel', 'dorvan'], content });
     for (const t of Object.values(state.tiles)) {
       t.height = 0;
       t.obstacle = null;
+      t.feature = null;
+      t.isCamp = false;
     }
+    // Both Aldric (HP 10) and Dorvan (HP 4) are adjacent to Magma Brute -> attacks lowest HP (Dorvan)!
     state.explorers[0].position = { x: 5, y: 4 };
     state.explorers[0].health = 10;
     state.explorers[1].position = { x: 1, y: 1 };
-    state.explorers[2].position = { x: 5, y: 7 };
+    state.explorers[2].position = { x: 5, y: 6 };
     state.explorers[2].health = 4;
 
     state.monsters = [
@@ -947,18 +961,36 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
 
     const intents = getMonsterIntents(state, content);
     expect(intents.length).toBe(1);
+    expect(intents[0].willAttack).toBe(true);
+    expect(intents[0].moves).toBe(0);
     expect(intents[0].targetExplorerId).toBe('dorvan');
-    expect(intents[0].label).toContain('Dorvan');
+    expect(intents[0].label).toContain('targets Dorvan');
 
     const res = runMonstersTurn(state, content);
     expect(res.state.explorers[2].health).toBe(0);
     expect(res.state.explorers[0].health).toBe(10);
 
-    // Tiebreak test: Aldric (dist 1, HP 6) vs Dorvan (dist 2, HP 6) -> chooses nearest (Aldric!)
-    state.explorers[0].health = 6;
-    state.explorers[2].health = 6;
-    const tiedIntents = getMonsterIntents(state, content);
-    expect(tiedIntents[0].targetExplorerId).toBe('aldric');
+    // Non-adjacent explorer at dist 2 -> monster MOVES 1 step and does NOT attack on the same turn!
+    const moveOnly = createGame({ seed: 'move-no-atk', explorerIds: ['aldric'], singlePlayer: true, content });
+    for (const t of Object.values(moveOnly.tiles)) {
+      t.height = 0;
+      t.obstacle = null;
+      t.feature = null;
+      t.isCamp = false;
+    }
+    moveOnly.explorers[0].position = { x: 5, y: 7 };
+    moveOnly.explorers[0].health = 12;
+    moveOnly.monsters = [
+      { id: 'm_chase', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 5, y: 5 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const chaseRes = runMonstersTurn(moveOnly, content);
+    expect(chaseRes.state.monsters[0].position).toEqual({ x: 5, y: 6 });
+    expect(chaseRes.state.explorers[0].health).toBe(12); // moved only, did NOT attack!
+
+    // Explorer at dist 4 (> 3 aggro range) -> monster WAITS!
+    moveOnly.explorers[0].position = { x: 5, y: 9 };
+    const waitRes = runMonstersTurn(moveOnly, content);
+    expect(waitRes.state.monsters[0].position).toEqual({ x: 5, y: 5 });
   });
 
   it('Phase E: Beast phases crack 3 tiles at 24 HP (cost 2 Speed) and summon 1 biome monster at 12 HP, once each', () => {
@@ -1091,12 +1123,12 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(sp.explorers[0].baseSpeed).toBe(2);
     expect(sp.explorers[0].hand.length).toBe(2);
 
-    // Clear monsters and run 40 rounds verifying revive_explorer NEVER appears and objectives never repeat
+    // Clear monsters and run 12 rounds verifying revive_explorer NEVER appears and objectives never repeat (within 15-round solo limit!)
     sp.monsters = [];
     let prevObj = sp.currentObjective!.id;
     expect(prevObj).not.toBe('revive_explorer');
     let sawSurviveComplete = false;
-    for (let r = 0; r < 40; r++) {
+    for (let r = 0; r < 12; r++) {
       const res = endTurn(sp, content);
       if (res.events.some((e) => e.type === 'objective_completed' && e.data?.objectiveId === 'survive_round')) {
         sawSurviveComplete = true;
@@ -1397,5 +1429,73 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(cur.explorers[0].scars).toBe(8);
     expect(cur.explorers[0].maxHealth).toBe(6); // floor 6 strictly enforced!
     expect(cur.explorers[0].health).toBeLessThanOrEqual(6);
+  });
+
+  it('Stage 1 Rebuild: Thornbark Strike reach (range 2, blocked by middle obstacle), Threat Rings, Frost Wolf moves 2, Compass, 15-round solo limit, and Beast +1 dmg after Round 15', () => {
+    // 1. Thornbark Strike hits 2 tiles away in a straight line and is BLOCKED by a middle obstacle!
+    let st = createGame({ seed: 's1-reach', explorerIds: ['brenna'], singlePlayer: true, content });
+    for (let y = 3; y <= 7; y++) {
+      const t = st.tiles[coordKey({ x: 5, y })];
+      t.height = 0;
+      t.obstacle = null;
+      t.monument = null;
+      t.feature = null;
+      t.revealed = true;
+    }
+    st.explorers[0].position = { x: 5, y: 6 };
+    st.explorers[0].arcs = 5;
+    st.monsters = [
+      { id: 'rm1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 4 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const tb = st.explorers[0].hand.find((c) => c.cardId === 'thornbark_strike')!;
+    // Open middle tile (5,5) -> hits at range 2!
+    const okHit = playCard(st, 'brenna', tb.instanceId, { monsterId: 'rm1' }, content);
+    expect(okHit.ok).toBe(true);
+    expect(okHit.state.monsters[0].health).toBe(4);
+
+    // Blocked middle tile (5,5) -> REJECTED!
+    okHit.state.tiles[coordKey({ x: 5, y: 5 })].obstacle = 'stone_wall';
+    const blkHit = playCard(okHit.state, 'brenna', tb.instanceId, { monsterId: 'rm1' }, content);
+    expect(blkHit.ok).toBe(false);
+    expect(blkHit.error).toContain('blocked');
+
+    // 2. Frost Wolf moves 2 tiles and Threat Rings match reachable tiles (never entering structures!)
+    const wolfState = createGame({ seed: 's1-wolf', explorerIds: ['aldric'], singlePlayer: true, content });
+    for (const t of Object.values(wolfState.tiles)) {
+      t.height = 0;
+      t.obstacle = null;
+      t.feature = null;
+      t.isCamp = false;
+    }
+    wolfState.tiles[coordKey({ x: 5, y: 6 })].feature = 'market'; // structure blocks monster entry!
+    wolfState.monsters = [
+      { id: 'fw1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 5 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const threats = getMonsterThreatTiles(wolfState, content);
+    expect(threats.has(coordKey({ x: 5, y: 3 }))).toBe(true); // 2 steps north!
+    expect(threats.has(coordKey({ x: 5, y: 7 }))).toBe(false); // blocked from stepping through Market!
+
+    // 3. Compass points toward Beast lair general direction without exposing exact tile
+    const comp = getLairCompassDirection(wolfState);
+    expect(['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW', 'HERE']).toContain(comp.label);
+
+    // 4. Single-player run ends in Defeat when Round 15 finishes with Beast alive
+    let r15 = createGame({ seed: 's1-r15', explorerIds: ['aldric'], singlePlayer: true, content });
+    r15.monsters = [];
+    r15.round = 15;
+    const ended15 = endTurn(r15, content);
+    expect(ended15.state.status).toBe('lost');
+
+    // 5. After Round 15 (multiplayer/endless Beast combat), Beast gains +1 damage each round!
+    const enrage = createGame({ seed: 's1-enrage', explorerIds: ['aldric', 'dorvan'], singlePlayer: false, content });
+    enrage.monsters = [];
+    enrage.round = 17; // +2 enrage dmg -> 6 + 2 = 8 dmg!
+    enrage.beast.awakened = true;
+    enrage.beast.position = { x: 5, y: 4 };
+    enrage.explorers[0].position = { x: 5, y: 5 };
+    enrage.explorers[0].health = 12;
+    enrage.explorers[0].shield = 0;
+    const hit17 = runBeastTurn(enrage, content);
+    expect(hit17.state.explorers[0].health).toBe(4); // 12 - 8 = 4!
   });
 });

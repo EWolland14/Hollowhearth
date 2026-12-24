@@ -87,9 +87,14 @@ describe('Hollowhearth 12x12 Seeded Map Generator & Starting Monster Tests', () 
       const reachableFromCamp = getReachableTileKeysFrom(tiles, campPosition, 12, 12, content);
       expect(reachableFromCamp.has(lairTile.key)).toBe(true);
 
-      // 8. Phase A template checks: validateGeneratedMap passes, every plateau has >= 2 ramps, every >=2 drop is a marked cliff
+      // 8. Stage 1 template checks: validateGeneratedMap passes, <= 2 raised plateaus, every plateau has >= 2 ramps, every >=2 drop is a marked cliff
       const validation = validateGeneratedMap(tiles, campPosition, beastLairPosition, 12, 12, content);
       expect(validation.ok).toBe(true);
+
+      const raisedPlateaus = getPlateauComponents(tiles, 1, 12, 12).filter((comp) =>
+        comp.some((t) => !isObstacleBlockingMovement(t, content))
+      );
+      expect(raisedPlateaus.length).toBeLessThanOrEqual(content.config.maxPlateaus);
 
       for (const minH of [1, 2] as const) {
         const plateaus = getPlateauComponents(tiles, minH, 12, 12);

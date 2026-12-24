@@ -17,6 +17,7 @@ import {
   endTurn,
   equipEarnedCard,
   getActiveExplorer,
+  getLairCompassDirection,
   getReachableTiles,
   getValidCardTargets,
   loadContent,
@@ -415,7 +416,9 @@ function buildCardStats(card: CardDef): DisplayCardItem['stats'] {
   } else if (card.effect.bonusAdjacentDamage) {
     stats.push({ icon: 'sword', label: `${card.effect.bonusAdjacentDamage}` });
   }
-  if (card.range > 0) {
+  if (card.targeting === 'self') {
+    stats.push({ icon: 'range', label: 'Self' });
+  } else if (card.range > 0) {
     stats.push({ icon: 'range', label: `${card.range}` });
   }
   if (card.effect.revealRadius) {
@@ -462,10 +465,10 @@ class HollowhearthApp {
   private state: GameState;
   private mode: BoardInteractionMode = { kind: 'move' };
   private inspectedExplorerId: string | null = null;
-  private logOpen = false;
   private marketOpen = false;
   private shrineOpen = false;
   private gearOpen = false;
+  private currentZoom = 1.0;
   private reducedMotion = false;
   private seed: string;
   private seedWasSpecified = false;
@@ -532,7 +535,12 @@ class HollowhearthApp {
           this.cancelSelection();
         }
       },
-      onHover: (payload) => this.renderHoverTip(payload)
+      onHover: (payload) => this.renderHoverTip(payload),
+      onZoomChange: (zoom) => {
+        this.currentZoom = zoom;
+        const readout = this.hudOverlay.querySelector('#zoom-readout');
+        if (readout) readout.textContent = `${zoom.toFixed(1)}x`;
+      }
     });
 
     new Phaser.Game({
@@ -555,8 +563,16 @@ class HollowhearthApp {
         this.cancelSelection();
       } else if (this.screen === 'game' && (ev.key === 'q' || ev.key === 'Q')) {
         this.boardScene.rotate(-1);
+        this.renderGameHud();
       } else if (this.screen === 'game' && (ev.key === 'e' || ev.key === 'E')) {
         this.boardScene.rotate(1);
+        this.renderGameHud();
+      } else if (this.screen === 'game' && (ev.key === '+' || ev.key === '=')) {
+        this.boardScene.setUserZoom(this.boardScene.getUserZoom() + 0.2);
+      } else if (this.screen === 'game' && (ev.key === '-' || ev.key === '_')) {
+        this.boardScene.setUserZoom(this.boardScene.getUserZoom() - 0.2);
+      } else if (this.screen === 'game' && ev.key === '0') {
+        this.boardScene.resetView();
       }
     });
 
@@ -572,6 +588,10 @@ class HollowhearthApp {
       getScreen: () => this.screen,
       getBoardScene: () => this.boardScene,
       getCenteringMetrics: () => this.boardScene.getCenteringMetrics(),
+      setZoom: (z: number) => this.boardScene.setUserZoom(z),
+      resetView: () => this.boardScene.resetView(),
+      getUserZoom: () => this.boardScene.getUserZoom(),
+      getTileScreenPosition: (coord: Coord) => this.boardScene.getTileScreenPosition(coord),
       startSinglePlayer: (explorerId?: string, seed?: string) => this.startSinglePlayerRun(explorerId, seed),
       setStateForVerification: (nextState: GameState) => {
         this.state = nextState;
@@ -752,9 +772,48 @@ class HollowhearthApp {
       } else if (ev.type === 'noise_created') {
         const coord = ev.data?.coord as Coord | undefined;
         if (coord) this.boardScene.playNoiseRing(coord);
+      } else if (ev.type === 'turn_started') {
+        const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
+        const gained = Number(ev.data?.arcs ?? 0);
+        if (coord) {
+          this.boardScene.focusOnCoord(coord);
+          if (gained > 0) {
+            this.boardScene.spawnFloatingLabel(coord, `+${gained} Arc`, '#f5d27a', 40);
+          }
+        }
+      } else if (ev.type === 'terrain_effect') {
+        const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
+        if (coord) {
+          if (Number(ev.data?.shield ?? 0) > 0) {
+            this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.shield} Shield`, '#79d9e8', 220);
+          } else if (Number(ev.data?.damage ?? 0) > 0) {
+            this.boardScene.spawnFloatingLabel(coord, `-${ev.data?.damage} Lava`, '#ff7752', 220);
+          } else if (Number(ev.data?.arcs ?? 0) > 0) {
+            this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.arcs} Arc`, '#f5d27a', 220);
+          } else if (Number(ev.data?.healed ?? 0) > 0) {
+            this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.healed} HP`, '#8de086', 220);
+          }
+        }
+      } else if (ev.type === 'discovery') {
+        const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
+        const out = String(ev.data?.outcome ?? '');
+        if (coord) {
+          if (out === 'arc_cache') this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.arcGain ?? 3} Arcs`, '#f5d27a');
+          else if (out === 'healing_herb') this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.healAmount ?? 3} HP`, '#8de086');
+          else if (out === 'trap') this.boardScene.spawnFloatingLabel(coord, `-${ev.data?.damage ?? 2} Trap`, '#ff6e5a');
+          else if (out === 'clue') {
+            this.boardScene.spawnFloatingLabel(coord, 'Lair Region Revealed!', '#f2c96b');
+            this.showToast('Clue found! The Beast lair region is revealed.', 'success');
+          }
+        }
       } else if (ev.type === 'arcs_full') {
+        const coord = getActiveExplorer(this.state)?.position;
+        if (coord) this.boardScene.spawnFloatingLabel(coord, 'Arcs full', '#e8c47a', 140);
         this.showToast('Arcs full', 'info');
       } else if (ev.type === 'explorer_rested' || ev.type === 'camp_heal') {
+        const coord = getActiveExplorer(this.state)?.position;
+        const healed = Number(ev.data?.healed ?? 2);
+        if (coord) this.boardScene.spawnFloatingLabel(coord, `+${healed} HP`, '#8de086', 80);
         this.showToast(ev.message, 'success');
       } else if (ev.type === 'market_purchase' || ev.type === 'shrine_used' || ev.type === 'relic_choice_picked' || ev.type === 'pet_acquired' || ev.type === 'pet_revived' || ev.type === 'pet_ability_unlocked' || ev.type === 'gear_equipped' || ev.type === 'gear_unequipped') {
         this.showToast(ev.message, 'success');
@@ -1637,19 +1696,43 @@ class HollowhearthApp {
       ? `<div class="code-tag"><span class="round-label">Room</span><span class="code-value">${escapeHtml(roomCode)}</span></div>`
       : `<div class="code-tag seed-tag" title="Shareable run seed"><span class="round-label">Seed</span><span class="code-value">${escapeHtml(this.state.seed)}</span></div>`;
 
+    const compass = getLairCompassDirection(this.state);
+    const rotDeg = this.boardScene ? this.boardScene.getRotation() * 90 : 0;
+    // Grid-north in isometric view points up-right (-45deg); add sector*45deg + camera rotation
+    const needleDeg = compass.sectorIndex * 45 - 45 + rotDeg;
+
     const topHudHtml = `
       <header class="top-hud">
         ${explorerCardHtml}
         <nav class="hud-roster-strip" aria-label="Explorers">
           <div class="round-tag">
             <span class="round-label">Round</span>
-            <span class="round-value">${this.state.round}</span>
+            <span class="round-value">${this.state.isSinglePlayer ? `${this.state.round}/${this.content.config.maxRounds}` : this.state.round}</span>
           </div>
           ${metaTagHtml}
           <div class="roster-items-grid">${rosterItemsHtml}</div>
         </nav>
         <div class="corner-actions">
-          <button type="button" class="corner-menu-btn" id="btn-toggle-log">Log</button>
+          <div class="lair-compass" id="lair-compass" title="General direction of the Beast's lair">
+            <div class="compass-dial" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 28 28" style="transform: rotate(${needleDeg}deg)">
+                <circle cx="14" cy="14" r="11.5" fill="none" stroke="#8b6b37" stroke-width="1.4" opacity="0.75"/>
+                <polygon points="14,3 17.5,14 14,12 10.5,14" fill="#f2c96b"/>
+                <polygon points="14,25 16.5,14 14,16 11.5,14" fill="#5e6a82"/>
+                <circle cx="14" cy="14" r="2" fill="#efe6d2"/>
+              </svg>
+            </div>
+            <div class="compass-meta">
+              <span class="compass-kicker">LAIR</span>
+              <span class="compass-dir">${escapeHtml(compass.label)}</span>
+            </div>
+          </div>
+          <div class="zoom-controls-pill" aria-label="Map Zoom Controls">
+            <button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom Out (-)" aria-label="Zoom Out">−</button>
+            <span class="zoom-readout num" id="zoom-readout">${this.currentZoom.toFixed(1)}x</span>
+            <button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom In (+)" aria-label="Zoom In">+</button>
+            <button type="button" class="zoom-btn zoom-reset-btn" id="btn-reset-view" title="Reset View (0)">RESET</button>
+          </div>
         </div>
       </header>
     `;
@@ -1944,36 +2027,6 @@ class HollowhearthApp {
         `
         : '';
 
-    const logDrawerHtml = this.logOpen
-      ? `
-        <aside class="log-drawer" aria-label="Event Log">
-          <div class="log-drawer-header">
-            <span class="log-drawer-title">Chronicle Log (${roomCode ? `Room ${escapeHtml(roomCode)}` : `Seed ${escapeHtml(this.state.seed)}`})</span>
-            <button type="button" class="log-close-btn" id="btn-close-log">Close</button>
-          </div>
-          <div class="log-drawer-body">
-            ${this.state.events
-              .slice(-30)
-              .reverse()
-              .map(
-                (ev) =>
-                  `<div class="log-entry"><span class="log-entry-round">R${ev.round}</span>${escapeHtml(ev.message)}</div>`
-              )
-              .join('')}
-          </div>
-          <div class="log-drawer-footer">
-            <button type="button" class="drawer-util-btn" id="btn-reduce-motion">${this.reducedMotion ? 'Motion: Off' : 'Motion: On'}</button>
-            <button type="button" class="drawer-util-btn" id="btn-recenter">Center</button>
-            ${
-              this.isSinglePlayer || isHost
-                ? `<button type="button" class="drawer-util-btn danger" id="btn-end-game">${this.isSinglePlayer ? 'Main Menu' : 'End Game'}</button>`
-                : ''
-            }
-          </div>
-        </aside>
-      `
-      : '';
-
     let endScreenHtml = '';
     if (this.state.status !== 'active') {
       if (this.hoverEl) this.hoverEl.style.display = 'none';
@@ -2100,7 +2153,6 @@ class HollowhearthApp {
       </div>
       ${rotateButtonsHtml}
       ${bottomHudHtml}
-      ${logDrawerHtml}
       ${marketPanelHtml}
       ${shrineModalHtml}
       ${relicModalHtml}
@@ -2130,10 +2182,24 @@ class HollowhearthApp {
 
     this.hudOverlay.querySelector('#btn-rotate-left')?.addEventListener('click', () => {
       this.boardScene.rotate(-1);
+      this.renderGameHud();
     });
 
     this.hudOverlay.querySelector('#btn-rotate-right')?.addEventListener('click', () => {
       this.boardScene.rotate(1);
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelector('#btn-zoom-in')?.addEventListener('click', () => {
+      this.boardScene.setUserZoom(this.boardScene.getUserZoom() + 0.2);
+    });
+
+    this.hudOverlay.querySelector('#btn-zoom-out')?.addEventListener('click', () => {
+      this.boardScene.setUserZoom(this.boardScene.getUserZoom() - 0.2);
+    });
+
+    this.hudOverlay.querySelector('#btn-reset-view')?.addEventListener('click', () => {
+      this.boardScene.resetView();
     });
 
     this.hudOverlay.querySelector('#btn-move')?.addEventListener('click', () => {
@@ -2227,33 +2293,12 @@ class HollowhearthApp {
       this.cancelSelection();
     });
 
-    this.hudOverlay.querySelector('#btn-toggle-log')?.addEventListener('click', () => {
-      this.logOpen = !this.logOpen;
-      this.renderGameHud();
-    });
-
-    this.hudOverlay.querySelector('#btn-close-log')?.addEventListener('click', () => {
-      this.logOpen = false;
-      this.renderGameHud();
-    });
-
-    this.hudOverlay.querySelector('#btn-reduce-motion')?.addEventListener('click', () => {
-      this.reducedMotion = !this.reducedMotion;
-      this.boardScene.setReducedMotion(this.reducedMotion);
-      this.renderGameHud();
-    });
-
-    this.hudOverlay.querySelector('#btn-recenter')?.addEventListener('click', () => {
-      this.boardScene.fitCameraToBoard();
-    });
-
     this.hudOverlay.querySelector('#btn-play-again')?.addEventListener('click', () => {
       this.screen = 'char_select';
       this.renderCharSelect();
     });
 
     const endGameHandler = () => {
-      this.logOpen = false;
       if (!this.isSinglePlayer && this.wsConnected && this.room) {
         this.sendWs({ type: 'end_game' });
       } else {
@@ -2261,7 +2306,6 @@ class HollowhearthApp {
         this.syncAll();
       }
     };
-    this.hudOverlay.querySelector('#btn-end-game')?.addEventListener('click', endGameHandler);
     this.hudOverlay.querySelector('#btn-end-game-modal')?.addEventListener('click', endGameHandler);
   }
 

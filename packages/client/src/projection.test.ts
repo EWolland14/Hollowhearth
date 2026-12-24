@@ -120,4 +120,40 @@ describe('Hollowhearth 4-Step Isometric Camera Rotation & Depth Sorting', () => 
       }
     }
   });
+
+  it('Section 8 Zoom: min (0.6x) and max (2.0x) clamp hold and screen-to-world tile picking lands on the exact tile at 0.6x, 1.0x, and 2.0x', () => {
+    const clampZoom = (z: number) => Math.max(0.6, Math.min(2.0, z));
+    expect(clampZoom(0.2)).toBe(0.6);
+    expect(clampZoom(0.6)).toBe(0.6);
+    expect(clampZoom(1.0)).toBe(1.0);
+    expect(clampZoom(2.0)).toBe(2.0);
+    expect(clampZoom(3.5)).toBe(2.0);
+
+    const baseZoom = 0.78;
+    const zoomLevels = [0.6, 1.0, 2.0];
+    const camCenterX = 120;
+    const camCenterY = 95;
+    const vw = 1920;
+    const vh = 1080;
+
+    for (const uz of zoomLevels) {
+      const effZoom = baseZoom * uz;
+      const worldViewX = camCenterX - vw / (2 * effZoom);
+      const worldViewY = camCenterY - vh / (2 * effZoom);
+
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const iso = gridToIso(x, y, 0, W, H, 0);
+          // Forward world -> screen
+          const sx = (iso.x - worldViewX) * effZoom;
+          const sy = (iso.y - worldViewY) * effZoom;
+          // Inverse screen -> world -> grid
+          const wx = worldViewX + sx / effZoom;
+          const wy = worldViewY + sy / effZoom;
+          const picked = isoToFlatGrid(wx, wy, W, H, 0);
+          expect(picked).toEqual({ x, y });
+        }
+      }
+    }
+  });
 });
