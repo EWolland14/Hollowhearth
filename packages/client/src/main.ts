@@ -761,7 +761,7 @@ class HollowhearthApp {
   }
 
   private renderHoverTip(payload: HoverPayload | null): void {
-    if (!payload || this.screen !== 'game') {
+    if (!payload || this.screen !== 'game' || this.state.status !== 'active') {
       if (this.hoverEl) this.hoverEl.style.display = 'none';
       return;
     }
@@ -1586,6 +1586,7 @@ class HollowhearthApp {
 
     let endScreenHtml = '';
     if (this.state.status !== 'active') {
+      if (this.hoverEl) this.hoverEl.style.display = 'none';
       const summary = computeRunScore(this.state);
       const unlockBlock =
         this.state.status === 'won' && this.lastRunUnlock

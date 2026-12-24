@@ -193,6 +193,14 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.handleHover(pointer);
     });
 
+    this.input.on('gameout', () => {
+      if (this.hoveredCoord) {
+        this.hoveredCoord = null;
+        this.redrawHighlights();
+      }
+      this.callbacks.onHover(null);
+    });
+
     this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
       const wasDrag = this.isDragging;
       this.isDragging = false;
