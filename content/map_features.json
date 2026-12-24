@@ -1,0 +1,39 @@
+{
+  "monsterNest": {
+    "maxPerMap": 1,
+    "maxHealth": 6,
+    "spawnIntervalRounds": 3,
+    "name": "Monster Nest"
+  },
+  "altar": {
+    "maxPerMap": 2,
+    "arcCost": 2,
+    "name": "Hollow Altar"
+  },
+  "well": {
+    "maxPerMap": 2,
+    "name": "Ancient Well"
+  },
+  "pressurePlate": {
+    "maxPerMap": 3,
+    "revealRadius": 3,
+    "name": "Pressure Plate"
+  },
+  "collapsingBridge": {
+    "maxPerMap": 2,
+    "becomesObstacle": "deep_water",
+    "name": "Collapsing Bridge"
+  },
+  "sporeField": {
+    "maxPerMap": 2,
+    "endTurnPoisonDamage": 1,
+    "rangedBonus": 1,
+    "name": "Spore Field"
+  },
+  "campOutpost": {
+    "maxPerMap": 1,
+    "minDistanceFromCamp": 4,
+    "healAmount": 2,
+    "name": "Camp Outpost"
+  }
+}

@@ -36,7 +36,9 @@ import type {
   MonsterState,
   MonumentState,
   ObjectiveId,
+  RunModifierId,
   RunScoreSummary,
+  StanceId,
   TileState,
   UnlockDef
 } from './types.js';
@@ -81,8 +83,13 @@ function cloneState(state: GameState): GameState {
     beast: {
       ...state.beast,
       position: { ...state.beast.position },
+      telegraphedTarget: state.beast.telegraphedTarget ? { ...state.beast.telegraphedTarget } : null,
+      telegraphedPhaseCoords: (state.beast.telegraphedPhaseCoords ?? []).map((c) => ({ ...c })),
       attackedByThisRound: (state.beast.attackedByThisRound ?? []).slice()
     },
+    monsterNest: state.monsterNest
+      ? { ...state.monsterNest, position: { ...state.monsterNest.position } }
+      : null,
     pet: state.pet ? { ...state.pet, position: { ...state.pet.position } } : null,
     marketStock: (state.marketStock ?? []).map((s) => ({ ...s })),
     pendingRelicChoice: state.pendingRelicChoice
@@ -95,7 +102,8 @@ function cloneState(state: GameState): GameState {
     events: state.events.slice(-180),
     stats: {
       ...state.stats,
-      biomesEntered: { ...state.stats.biomesEntered }
+      biomesEntered: { ...state.stats.biomesEntered },
+      stanceUses: { ...(state.stats.stanceUses ?? { standard: 0, brace: 0, sprint: 0 }) }
     }
   };
 }
@@ -153,6 +161,30 @@ export function computeRunScore(state: GameState): RunScoreSummary {
     score,
     formula: 'Score = rounds survived + monsters defeated + relics found + objectives completed'
   };
+}
+
+/** Stage 4 (Section 10): Selects a single matching retry hint line from /content/hints.json after a loss. */
+export function selectRetryHint(
+  state: GameState,
+  content: ContentBundle = loadContent()
+): string | null {
+  if (state.status !== 'lost') return null;
+  const anyKnockedOut = state.explorers.some((e) => e.knockedOut);
+  const usedAnyHealing =
+    state.stats.restCount > 0 ||
+    state.stats.healingSpringUses > 0 ||
+    state.stats.healTurns > 0 ||
+    state.stats.wellUses > 0;
+  if (anyKnockedOut && !usedAnyHealing) {
+    return content.hints.noHealingKo;
+  }
+  if (state.round >= content.config.maxRounds && state.beast.health > 0) {
+    return content.hints.beastAliveAtLimit;
+  }
+  if (state.stats.marketUpgrades === 0) {
+    return content.hints.noMarketUpgrade;
+  }
+  return content.hints.noHealingKo;
 }
 
 /** Returns the single item unlocked on a Win (or null on Loss or if all unlocks are already owned). */
@@ -290,11 +322,12 @@ function revealTerrainAround(
 ): void {
   const originTile = state.tiles[coordKey(origin)];
   const baseRadius = 1;
+  const thickFogActive = state.activeModifierId === 'thick_fog';
   const highBonus =
-    originTile && originTile.height >= content.config.highGroundLevel
+    !thickFogActive && originTile && originTile.height >= content.config.highGroundLevel
       ? content.config.highGroundRevealBonus
       : 0;
-  const radius = overrideRadius ?? baseRadius + highBonus;
+  const radius = thickFogActive ? 1 : (overrideRadius ?? baseRadius + highBonus);
 
   for (let dy = -radius; dy <= radius; dy++) {
     for (let dx = -radius; dx <= radius; dx++) {
@@ -627,6 +660,8 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
   explorer.usedRestThisTurn = false;
   explorer.usedMarketThisTurn = false;
   explorer.usedSpringThisTurn = false;
+  explorer.stance = 'standard';
+  explorer.movedThisTurn = false;
 
   // 7. Draw 2 earned cards (hand limit 6; extra cards discarded)
   drawCardsInternal(state, explorer, content.config.drawPerTurn, content, events);
@@ -787,6 +822,8 @@ export function createGame(options: {
   explorerIds?: string[];
   singlePlayer?: boolean;
   unlockedIds?: string[];
+  modifierId?: RunModifierId | null;
+  disableModifier?: boolean;
   content?: ContentBundle;
 }): GameState {
   const content = options.content ?? loadContent();
@@ -851,6 +888,8 @@ export function createGame(options: {
       usedRestThisTurn: false,
       usedMarketThisTurn: false,
       usedSpringThisTurn: false,
+      stance: 'standard',
+      movedThisTurn: false,
       cardUpgrades: {},
       scars: 0,
       weaponSlot: null,
@@ -896,8 +935,20 @@ export function createGame(options: {
       slowedNextTurn: 0,
       phase60Triggered: false,
       phase30Triggered: false,
+      endgameTriggered: false,
+      telegraphedTarget: null,
+      telegraphedDamage: 0,
+      telegraphedPhaseCoords: [],
       attackedByThisRound: []
     },
+    monsterNest: null,
+    activeModifierId: options.disableModifier
+      ? null
+      : options.modifierId !== undefined
+        ? options.modifierId
+        : content.lists.modifiers.length > 0
+          ? rng.pick(content.lists.modifiers).id
+          : null,
     pet: null,
     marketStock: [],
     marketLastRefreshRound: 1,
@@ -940,13 +991,32 @@ export function createGame(options: {
       arcsEarnedFromDrops: 0,
       firstMonsterFightRound: null,
       firstBeastMoveRound: null,
-      startingMonsterReachedRound: null
+      startingMonsterReachedRound: null,
+      stanceUses: { standard: 0, brace: 0, sprint: 0 },
+      gambleUses: 0,
+      ambushCount: 0,
+      pairCount: 0,
+      nestSpawns: 0,
+      altarUses: 0,
+      wellUses: 0
     }
   };
 
+  // Initialize Monster Nest entity from map feature if placed
+  const nestTile = Object.values(state.tiles).find((t) => t.feature === 'monster_nest');
+  if (nestTile) {
+    state.monsterNest = {
+      position: { x: nestTile.x, y: nestTile.y },
+      health: content.mapFeatures.monsterNest.maxHealth,
+      maxHealth: content.mapFeatures.monsterNest.maxHealth,
+      destroyed: false,
+      activeSpawnId: null
+    };
+  }
+
   state.marketStock = rollMarketStock(state, content);
 
-  // Spawn starting monsters: 2 revealed small monsters within 4 tiles of Camp, in DIFFERENT biomes (never on Market or Lair)
+  // Spawn starting monsters: 2 revealed small non-ambusher monsters within 4 tiles of Camp, in DIFFERENT biomes
   const targetStartCount = Math.min(content.config.startingMonstersCount, content.config.maxMonstersOnMap);
   const maxDist = content.config.startingMonsterMaxDistanceFromCamp;
   const nearWalkable = Object.values(state.tiles).filter(
@@ -970,8 +1040,9 @@ export function createGame(options: {
   for (let i = 0; i < Math.min(targetStartCount, availableBiomes.length); i++) {
     const bId = availableBiomes[i];
     const tile = withRng(state, (r) => r.pick(byBiome.get(bId)!));
-    const biomeMonsters = content.lists.monsters.filter((m) => m.biomeId === bId);
-    const monDef = withRng(state, (r) => r.pick(biomeMonsters));
+    const biomeMonsters = content.lists.monsters.filter((m) => m.biomeId === bId && !m.isAmbusher);
+    const pool = biomeMonsters.length > 0 ? biomeMonsters : content.lists.monsters.filter((m) => m.biomeId === bId);
+    const monDef = withRng(state, (r) => r.pick(pool));
     tile.revealed = true;
     tile.entered = true;
     tile.discoveryOutcome = null;
@@ -987,12 +1058,15 @@ export function createGame(options: {
       damageTag: monDef.damageTag,
       slowedNextTurn: 0,
       hidden: false,
+      ambushTriggered: false,
+      actedOnAmbushRound: null,
       noiseTarget: null,
       attackedByThisRound: []
     });
   }
 
   // Spawn dormant hidden monsters up to maxMonstersOnMap (2 starting + 2 hidden = 4 cap max!)
+  // Prefer placing at least 1 ambusher (Mire Spider / Ice Wraith) when matching biome tiles exist
   const remainingMonsterSlots = Math.max(0, content.config.maxMonstersOnMap - state.monsters.length);
   const hiddenCount = Math.min(content.config.hiddenMonstersCount, remainingMonsterSlots);
   const hiddenCandidates = withRng(state, (r) =>
@@ -1011,10 +1085,15 @@ export function createGame(options: {
     )
   );
   for (let i = 0; i < Math.min(hiddenCount, hiddenCandidates.length); i++) {
-    const tile = hiddenCandidates[i];
+    const tile =
+      i === 0
+        ? hiddenCandidates.find((t) => t.biome === 'overgrown_terraces' || t.biome === 'frozen_span') ?? hiddenCandidates[i]
+        : hiddenCandidates[i];
+    if (!tile || state.monsters.some((m) => sameCoord(m.position, tile))) continue;
     const biomeMonsters = content.lists.monsters.filter((m) => m.biomeId === tile.biome);
     if (biomeMonsters.length === 0) continue;
-    const monDef = withRng(state, (r) => r.pick(biomeMonsters));
+    const ambushChoice = i === 0 ? biomeMonsters.find((m) => m.isAmbusher) : undefined;
+    const monDef = ambushChoice ?? withRng(state, (r) => r.pick(biomeMonsters));
     state.monsters.push({
       id: allocId(state, 'hidden_mon'),
       defId: monDef.id,
@@ -1027,9 +1106,33 @@ export function createGame(options: {
       damageTag: monDef.damageTag,
       slowedNextTurn: 0,
       hidden: true,
+      ambushTriggered: false,
+      actedOnAmbushRound: null,
       noiseTarget: null,
       attackedByThisRound: []
     });
+  }
+
+  // Stage 4 (Section 4): Mark configured number of face-down tiles as Discovery Gamble tiles
+  if (content.gambles.tilesPerMap > 0 && content.gambles.options.length > 0) {
+    const gambleCandidates = withRng(state, (r) =>
+      r.shuffle(
+        Object.values(state.tiles).filter(
+          (t) =>
+            !t.isCamp &&
+            !t.isBeastLair &&
+            !t.revealed &&
+            !t.entered &&
+            !t.obstacle &&
+            !t.feature &&
+            !isStructureTile(t) &&
+            !state.monsters.some((m) => sameCoord(m.position, t))
+        )
+      )
+    );
+    for (const gt of gambleCandidates.slice(0, content.gambles.tilesPerMap)) {
+      gt.gambleId = withRng(state, (r) => r.pick(content.gambles.options).id);
+    }
   }
 
   const initEvents: GameEvent[] = [];
@@ -1231,6 +1334,65 @@ export function resolveDiscovery(
   }
 }
 
+/** Stage 4 (Section 1): Choose turn stance (Standard, Brace, Sprint) before moving. Free, lasts 1 turn. */
+export function chooseStance(
+  state: GameState,
+  explorerId: string,
+  stanceId: StanceId,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
+  }
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) {
+    return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  }
+  if (active.knockedOut) {
+    return { ok: false, state: next, events, error: 'Knocked-out explorers cannot choose a stance.' };
+  }
+  if (active.movedThisTurn) {
+    return { ok: false, state: next, events, error: 'Choose your stance before moving.' };
+  }
+  const newDef = content.stances.get(stanceId);
+  if (!newDef) {
+    return { ok: false, state: next, events, error: `Unknown stance: ${stanceId}` };
+  }
+  const prevDef = content.stances.get(active.stance);
+  if (prevDef) {
+    if (prevDef.shieldBonus > 0) {
+      active.shield = Math.max(0, active.shield - prevDef.shieldBonus);
+    }
+    if (prevDef.speedBonus > 0) {
+      active.tempSpeedBonusThisTurn = Math.max(0, active.tempSpeedBonusThisTurn - prevDef.speedBonus);
+      active.speedRemaining = Math.max(0, active.speedRemaining - prevDef.speedBonus);
+    }
+    if (prevDef.blocksMove && !newDef.blocksMove) {
+      active.speedRemaining = getExplorerEffectiveSpeed(next, active, content) + active.tempSpeedBonusThisTurn;
+    }
+  }
+
+  active.stance = stanceId;
+  if (newDef.shieldBonus > 0) {
+    active.shield += newDef.shieldBonus;
+  }
+  if (newDef.speedBonus > 0) {
+    active.tempSpeedBonusThisTurn += newDef.speedBonus;
+    active.speedRemaining += newDef.speedBonus;
+  }
+  if (newDef.blocksMove) {
+    active.speedRemaining = 0;
+  }
+
+  emitEvent(next, events, 'stance_selected', `${active.name} adopted ${newDef.name} stance.`, {
+    actorId: active.id,
+    data: { stance: stanceId, badge: newDef.badge, coord: { ...active.position } }
+  });
+  return { ok: true, state: next, events };
+}
+
 /**
  * Pure 1-step cardinal move for the active explorer.
  * Phase A.2: Adjacency reveals terrain only (high ground reveals +2 tiles farther); entering triggers discovery once.
@@ -1239,7 +1401,8 @@ export function moveExplorer(
   state: GameState,
   explorerId: string,
   target: Coord,
-  content: ContentBundle = loadContent()
+  content: ContentBundle = loadContent(),
+  options?: { confirmGamble?: boolean }
 ): ActionResult {
   const next = cloneState(state);
   const events: GameEvent[] = [];
@@ -1253,6 +1416,10 @@ export function moveExplorer(
   if (active.knockedOut) {
     return { ok: false, state: next, events, error: 'Knocked-out explorers cannot move.' };
   }
+  const stanceDef = content.stances.get(active.stance);
+  if (stanceDef?.blocksMove) {
+    return { ok: false, state: next, events, error: 'Brace stance prevents movement this turn.' };
+  }
   if (target.x < 0 || target.x >= next.width || target.y < 0 || target.y >= next.height) {
     return { ok: false, state: next, events, error: 'Target tile is out of bounds.' };
   }
@@ -1264,6 +1431,9 @@ export function moveExplorer(
   }
   if (isTileOccupiedByEnemy(next, target)) {
     return { ok: false, state: next, events, error: 'Cannot move onto a tile occupied by an enemy.' };
+  }
+  if (!toTile.entered && toTile.gambleId && !options?.confirmGamble) {
+    return { ok: false, state: next, events, error: 'Confirm gamble odds before entering this tile.' };
   }
 
   const stepCheck = canStepBetweenTiles(fromTile, toTile, content);
@@ -1281,9 +1451,26 @@ export function moveExplorer(
     };
   }
   active.speedRemaining -= stepCheck.moveCost;
+  active.movedThisTurn = true;
 
   const prevExplorerPos = { ...active.position };
   active.position = { ...target };
+
+  // Stage 4 (Section 6): Collapsing Bridge — collapses into water right after one crossing!
+  if (fromTile.feature === 'collapsing_bridge' && !fromTile.bridgeCollapsed) {
+    fromTile.bridgeCollapsed = true;
+    fromTile.crossing = null;
+    fromTile.feature = null;
+    fromTile.obstacle = content.mapFeatures.collapsingBridge.becomesObstacle;
+    emitEvent(next, events, 'bridge_collapsed', 'The Collapsing Bridge gave way into deep water!', {
+      actorId: active.id,
+      data: { coord: { x: fromTile.x, y: fromTile.y } }
+    });
+  }
+  if (toTile.feature === 'collapsing_bridge' && !toTile.bridgeCollapsed) {
+    toTile.bridgeSteppedOn = true;
+  }
+
   if (toTile.biome !== 'camp') {
     next.stats.biomesEntered[toTile.biome] = (next.stats.biomesEntered[toTile.biome] ?? 0) + 1;
   }
@@ -1324,16 +1511,55 @@ export function moveExplorer(
   }
   revealTerrainAround(next, target, active.id, content, events);
 
-  // Stage 2 (Section 4): Stepping onto the Watchtower automatically reveals every tile within 3 tiles for the rest of the run
+  // Stage 2 (Section 4) + Stage 4 Thick Fog check: Stepping onto Watchtower reveals 3 tiles unless Thick Fog is active
   if (toTile.feature === 'watchtower' && !next.watchtowerActivated) {
     next.watchtowerActivated = true;
     next.stats.watchtowerUses += 1;
-    const radius = content.structures.watchtowerRevealRadius;
-    revealTerrainAround(next, target, active.id, content, events, radius);
-    emitEvent(next, events, 'watchtower_activated', `${active.name} climbed the Watchtower and revealed all tiles within ${radius} spaces!`, {
-      actorId: active.id,
-      data: { coord: { ...target }, radius }
-    });
+    if (next.activeModifierId === 'thick_fog') {
+      emitEvent(next, events, 'watchtower_activated', 'Thick Fog shrouds the Watchtower. Nothing is revealed.', {
+        actorId: active.id,
+        data: { coord: { ...target }, radius: 0, blockedByModifier: 'thick_fog' }
+      });
+    } else {
+      const radius = content.structures.watchtowerRevealRadius;
+      revealTerrainAround(next, target, active.id, content, events, radius);
+      emitEvent(next, events, 'watchtower_activated', `${active.name} climbed the Watchtower and revealed all tiles within ${radius} spaces!`, {
+        actorId: active.id,
+        data: { coord: { ...target }, radius }
+      });
+    }
+  }
+
+  // Stage 4 (Section 6): Pressure Plate reveals 1 hidden monster within 3 tiles
+  if (toTile.feature === 'pressure_plate' && !toTile.featureUsed) {
+    toTile.featureUsed = true;
+    const radius = content.mapFeatures.pressurePlate.revealRadius;
+    const hiddenNearby = next.monsters
+      .filter((m) => m.hidden && manhattanDistance(m.position, target) <= radius)
+      .sort((a, b) => manhattanDistance(a.position, target) - manhattanDistance(b.position, target))[0];
+    if (hiddenNearby) {
+      hiddenNearby.hidden = false;
+      const mt = next.tiles[coordKey(hiddenNearby.position)];
+      if (mt && !mt.revealed) {
+        mt.revealed = true;
+        next.stats.tilesRevealed += 1;
+      }
+      emitEvent(
+        next,
+        events,
+        'pressure_plate_triggered',
+        `Pressure Plate triggered! ${hiddenNearby.name} revealed nearby!`,
+        {
+          actorId: active.id,
+          data: { coord: { ...target }, monsterId: hiddenNearby.id, monsterCoord: { ...hiddenNearby.position } }
+        }
+      );
+    } else {
+      emitEvent(next, events, 'pressure_plate_triggered', 'Pressure Plate clicked, but no hidden monster was nearby.', {
+        actorId: active.id,
+        data: { coord: { ...target } }
+      });
+    }
   }
 
   // Check Relic Site round objective when stepping onto a revealed relic site
@@ -1341,10 +1567,43 @@ export function moveExplorer(
     tryCompleteObjective(next, 'reach_relic_site', active, content, events);
   }
 
-  // Trigger discovery ONCE on first entry
+  // Trigger discovery OR gamble ONCE on first entry
   if (!toTile.entered) {
     toTile.entered = true;
-    if (toTile.isBeastLair) {
+    if (toTile.gambleId) {
+      const gambleOpt = content.gambles.options.find((o) => o.id === toTile.gambleId) ?? content.gambles.options[0];
+      toTile.gambleId = null;
+      next.stats.gambleUses += 1;
+      const roll = withRng(next, (r) => r.next());
+      const won = roll < gambleOpt.winChance;
+      const eff = won ? gambleOpt.winEffect : gambleOpt.loseEffect;
+      let summary = '';
+      if (eff.arcs && eff.arcs > 0) {
+        const gained = addArcs(next, active, eff.arcs, content, false);
+        summary = `Gamble won! +${gained} Arcs`;
+      } else if (eff.heal && eff.heal > 0) {
+        const healed = healExplorerHealth(active, eff.heal);
+        summary = `Gamble won! +${healed} HP`;
+      } else if (eff.grantEarnedCard) {
+        const pool = getAvailableEarnedCardsForExplorer(next, active, content);
+        if (pool.length > 0 && active.earnedCardIds.length < content.config.maxEarnedCards) {
+          const picked = withRng(next, (r) => r.pick(pool));
+          active.earnedCardIds.push(picked.id);
+          active.deck.push({ instanceId: allocId(next, 'earned'), cardId: picked.id });
+          summary = `Gamble won! Gained ${picked.name}`;
+        } else {
+          const gained = addArcs(next, active, content.config.earnedOverflowArcs, content, false);
+          summary = `Gamble won! +${gained} Arcs`;
+        }
+      } else if (eff.damage && eff.damage > 0) {
+        const dealt = applyDamageToExplorer(next, active, eff.damage, { ignoresShield: true, source: gambleOpt.name }, events);
+        summary = `Gamble lost! -${dealt} HP`;
+      }
+      emitEvent(next, events, 'gamble_resolved', summary || `${gambleOpt.name} resolved.`, {
+        actorId: active.id,
+        data: { coord: { ...target }, gambleId: gambleOpt.id, won, summary }
+      });
+    } else if (toTile.isBeastLair) {
       toTile.discoveryOutcome = 'beast_lair';
       next.beast.awakened = true;
       next.beast.awakenedOnRound = next.round;
@@ -1387,8 +1646,13 @@ export function moveExplorerAlongPath(
   state: GameState,
   explorerId: string,
   destination: Coord,
-  content: ContentBundle = loadContent()
+  content: ContentBundle = loadContent(),
+  options?: { confirmGamble?: boolean }
 ): ActionResult {
+  const active = getActiveExplorer(state);
+  if (active && active.id === explorerId && content.stances.get(active.stance)?.blocksMove) {
+    return { ok: false, state: cloneState(state), events: [], error: 'Brace stance prevents movement this turn.' };
+  }
   const reachable = getReachableTiles(state, explorerId, content);
   const info = reachable.get(coordKey(destination));
   if (!info || info.path.length === 0) {
@@ -1398,8 +1662,17 @@ export function moveExplorerAlongPath(
   let curState = state;
   const allEvents: GameEvent[] = [];
   for (const step of info.path) {
-    const wasUnentered = !curState.tiles[coordKey(step)]?.entered;
-    const res = moveExplorer(curState, explorerId, step, content);
+    const stepTile = curState.tiles[coordKey(step)];
+    const wasUnentered = !stepTile?.entered;
+    if (wasUnentered && stepTile?.gambleId && !options?.confirmGamble) {
+      return {
+        ok: false,
+        state: curState,
+        events: allEvents,
+        error: 'Confirm gamble odds before entering this tile.'
+      };
+    }
+    const res = moveExplorer(curState, explorerId, step, content, options);
     allEvents.push(...res.events);
     if (!res.ok) {
       return { ok: allEvents.length > 0, state: curState, events: allEvents, error: res.error };
@@ -1422,7 +1695,7 @@ export function getCardUpgradeBonus(
   };
 }
 
-/** Computes effective Bow Shot / Piercing Shot range (base + upgrade + Long Bow relic). */
+/** Computes effective Bow Shot / Piercing Shot range (base + upgrade + Long Bow relic + Spore Field + Keen Eyes). */
 export function getBowRange(
   state: GameState,
   explorer: ExplorerState,
@@ -1433,7 +1706,10 @@ export function getBowRange(
   const highBonus = tile && tile.height >= content.config.highGroundLevel ? content.config.highGroundBowRangeBonus : 0;
   const relicBonus = getRelicPassiveBonus(explorer, 'bow_shot_bonus_range', content);
   const upg = getCardUpgradeBonus(explorer, cardDef.id);
-  return cardDef.range + highBonus + relicBonus + upg.rangeBonus;
+  const sporeBonus = tile?.feature === 'spore_field' ? content.mapFeatures.sporeField.rangedBonus : 0;
+  const keenBonus =
+    state.activeModifierId === 'keen_eyes' ? (content.modifiers.get('keen_eyes')?.rangedBonus ?? 1) : 0;
+  return cardDef.range + highBonus + relicBonus + upg.rangeBonus + sporeBonus + keenBonus;
 }
 
 /** Validates whether an explorer can legally build a Monument on `targetCoord`. */
@@ -1514,11 +1790,11 @@ function triggerNoiseAt(
   }
 }
 
-/** Phase C.4: Checks and triggers Beast 60% (24 HP) cracks and 30% (12 HP) summon once each per game. */
+/** Phase C.4 + Stage 4: Checks Beast 60% (telegraphed cracks), 30% (summon), and Endgame Moment (<= 20 HP). */
 function checkBeastPhases(state: GameState, content: ContentBundle, events: GameEvent[]): void {
   if (state.beast.health <= 0) return;
 
-  // Phase 60% (24 Health): crack 3 random tiles within 2 tiles of the Beast
+  // Phase 60% (24 Health): telegraph cracks on 3 random tiles within 2 tiles of the Beast (crack at start of next round!)
   if (!state.beast.phase60Triggered && state.beast.health <= content.beast.phase60Threshold) {
     state.beast.phase60Triggered = true;
     const candidates = Object.values(state.tiles).filter(
@@ -1531,20 +1807,35 @@ function checkBeastPhases(state: GameState, content: ContentBundle, events: Game
     const chosen = withRng(state, (r) => r.shuffle(candidates)).slice(0, content.beast.phase60CrackCount);
     const crackedCoords: Coord[] = [];
     for (const tile of chosen) {
-      tile.cracked = true;
       if (!tile.revealed) {
         tile.revealed = true;
         state.stats.tilesRevealed += 1;
       }
       crackedCoords.push({ x: tile.x, y: tile.y });
     }
+    state.beast.telegraphedPhaseCoords = crackedCoords;
     emitEvent(state, events, 'beast_phase', content.beast.phase60Line, {
       actorId: state.beast.id,
       data: {
         phase: 60,
         beastName: state.beast.name,
         announcement: content.beast.phase60Line,
-        crackedCoords
+        crackedCoords,
+        telegraphed: true
+      }
+    });
+  }
+
+  // Stage 4 (Section 9): Endgame Moment — once per run when Beast drops to <= 20 HP
+  if (!state.beast.endgameTriggered && state.beast.health <= content.beast.endgameThreshold) {
+    state.beast.endgameTriggered = true;
+    emitEvent(state, events, 'beast_endgame', content.beast.endgameLine, {
+      actorId: state.beast.id,
+      data: {
+        beastName: state.beast.name,
+        line: content.beast.endgameLine,
+        zoom: content.beast.endgameZoom,
+        durationMs: content.beast.endgameDurationMs
       }
     });
   }
@@ -1633,6 +1924,31 @@ function dealDamageToEnemyTarget(
       ? (content.pet.secondAbility.bonusAttackDamage ?? 0)
       : 0;
   const effectiveAmount = amount + weaponBonus + petDmgBonus;
+
+  if (target.targetNest) {
+    if (!state.monsterNest || state.monsterNest.destroyed) return;
+    state.monsterNest.health = Math.max(0, state.monsterNest.health - effectiveAmount);
+    emitEvent(
+      state,
+      events,
+      'nest_damaged',
+      `${attacker.name} dealt ${effectiveAmount} damage to Monster Nest (${state.monsterNest.health}/${state.monsterNest.maxHealth} HP).`,
+      {
+        actorId: attacker.id,
+        data: { damage: effectiveAmount, remainingHealth: state.monsterNest.health, coord: { ...state.monsterNest.position } }
+      }
+    );
+    if (state.monsterNest.health === 0) {
+      state.monsterNest.destroyed = true;
+      const nt = state.tiles[coordKey(state.monsterNest.position)];
+      if (nt) nt.featureUsed = true;
+      emitEvent(state, events, 'nest_destroyed', `${attacker.name} destroyed the Monster Nest! No more spawns.`, {
+        actorId: attacker.id,
+        data: { coord: { ...state.monsterNest.position } }
+      });
+    }
+    return;
+  }
 
   if (target.targetBeast) {
     // Formation check on Beast (multiplayer only)
@@ -1773,11 +2089,20 @@ function isValidEnemyTarget(
   target: ActionTarget | undefined,
   content: ContentBundle
 ): { ok: true } | { ok: false; error: string } {
-  if (!target || (!target.targetBeast && !target.monsterId)) {
+  if (!target || (!target.targetBeast && !target.monsterId && !target.targetNest)) {
     return { ok: false, error: 'Select a valid enemy target.' };
   }
   let targetPos: Coord | null = null;
-  if (target.targetBeast) {
+  if (target.targetNest) {
+    if (!state.monsterNest || state.monsterNest.destroyed) {
+      return { ok: false, error: 'Monster Nest is already destroyed.' };
+    }
+    const nt = state.tiles[coordKey(state.monsterNest.position)];
+    if (!nt?.revealed) {
+      return { ok: false, error: 'Monster Nest is not yet revealed.' };
+    }
+    targetPos = state.monsterNest.position;
+  } else if (target.targetBeast) {
     if (!state.beast.awakened || state.beast.health <= 0) {
       return { ok: false, error: 'The Beast is not awakened.' };
     }
@@ -1790,8 +2115,14 @@ function isValidEnemyTarget(
   if (!targetPos) return { ok: false, error: 'Invalid target.' };
 
   const upg = getCardUpgradeBonus(explorer, cardDef.id);
+  const keenBonus =
+    state.activeModifierId === 'keen_eyes' ? (content.modifiers.get('keen_eyes')?.rangedBonus ?? 1) : 0;
+  const standTile = state.tiles[coordKey(explorer.position)];
+  const sporeRangedBonus =
+    standTile?.feature === 'spore_field' ? content.mapFeatures.sporeField.rangedBonus : 0;
+
   if (cardDef.targeting === 'reach_line') {
-    const effectiveRange = cardDef.range + upg.rangeBonus;
+    const effectiveRange = cardDef.range + upg.rangeBonus + keenBonus;
     const okLine = sameCoord(explorer.position, targetPos) || isInStraightLine(explorer.position, targetPos, effectiveRange);
     if (!okLine) {
       return { ok: false, error: `Target must be in a straight line within ${effectiveRange} tiles.` };
@@ -1804,7 +2135,7 @@ function isValidEnemyTarget(
   if (cardDef.targeting === 'line_enemy') {
     const effectiveRange = cardDef.effect.isBowShot
       ? getBowRange(state, explorer, cardDef, content)
-      : cardDef.range + upg.rangeBonus;
+      : cardDef.range + upg.rangeBonus + sporeRangedBonus + keenBonus;
     const okLine = sameCoord(explorer.position, targetPos) || isInStraightLine(explorer.position, targetPos, effectiveRange);
     if (!okLine) {
       return { ok: false, error: `Target must be in a straight line within ${effectiveRange} tiles.` };
@@ -1850,6 +2181,18 @@ export function playCard(
   const cardDef = content.cards.get(cardInst.cardId);
   if (!cardDef) {
     return { ok: false, state: next, events, error: `Unknown card definition: ${cardInst.cardId}` };
+  }
+  const stanceDef = content.stances.get(active.stance);
+  const isAttackCard = Boolean(
+    cardDef.effect.damage ||
+      cardDef.effect.aoeAdjacent ||
+      cardDef.targeting === 'adjacent_enemy' ||
+      cardDef.targeting === 'reach_line' ||
+      cardDef.targeting === 'line_enemy' ||
+      cardDef.targeting === 'all_adjacent_enemies'
+  );
+  if (stanceDef?.blocksAttack && isAttackCard) {
+    return { ok: false, state: next, events, error: 'Sprint stance prevents attacks this turn.' };
   }
   if (active.arcs < cardDef.arcCost) {
     return {
@@ -2089,6 +2432,9 @@ export function basicStrike(
   if (active.usedBasicStrikeThisTurn) {
     return { ok: false, state: next, events, error: 'Basic Strike has already been used this turn.' };
   }
+  if (content.stances.get(active.stance)?.blocksAttack) {
+    return { ok: false, state: next, events, error: 'Sprint stance prevents attacks this turn.' };
+  }
 
   const pseudoCard: CardDef = {
     id: 'basic_strike',
@@ -2262,6 +2608,17 @@ export function activateWatchtower(
   if (!sameCoord(active.position, next.watchtowerPosition)) {
     return { ok: false, state: next, events, error: 'Stand on the Watchtower tile to survey the Hollow.' };
   }
+  if (next.activeModifierId === 'thick_fog') {
+    if (!next.watchtowerActivated) {
+      next.watchtowerActivated = true;
+      next.stats.watchtowerUses += 1;
+    }
+    emitEvent(next, events, 'watchtower_activated', 'Thick Fog shrouds the Watchtower. Nothing is revealed.', {
+      actorId: active.id,
+      data: { radius: 0, coord: { ...next.watchtowerPosition }, blockedByModifier: 'thick_fog' }
+    });
+    return { ok: true, state: next, events };
+  }
   const radius = content.structures.watchtowerRevealRadius;
   revealTerrainAround(next, next.watchtowerPosition, active.id, content, events, radius);
   if (!next.watchtowerActivated) {
@@ -2271,6 +2628,79 @@ export function activateWatchtower(
   emitEvent(next, events, 'watchtower_activated', `${active.name} surveyed ${radius} tiles around the Watchtower.`, {
     actorId: active.id,
     data: { radius, coord: { ...next.watchtowerPosition } }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Stage 4 (Section 6): Altar — spend 2 Arcs to gain 1 random earned card from the pool (once per run per Altar). */
+export function useAltar(
+  state: GameState,
+  explorerId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') return { ok: false, state: next, events, error: 'Game has already ended.' };
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  const tile = next.tiles[coordKey(active.position)];
+  if (!tile || tile.feature !== 'altar') {
+    return { ok: false, state: next, events, error: 'Stand on an Altar tile to make an offering.' };
+  }
+  if (tile.featureUsed) {
+    return { ok: false, state: next, events, error: 'This Altar has already been used.' };
+  }
+  const cost = content.mapFeatures.altar.arcCost;
+  if (active.arcs < cost) {
+    return { ok: false, state: next, events, error: `Not enough Arcs (Altar requires ${cost} Arcs).` };
+  }
+  active.arcs -= cost;
+  tile.featureUsed = true;
+  next.stats.altarUses += 1;
+
+  const pool = getAvailableEarnedCardsForExplorer(next, active, content);
+  if (pool.length > 0 && active.earnedCardIds.length < content.config.maxEarnedCards) {
+    const picked = withRng(next, (r) => r.pick(pool));
+    active.earnedCardIds.push(picked.id);
+    active.deck.push({ instanceId: allocId(next, 'earned'), cardId: picked.id });
+    emitEvent(next, events, 'altar_used', `${active.name} offered ${cost} Arcs at the Altar and gained ${picked.name}!`, {
+      actorId: active.id,
+      data: { cardId: picked.id, coord: { ...active.position } }
+    });
+  } else {
+    const gained = addArcs(next, active, content.config.earnedOverflowArcs, content, false);
+    emitEvent(next, events, 'altar_used', `${active.name} offered ${cost} Arcs at the Altar (hand full, refunded +${gained} Arcs).`, {
+      actorId: active.id,
+      data: { overflowArcs: gained, coord: { ...active.position } }
+    });
+  }
+  return { ok: true, state: next, events };
+}
+
+/** Stage 4 (Section 6): Well — heal to full Health (once per run per Well). */
+export function useWell(
+  state: GameState,
+  explorerId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') return { ok: false, state: next, events, error: 'Game has already ended.' };
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  const tile = next.tiles[coordKey(active.position)];
+  if (!tile || tile.feature !== 'well') {
+    return { ok: false, state: next, events, error: 'Stand on a Well tile to drink.' };
+  }
+  if (tile.featureUsed) {
+    return { ok: false, state: next, events, error: 'This Well has already been used.' };
+  }
+  tile.featureUsed = true;
+  next.stats.wellUses += 1;
+  const healed = healExplorerHealth(active, active.maxHealth);
+  emitEvent(next, events, 'well_used', `${active.name} drank from the Ancient Well and restored full Health (+${healed} HP)!`, {
+    actorId: active.id,
+    data: { healed, coord: { ...active.position } }
   });
   return { ok: true, state: next, events };
 }
@@ -2602,6 +3032,11 @@ export function getValidCardTargets(
         out.push({ targetBeast: true });
       }
     }
+    if (state.monsterNest && !state.monsterNest.destroyed) {
+      if (isValidEnemyTarget(state, explorer, cardDef, { targetNest: true }, content).ok) {
+        out.push({ targetNest: true });
+      }
+    }
     for (const m of state.monsters) {
       if (!m.hidden && isValidEnemyTarget(state, explorer, cardDef, { monsterId: m.id }, content).ok) {
         out.push({ monsterId: m.id });
@@ -2893,6 +3328,11 @@ function runMonstersTurnInternal(state: GameState, content: ContentBundle, event
 
   for (const monster of state.monsters) {
     if (monster.hidden) continue;
+    // Skip monsters that already performed their Ambush free attack on this same round
+    if (monster.actedOnAmbushRound === state.round) {
+      monster.actedOnAmbushRound = null;
+      continue;
+    }
     const living = getLivingExplorers(state);
     if (living.length === 0) break;
 
@@ -2911,19 +3351,41 @@ function runMonstersTurnInternal(state: GameState, content: ContentBundle, event
           state.stats.startingMonsterReachedRound = state.round;
         }
 
+        // Stage 4 (Section 5): Monster Pairs — two adjacent Frost Wolves each deal +1 damage ("Pack +1")
+        const def = content.monsters.get(monster.defId);
+        let packBonus = 0;
+        if (def?.packBonusDamage && def.packBonusDamage > 0) {
+          const hasAdjacentPackMate = state.monsters.some(
+            (other) =>
+              other.id !== monster.id &&
+              !other.hidden &&
+              other.defId === monster.defId &&
+              manhattanDistance(other.position, monster.position) === 1
+          );
+          if (hasAdjacentPackMate) {
+            packBonus = def.packBonusDamage;
+            state.stats.pairCount += 1;
+          }
+        }
+
         const dealt = applyDamageToExplorer(
           state,
           adjTarget,
-          monster.attack,
+          monster.attack + packBonus,
           { ignoresShield: false, source: monster.name },
           events
         );
-        emitEvent(state, events, 'monster_attack', `${monster.name} attacked ${adjTarget.name} for ${dealt} damage.`, {
-          actorId: monster.id,
-          data: { targetExplorerId: adjTarget.id, damage: dealt, coord: { ...adjTarget.position } }
-        });
+        emitEvent(
+          state,
+          events,
+          'monster_attack',
+          `${monster.name} attacked ${adjTarget.name} for ${dealt} damage${packBonus > 0 ? ` (Pack +${packBonus})` : ''}.`,
+          {
+            actorId: monster.id,
+            data: { targetExplorerId: adjTarget.id, damage: dealt, packBonus, coord: { ...adjTarget.position } }
+          }
+        );
 
-        const def = content.monsters.get(monster.defId);
         if (!adjTarget.knockedOut && def?.onHitEffect) {
           if (def.onHitEffect.kind === 'slow' || def.onHitEffect.kind === 'web') {
             adjTarget.speedPenaltyNextTurn += def.onHitEffect.amount;
@@ -2973,9 +3435,98 @@ export function runBeastTurn(state: GameState, content: ContentBundle = loadCont
   return { ok: true, state: next, events };
 }
 
+function resolvePendingBeastTelegraphs(
+  state: GameState,
+  content: ContentBundle,
+  events: GameEvent[]
+): void {
+  if (state.status !== 'active' || state.beast.health <= 0) return;
+
+  // Resolve telegraphed Phase 60 cracks at start of next round
+  if (state.beast.telegraphedPhaseCoords && state.beast.telegraphedPhaseCoords.length > 0) {
+    const resolvedCoords: Coord[] = [];
+    for (const c of state.beast.telegraphedPhaseCoords) {
+      const t = state.tiles[coordKey(c)];
+      if (t) {
+        t.cracked = true;
+        resolvedCoords.push({ x: c.x, y: c.y });
+      }
+    }
+    state.beast.telegraphedPhaseCoords = [];
+    emitEvent(state, events, 'beast_telegraph_resolved', 'The ground shattered beneath the Beast!', {
+      actorId: state.beast.id,
+      data: { crackedCoords: resolvedCoords }
+    });
+  }
+
+  // Resolve telegraphed Beast strike against any explorer STILL on the telegraphed red tile
+  if (state.beast.telegraphedTarget) {
+    const targetCoord = { ...state.beast.telegraphedTarget };
+    const dmgAmt = state.beast.telegraphedDamage;
+    state.beast.telegraphedTarget = null;
+    state.beast.telegraphedDamage = 0;
+
+    const victims = getLivingExplorers(state).filter((e) => sameCoord(e.position, targetCoord));
+    if (victims.length === 0) {
+      emitEvent(
+        state,
+        events,
+        'beast_telegraph_resolved',
+        `${state.beast.name}'s strike smashed empty ground!`,
+        { actorId: state.beast.id, data: { coord: targetCoord, dodged: true } }
+      );
+    } else {
+      for (const victim of victims) {
+        const dealt = applyDamageToExplorer(
+          state,
+          victim,
+          dmgAmt,
+          { ignoresShield: false, source: state.beast.name },
+          events
+        );
+        emitEvent(
+          state,
+          events,
+          'beast_attack',
+          `${state.beast.name}'s telegraphed strike hit ${victim.name} for ${dealt} damage!`,
+          {
+            actorId: state.beast.id,
+            data: { targetExplorerId: victim.id, damage: dealt, coord: { ...victim.position } }
+          }
+        );
+        // Phase 4.3: Scars — if the Beast deals >= 6 damage in a single hit, lower max Health by 1 (never below 6)
+        if (dealt >= content.config.scarDamageThreshold) {
+          victim.scars += 1;
+          state.stats.scarsTaken += 1;
+          victim.maxHealth = Math.max(
+            content.config.scarMinMaxHealth,
+            victim.maxHealth - content.config.scarMaxHealthPenalty
+          );
+          victim.health = Math.min(victim.health, victim.maxHealth);
+          emitEvent(
+            state,
+            events,
+            'explorer_scarred',
+            `${victim.name} suffered a Scar! Max Health lowered to ${victim.maxHealth}.`,
+            { actorId: victim.id, data: { scars: victim.scars, maxHealth: victim.maxHealth } }
+          );
+        }
+        if (state.pet && !state.pet.knockedOut && state.pet.ownerId === victim.id) {
+          damagePet(state, 2, state.beast.name, events);
+        }
+        if (state.status !== 'active') return;
+      }
+    }
+  }
+}
+
 function runBeastTurnInternal(state: GameState, content: ContentBundle, events: GameEvent[]): void {
   if (state.status !== 'active') return;
   if (!state.beast.awakened || state.beast.health <= 0) return;
+
+  // Stage 4 (Section 2): Resolve any pending telegraphed strike/phase from the previous round first
+  resolvePendingBeastTelegraphs(state, content, events);
+  if (state.status !== 'active') return;
 
   const living = getLivingExplorers(state);
   if (living.length === 0) return;
@@ -3009,7 +3560,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     }
   }
 
-  // Attack lowest-HP adjacent living explorer (tiebreak nearest)
+  // Stage 4 (Section 2): Telegraph strike 1 round ahead on lowest-HP adjacent explorer's tile!
   const adjTarget = getLivingExplorers(state)
     .filter((e) => manhattanDistance(state.beast.position, e.position) <= 1)
     .sort(
@@ -3020,40 +3571,21 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     )[0];
 
   if (adjTarget) {
-    // Section 5: After round 15, the Beast gains +1 damage each round
     const enrageBonus =
       Math.max(0, state.round - content.config.beastEnrageStartRound) * content.config.beastEnrageDamagePerRound;
     const effectiveBeastAttack = state.beast.attack + enrageBonus;
-    const dealt = applyDamageToExplorer(
+    state.beast.telegraphedTarget = { ...adjTarget.position };
+    state.beast.telegraphedDamage = effectiveBeastAttack;
+    emitEvent(
       state,
-      adjTarget,
-      effectiveBeastAttack,
-      { ignoresShield: false, source: state.beast.name },
-      events
+      events,
+      'beast_telegraph',
+      `${state.beast.name} raises its claw over ${adjTarget.name}'s tile (${effectiveBeastAttack} dmg next round)!`,
+      {
+        actorId: state.beast.id,
+        data: { coord: { ...adjTarget.position }, damage: effectiveBeastAttack, targetExplorerId: adjTarget.id }
+      }
     );
-    emitEvent(state, events, 'beast_attack', `${state.beast.name} struck ${adjTarget.name} for ${dealt} damage!`, {
-      actorId: state.beast.id,
-      data: { targetExplorerId: adjTarget.id, damage: dealt, coord: { ...adjTarget.position } }
-    });
-    // Phase 4.3: Scars — if the Beast deals >= 6 damage in a single hit, lower max Health by 1 (never below 6)
-    if (dealt >= content.config.scarDamageThreshold) {
-      adjTarget.scars += 1;
-      state.stats.scarsTaken += 1;
-      adjTarget.maxHealth = Math.max(content.config.scarMinMaxHealth, adjTarget.maxHealth - content.config.scarMaxHealthPenalty);
-      adjTarget.health = Math.min(adjTarget.health, adjTarget.maxHealth);
-      emitEvent(
-        state,
-        events,
-        'explorer_scarred',
-        `${adjTarget.name} suffered a Scar! Max Health lowered to ${adjTarget.maxHealth}.`,
-        { actorId: adjTarget.id, data: { scars: adjTarget.scars, maxHealth: adjTarget.maxHealth } }
-      );
-    }
-    // Companion pet adjacent to the Beast can take splash damage (knocked out if HP hits 0)
-    if (state.pet && !state.pet.knockedOut && state.pet.ownerId === adjTarget.id) {
-      damagePet(state, 2, state.beast.name, events);
-    }
-    if (state.status !== 'active') return;
   }
 
   if (state.beast.health <= content.beast.roarThreshold && state.beast.health > 0) {
@@ -3089,14 +3621,88 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
 
   const finishing = getActiveExplorer(next);
   if (finishing) {
+    // Record stance usage
+    next.stats.stanceUses[finishing.stance] = (next.stats.stanceUses[finishing.stance] ?? 0) + 1;
+
+    const finishTile = next.tiles[coordKey(finishing.position)];
     // Phase 2.2: Camp heals any explorer standing on it for 2 Health at the end of their turn (always free)
     if (!finishing.knockedOut && sameCoord(finishing.position, next.campPosition)) {
       const campHealed = healExplorerHealth(finishing, content.config.campHealAmount);
       if (campHealed > 0) {
         emitEvent(next, events, 'camp_heal', `${finishing.name} recovered +${campHealed} Health by the Campfire.`, {
           actorId: finishing.id,
-          data: { healed: campHealed }
+          data: { healed: campHealed, coord: { ...finishing.position } }
         });
+      }
+    }
+    // Stage 4 (Section 6): Camp Outpost heals 2 Health at end of turn (like Camp, sells nothing)
+    if (!finishing.knockedOut && finishTile?.feature === 'camp_outpost') {
+      const outpostHealed = healExplorerHealth(finishing, content.mapFeatures.campOutpost.healAmount);
+      if (outpostHealed > 0) {
+        emitEvent(next, events, 'outpost_heal', `${finishing.name} recovered +${outpostHealed} Health at Camp Outpost.`, {
+          actorId: finishing.id,
+          data: { healed: outpostHealed, coord: { ...finishing.position } }
+        });
+      }
+    }
+    // Stage 4 (Section 6): Spore Field deals 1 poison damage when ending turn on it
+    if (!finishing.knockedOut && finishTile?.feature === 'spore_field') {
+      const sporeDmg = applyDamageToExplorer(
+        next,
+        finishing,
+        content.mapFeatures.sporeField.endTurnPoisonDamage,
+        { ignoresShield: true, source: 'Spore Field' },
+        events
+      );
+      if (sporeDmg > 0) {
+        emitEvent(next, events, 'spore_poison', `${finishing.name} took ${sporeDmg} poison damage from the Spore Field!`, {
+          actorId: finishing.id,
+          data: { damage: sporeDmg, coord: { ...finishing.position } }
+        });
+      }
+    }
+    // Stage 4 (Section 3): Ambushers (Mire Spider, Ice Wraith) stay hidden until explorer ends turn adjacent -> 1 free attack + "Ambush!"
+    if (!finishing.knockedOut && next.status === 'active') {
+      for (const mon of next.monsters) {
+        if (!mon.hidden || mon.ambushTriggered) continue;
+        const mDef = content.monsters.get(mon.defId);
+        if (!mDef?.isAmbusher) continue;
+        if (manhattanDistance(mon.position, finishing.position) === 1) {
+          mon.hidden = false;
+          mon.ambushTriggered = true;
+          mon.actedOnAmbushRound = next.round;
+          const mt = next.tiles[coordKey(mon.position)];
+          if (mt && !mt.revealed) {
+            mt.revealed = true;
+            next.stats.tilesRevealed += 1;
+          }
+          next.stats.ambushCount += 1;
+          const dealt = applyDamageToExplorer(
+            next,
+            finishing,
+            mon.attack,
+            { ignoresShield: false, source: `${mon.name} Ambush` },
+            events
+          );
+          if (!finishing.knockedOut && mDef.onHitEffect) {
+            if (mDef.onHitEffect.kind === 'slow' || mDef.onHitEffect.kind === 'web') {
+              finishing.speedPenaltyNextTurn += mDef.onHitEffect.amount;
+            } else if (mDef.onHitEffect.kind === 'poison') {
+              finishing.poisonRounds = Math.max(finishing.poisonRounds, mDef.onHitEffect.durationRounds);
+            }
+          }
+          emitEvent(next, events, 'monster_ambush', `Ambush! ${mon.name} struck ${finishing.name} for ${dealt} damage!`, {
+            actorId: mon.id,
+            data: {
+              monsterId: mon.id,
+              targetExplorerId: finishing.id,
+              damage: dealt,
+              coord: { ...mon.position },
+              targetCoord: { ...finishing.position }
+            }
+          });
+          if (next.status !== 'active') return { ok: true, state: next, events };
+        }
       }
     }
     finishing.tempSpeedBonusThisTurn = 0;
@@ -3157,6 +3763,95 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
   }
 
   next.round += 1;
+
+  // Stage 4 (Section 8): Hungry Beast modifier wakes the Beast at Round 3 even if no explorer entered its lair
+  if (next.activeModifierId === 'hungry_beast' && !next.beast.awakened) {
+    const wakeRound = content.modifiers.get('hungry_beast')?.wakeRound ?? 3;
+    if (next.round >= wakeRound) {
+      next.beast.awakened = true;
+      next.beast.awakenedOnRound = next.round;
+      const lairT = next.tiles[coordKey(next.beast.position)];
+      if (lairT && !lairT.revealed) {
+        lairT.revealed = true;
+        next.stats.tilesRevealed += 1;
+      }
+      emitEvent(
+        next,
+        events,
+        'beast_awakened',
+        `Hungry Beast awakens on Round ${next.round} and begins hunting!`,
+        {
+          actorId: next.beast.id,
+          data: {
+            coord: { ...next.beast.position },
+            beastName: next.beast.name,
+            introLine: content.beast.introLine
+          }
+        }
+      );
+    }
+  }
+
+  // Stage 4 (Section 6): Monster Nest spawns 1 small monster next to it every 3 rounds while none of its spawns is alive
+  if (
+    next.monsterNest &&
+    !next.monsterNest.destroyed &&
+    next.round % content.mapFeatures.monsterNest.spawnIntervalRounds === 0
+  ) {
+    const spawnStillAlive =
+      next.monsterNest.activeSpawnId !== null &&
+      next.monsters.some((m) => m.id === next.monsterNest!.activeSpawnId);
+    if (!spawnStillAlive && next.monsters.length < content.config.maxMonstersOnMap) {
+      const nestTile = next.tiles[coordKey(next.monsterNest.position)];
+      const spawnBiome: BiomeId = nestTile && nestTile.biome !== 'camp' ? nestTile.biome : 'overgrown_terraces';
+      const adjOpen = getCardinalNeighbors(next.monsterNest.position, next.width, next.height)
+        .map((c) => next.tiles[coordKey(c)])
+        .filter(
+          (t): t is TileState =>
+            Boolean(t) &&
+            !t.isCamp &&
+            !t.isBeastLair &&
+            !t.monument &&
+            !isObstacleBlockingMovement(t, content) &&
+            !isTileOccupiedByEnemy(next, t) &&
+            !isTileOccupiedByExplorer(next, t)
+        );
+      const biomeMobs = content.lists.monsters.filter((m) => m.biomeId === spawnBiome && !m.isAmbusher);
+      const mobPool = biomeMobs.length > 0 ? biomeMobs : content.lists.monsters.filter((m) => m.biomeId === spawnBiome);
+      if (adjOpen.length > 0 && mobPool.length > 0) {
+        const spawnTile = withRng(next, (r) => r.pick(adjOpen));
+        const monDef = withRng(next, (r) => r.pick(mobPool));
+        const spawned: MonsterState = {
+          id: allocId(next, 'nest_mon'),
+          defId: monDef.id,
+          name: monDef.name,
+          biomeId: monDef.biomeId,
+          position: { x: spawnTile.x, y: spawnTile.y },
+          health: monDef.maxHealth,
+          maxHealth: monDef.maxHealth,
+          attack: monDef.attack,
+          damageTag: monDef.damageTag,
+          slowedNextTurn: 0,
+          hidden: false,
+          ambushTriggered: false,
+          actedOnAmbushRound: null,
+          noiseTarget: null,
+          attackedByThisRound: []
+        };
+        next.monsters.push(spawned);
+        next.monsterNest.activeSpawnId = spawned.id;
+        next.stats.nestSpawns += 1;
+        if (!spawnTile.revealed) {
+          spawnTile.revealed = true;
+          next.stats.tilesRevealed += 1;
+        }
+        emitEvent(next, events, 'nest_spawned', `Monster Nest spawned a ${spawned.name}!`, {
+          actorId: spawned.id,
+          data: { coord: { x: spawnTile.x, y: spawnTile.y }, monsterId: spawned.id }
+        });
+      }
+    }
+  }
 
   // Phase 3.1: Refresh Market stock every 3 rounds (Rounds 4, 7, 10, ...)
   if (next.round - next.marketLastRefreshRound >= content.config.marketRefreshInterval) {

@@ -12,6 +12,7 @@ import {
   basicStrike,
   buyMarketItem,
   chooseRelicCard,
+  chooseStance,
   computeRunScore,
   computeWinUnlock,
   coordKey,
@@ -28,23 +29,29 @@ import {
   moveExplorerAlongPath,
   playCard,
   restExplorer,
+  selectRetryHint,
   unequipGearSlot,
   upgradeCardAtMarket,
+  useAltar,
   useHealingSpring,
   useShrine,
+  useWell,
   type ActionTarget,
   type CardDef,
   type ContentBundle,
   type Coord,
   type ExplorerDef,
   type ExplorerState,
+  type GambleOptionDef,
   type GameEvent,
   type GameState,
   type GearSlot,
+  type StanceId,
   type UnlockDef
 } from '@hollowhearth/engine';
 import { IsometricBoardScene, type BoardInteractionMode, type HoverPayload } from './boardScene.js';
 import { getCardArtPath } from './cardArt.js';
+import { SoundManager } from './sound.js';
 import './styles.css';
 
 type Screen = 'start' | 'char_select' | 'lobby' | 'game';
@@ -498,6 +505,13 @@ class HollowhearthApp {
   private beastBanner: { title: string; line: string } | null = null;
   private beastBannerTimer: number | null = null;
 
+  // Stage 4 state: Sound, Settings modal, Run-Start Modifier card, Gamble confirm box, Altar modal
+  private sound = new SoundManager();
+  private settingsOpen = false;
+  private modifierCardVisible = false;
+  private pendingGambleConfirm: { coord: Coord; option: GambleOptionDef } | null = null;
+  private altarOpen = false;
+
   // Authoritative WebSocket private multiplayer state
   private ws: WebSocket | null = null;
   private wsConnected = false;
@@ -602,12 +616,29 @@ class HollowhearthApp {
       getState: () => this.state,
       getScreen: () => this.screen,
       getBoardScene: () => this.boardScene,
+      getSoundManager: () => this.sound,
       getCenteringMetrics: () => this.boardScene.getCenteringMetrics(),
       setZoom: (z: number) => this.boardScene.setUserZoom(z),
+      animateZoomTo: (z: number, ms?: number) => this.boardScene.animateZoomTo(z, ms),
       resetView: () => this.boardScene.resetView(),
       getUserZoom: () => this.boardScene.getUserZoom(),
       getTileScreenPosition: (coord: Coord) => this.boardScene.getTileScreenPosition(coord),
       startSinglePlayer: (explorerId?: string, seed?: string) => this.startSinglePlayerRun(explorerId, seed),
+      dismissModifierCard: () => {
+        this.modifierCardVisible = false;
+        this.renderGameHud();
+      },
+      openGambleConfirm: (coord: Coord, gambleId?: string) => {
+        const opt =
+          (gambleId ? this.content.gambles.options.find((o) => o.id === gambleId) : null) ??
+          this.content.gambles.options[0];
+        this.pendingGambleConfirm = { coord, option: opt };
+        this.renderGameHud();
+      },
+      openAltarModal: () => {
+        this.altarOpen = true;
+        this.renderGameHud();
+      },
       setStateForVerification: (nextState: GameState) => {
         this.state = nextState;
         this.runFinishedRecorded = false;
@@ -646,8 +677,11 @@ class HollowhearthApp {
     this.lastRunIsNewBest = false;
     this.lastRunUnlock = null;
     this.beastBanner = null;
+    this.pendingGambleConfirm = null;
+    this.altarOpen = false;
     this.mode = { kind: 'move' };
     this.state = this.createSinglePlayerState(nextSeed, chosenId);
+    this.modifierCardVisible = Boolean(this.state.activeModifierId);
     this.inspectedExplorerId = getActiveExplorer(this.state).id;
     this.screen = 'game';
     this.syncAll();
@@ -793,19 +827,92 @@ class HollowhearthApp {
         if (coord) {
           this.boardScene.focusOnCoord(coord);
           if (gained > 0) {
+            this.sound.play('arc_gain');
             this.boardScene.spawnFloatingLabel(coord, `+${gained} Arc`, '#f5d27a', 40);
           }
         }
+      } else if (ev.type === 'card_played') {
+        this.sound.play('card_played');
+      } else if (ev.type === 'monster_moved' || ev.type === 'beast_moved') {
+        this.sound.play('monster_move');
+      } else if (ev.type === 'monster_attack') {
+        this.sound.play('hit');
+        const coord = ev.data?.coord as Coord | undefined;
+        const dmg = Number(ev.data?.damage ?? 0);
+        const packBonus = Number(ev.data?.packBonus ?? 0);
+        if (coord) {
+          if (packBonus > 0) {
+            this.boardScene.spawnFloatingLabel(coord, `Pack +${packBonus}`, '#9ee3ff', 0);
+          }
+          if (dmg > 0) {
+            this.boardScene.spawnFloatingLabel(coord, `-${dmg} HP`, '#ff6e5a', packBonus > 0 ? 220 : 40);
+          } else {
+            this.sound.play('miss_or_block');
+            this.boardScene.spawnFloatingLabel(coord, 'Blocked', '#8ac4ff', 40);
+          }
+        }
+      } else if (ev.type === 'monster_ambush') {
+        this.sound.play('monster_ambush');
+        const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
+        const targetCoord = (ev.data?.targetCoord as Coord | undefined) ?? coord;
+        const dmg = Number(ev.data?.damage ?? 0);
+        if (coord) this.boardScene.spawnFloatingLabel(coord, 'Ambush!', '#ff4d4d', 0);
+        if (targetCoord && dmg > 0) this.boardScene.spawnFloatingLabel(targetCoord, `-${dmg} HP`, '#ff8a6b', 220);
+        this.showToast(ev.message, 'error');
+      } else if (ev.type === 'gamble_resolved') {
+        this.sound.play('gamble_result');
+        const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
+        const won = Boolean(ev.data?.won);
+        const summary = String(ev.data?.summary ?? ev.message);
+        if (coord) this.boardScene.spawnFloatingLabel(coord, summary, won ? '#9be884' : '#ff6e5a', 40);
+        this.showToast(summary, won ? 'success' : 'error');
+      } else if (ev.type === 'beast_telegraph') {
+        this.sound.play('beast_phase');
+        this.showToast(ev.message, 'error');
+      } else if (ev.type === 'beast_telegraph_resolved') {
+        if (ev.data?.dodged) {
+          this.sound.play('miss_or_block');
+          this.showToast(ev.message, 'success');
+        }
+      } else if (ev.type === 'beast_endgame') {
+        this.sound.play('beast_phase');
+        const zoom = Number(ev.data?.zoom ?? this.content.beast.endgameZoom);
+        const dur = Number(ev.data?.durationMs ?? this.content.beast.endgameDurationMs);
+        const line = String(ev.data?.line ?? this.content.beast.endgameLine);
+        const beastName = String(ev.data?.beastName ?? this.state.beast.name);
+        this.boardScene.animateZoomTo(zoom, dur);
+        this.showBeastBanner(beastName, line, 6500);
+      } else if (ev.type === 'altar_used' || ev.type === 'well_used' || ev.type === 'outpost_heal') {
+        this.sound.play(ev.type === 'altar_used' ? 'arc_gain' : 'heal');
+        const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
+        if (coord && ev.type === 'well_used') {
+          this.boardScene.spawnFloatingLabel(coord, 'Full Health!', '#74f0e4', 40);
+        } else if (coord && ev.type === 'outpost_heal') {
+          this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.healed ?? 2} HP`, '#8de086', 40);
+        }
+        this.showToast(ev.message, 'success');
+      } else if (ev.type === 'pressure_plate_triggered' || ev.type === 'bridge_collapsed' || ev.type === 'spore_poison' || ev.type === 'nest_spawned' || ev.type === 'nest_destroyed') {
+        if (ev.type === 'spore_poison') this.sound.play('hit');
+        else if (ev.type === 'nest_spawned') this.sound.play('monster_move');
+        this.showToast(ev.message, ev.type === 'spore_poison' || ev.type === 'nest_spawned' ? 'error' : 'info');
+      } else if (ev.type === 'stance_selected') {
+        this.sound.play('card_played');
       } else if (ev.type === 'terrain_effect') {
         const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
         if (coord) {
-          if (Number(ev.data?.shield ?? 0) > 0) {
+          if (ev.data?.blocked) {
+            this.sound.play('miss_or_block');
+          } else if (Number(ev.data?.shield ?? 0) > 0) {
+            this.sound.play('miss_or_block');
             this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.shield} Shield`, '#79d9e8', 220);
           } else if (Number(ev.data?.damage ?? 0) > 0) {
+            this.sound.play('hit');
             this.boardScene.spawnFloatingLabel(coord, `-${ev.data?.damage} Lava`, '#ff7752', 220);
           } else if (Number(ev.data?.arcs ?? 0) > 0) {
+            this.sound.play('arc_gain');
             this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.arcs} Arc`, '#f5d27a', 220);
           } else if (Number(ev.data?.healed ?? 0) > 0) {
+            this.sound.play('heal');
             this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.healed} HP`, '#8de086', 220);
           }
         }
@@ -813,10 +920,16 @@ class HollowhearthApp {
         const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
         const out = String(ev.data?.outcome ?? '');
         if (coord) {
-          if (out === 'arc_cache') this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.arcGain ?? 3} Arcs`, '#f5d27a');
-          else if (out === 'healing_herb') this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.healAmount ?? 3} HP`, '#8de086');
-          else if (out === 'trap') this.boardScene.spawnFloatingLabel(coord, `-${ev.data?.damage ?? 2} Trap`, '#ff6e5a');
-          else if (out === 'clue') {
+          if (out === 'arc_cache') {
+            this.sound.play('arc_gain');
+            this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.arcGain ?? 3} Arcs`, '#f5d27a');
+          } else if (out === 'healing_herb') {
+            this.sound.play('heal');
+            this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.healAmount ?? 3} HP`, '#8de086');
+          } else if (out === 'trap') {
+            this.sound.play('hit');
+            this.boardScene.spawnFloatingLabel(coord, `-${ev.data?.damage ?? 2} Trap`, '#ff6e5a');
+          } else if (out === 'clue') {
             this.boardScene.spawnFloatingLabel(coord, 'Lair Region Revealed!', '#f2c96b');
             this.showToast('Clue found! The Beast lair region is revealed.', 'success');
           }
@@ -826,11 +939,17 @@ class HollowhearthApp {
         if (coord) this.boardScene.spawnFloatingLabel(coord, 'Arcs full', '#e8c47a', 140);
         this.showToast('Arcs full', 'info');
       } else if (ev.type === 'explorer_rested' || ev.type === 'camp_heal') {
+        this.sound.play('heal');
         const coord = getActiveExplorer(this.state)?.position;
         const healed = Number(ev.data?.healed ?? 2);
         if (coord) this.boardScene.spawnFloatingLabel(coord, `+${healed} HP`, '#8de086', 80);
         this.showToast(ev.message, 'success');
       } else if (ev.type === 'card_upgraded' || ev.type === 'healing_spring_used' || ev.type === 'pet_den_used' || ev.type === 'watchtower_activated' || ev.type === 'market_purchase' || ev.type === 'shrine_used' || ev.type === 'relic_choice_picked' || ev.type === 'pet_acquired' || ev.type === 'pet_revived' || ev.type === 'pet_ability_unlocked' || ev.type === 'gear_equipped' || ev.type === 'gear_unequipped') {
+        if (ev.type === 'pet_acquired' || ev.type === 'pet_revived' || ev.type === 'pet_ability_unlocked' || ev.type === 'pet_den_used') {
+          this.sound.play('pet_action');
+        } else if (ev.type === 'healing_spring_used') {
+          this.sound.play('heal');
+        }
         const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
         if (coord && ev.type === 'healing_spring_used') {
           this.boardScene.spawnFloatingLabel(coord, `+${ev.data?.healed ?? 4} HP Spring`, '#7ef7dc');
@@ -841,24 +960,28 @@ class HollowhearthApp {
         }
         this.showToast(ev.message, 'success');
       } else if (ev.type === 'explorer_scarred' || ev.type === 'pet_knocked_out') {
+        this.sound.play('hit');
         this.showToast(ev.message, 'error');
       } else if (ev.type === 'ember_tide_warning') {
         this.showToast('Ember Tide warning: an edge tile turns to lava next round!', 'info');
       } else if (ev.type === 'ember_tide_strike') {
         this.showToast('Ember Tide struck an edge tile!', 'error');
       } else if (ev.type === 'objective_completed') {
+        this.sound.play('arc_gain');
         this.showToast('Objective complete (+1 Arc)', 'success');
       } else if (ev.type === 'beast_awakened') {
+        this.sound.play('beast_phase');
         const beastName = String(ev.data?.beastName ?? this.state.beast.name);
         const introLine = String(ev.data?.introLine ?? this.content.beast.introLine);
         this.showBeastBanner(beastName, introLine, 6000);
       } else if (ev.type === 'beast_phase') {
+        this.sound.play('beast_phase');
         const phase = Number(ev.data?.phase ?? 60);
         const beastName = String(ev.data?.beastName ?? this.state.beast.name);
         const line = String(ev.data?.announcement ?? ev.message);
         this.showBeastBanner(`${beastName} — Phase ${phase}%`, line, 5600);
         const crackedCoords = ev.data?.crackedCoords as Coord[] | undefined;
-        if (crackedCoords && crackedCoords.length > 0) {
+        if (crackedCoords && crackedCoords.length > 0 && !ev.data?.telegraphed) {
           this.boardScene.playBeastCrackFx(crackedCoords);
         }
       }
@@ -916,7 +1039,8 @@ class HollowhearthApp {
 
   private dispatchAction(
     action:
-      | { kind: 'move'; coord: Coord }
+      | { kind: 'move'; coord: Coord; confirmGamble?: boolean }
+      | { kind: 'choose_stance'; stanceId: StanceId }
       | { kind: 'play_card'; cardInstanceId: string; target?: ActionTarget }
       | { kind: 'basic_attack'; target: ActionTarget }
       | { kind: 'rest' }
@@ -925,6 +1049,8 @@ class HollowhearthApp {
       | { kind: 'use_healing_spring' }
       | { kind: 'adopt_pet' }
       | { kind: 'activate_watchtower' }
+      | { kind: 'use_altar' }
+      | { kind: 'use_well' }
       | { kind: 'use_shrine'; choiceId: string }
       | { kind: 'choose_relic'; cardId: string }
       | { kind: 'equip_gear'; cardId: string; slot: GearSlot }
@@ -950,8 +1076,35 @@ class HollowhearthApp {
     const active = getActiveExplorer(this.state);
     const prevPos = { ...active.position };
 
+    if (action.kind === 'choose_stance') {
+      const res = chooseStance(this.state, active.id, action.stanceId, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Cannot change stance right now.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'use_altar') {
+      const res = useAltar(this.state, active.id, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Cannot use Altar.');
+      this.state = res.state;
+      this.altarOpen = false;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'use_well') {
+      const res = useWell(this.state, active.id, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Cannot use Well.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
     if (action.kind === 'move') {
-      const res = moveExplorerAlongPath(this.state, active.id, action.coord, this.content);
+      const res = moveExplorerAlongPath(this.state, active.id, action.coord, this.content, {
+        confirmGamble: action.confirmGamble
+      });
       if (!res.ok) return this.showToast(res.error ?? 'Not enough Speed.');
       this.state = res.state;
       const movedExp = getActiveExplorer(this.state);
@@ -960,6 +1113,7 @@ class HollowhearthApp {
       if (stoodTile?.feature === 'healing_spring') this.springOpen = true;
       if (stoodTile?.feature === 'pet_den') this.petDenOpen = true;
       if (stoodTile?.feature === 'watchtower') this.watchtowerOpen = true;
+      if (stoodTile?.feature === 'altar' && !stoodTile.featureUsed) this.altarOpen = true;
       if (stoodTile?.feature === 'shrine' && !stoodTile.shrineUsed) this.shrineOpen = true;
       this.handleRunEndIfNeeded();
       this.syncAll();
@@ -1092,8 +1246,9 @@ class HollowhearthApp {
     events: GameState['events'],
     colorHex?: string
   ): void {
-    const dmgEvents = events.filter((e) => e.type === 'monster_damaged' || e.type === 'beast_damaged');
+    const dmgEvents = events.filter((e) => e.type === 'monster_damaged' || e.type === 'beast_damaged' || e.type === 'nest_damaged');
     if (dmgEvents.length > 0) {
+      this.sound.play('hit');
       for (const dmgEv of dmgEvents) {
         const dmgNum = typeof dmgEv.data?.damage === 'number' ? `-${dmgEv.data.damage}` : undefined;
         const formBonus = typeof dmgEv.data?.formationBonus === 'number' ? dmgEv.data.formationBonus : 0;
@@ -1175,6 +1330,18 @@ class HollowhearthApp {
         }
       }
       return;
+    }
+
+    // Stage 4 (Section 4): If stepping onto an adjacent unentered gamble tile, show the confirm box with odds!
+    const destTile = this.state.tiles[coordKey(coord)];
+    if (destTile && !destTile.entered && destTile.gambleId && manhattanDistance(active.position, coord) === 1) {
+      const opt =
+        this.content.gambles.options.find((o) => o.id === destTile.gambleId) ?? this.content.gambles.options[0];
+      if (opt) {
+        this.pendingGambleConfirm = { coord, option: opt };
+        this.renderGameHud();
+        return;
+      }
     }
 
     this.dispatchAction({ kind: 'move', coord });
@@ -1705,9 +1872,23 @@ class HollowhearthApp {
     const isHost = Boolean(this.room ? this.room.hostPlayerId === this.myPlayerId : true);
 
     const inspectedLive = this.state.explorers.find((e) => e.id === inspectedDef.id);
+    const inspectedStanceDef = this.content.stances.get(inspectedLive?.stance ?? 'standard');
+    const isInspectingActive = inspectedLive?.id === active.id;
     const weaponName = inspectedLive?.weaponSlot ? (this.content.cards.get(inspectedLive.weaponSlot)?.name ?? inspectedLive.weaponSlot) : 'Empty';
     const charmName = inspectedLive?.charmSlot ? (this.content.cards.get(inspectedLive.charmSlot)?.name ?? inspectedLive.charmSlot) : 'Empty';
     const petForInspected = this.state.pet && this.state.pet.ownerId === inspectedDef.id ? this.state.pet : null;
+
+    const stanceButtonsHtml =
+      isInspectingActive && this.state.status === 'active'
+        ? `<div class="stance-picker-row" role="group" aria-label="Turn Stance">
+            <span class="stance-picker-label">STANCE</span>
+            ${this.content.lists.stances
+              .map(
+                (st) => `<button type="button" class="stance-btn ${active.stance === st.id ? 'is-active' : ''}" data-pick-stance="${escapeHtml(st.id)}" ${active.movedThisTurn ? 'disabled' : ''} title="${escapeHtml(st.description)}">${escapeHtml(st.name.toUpperCase())}</button>`
+              )
+              .join('')}
+          </div>`
+        : '';
 
     const explorerCardHtml = `
       <section class="explorer-card" aria-label="Explorer Details">
@@ -1716,6 +1897,11 @@ class HollowhearthApp {
             <img class="explorer-mini-portrait" src="/assets/chars/${escapeHtml(inspectedDef.spriteId)}_card.jpg" alt="${escapeHtml(inspectedDef.fullName)}" style="border-color:${escapeHtml(inspectedDef.accentColor)}" />
             <span class="explorer-name">${escapeHtml(inspectedDef.name)}</span>
             <span class="explorer-role">${escapeHtml(inspectedDef.role)}</span>
+            ${
+              inspectedStanceDef
+                ? `<span class="stance-badge-pill stance-${escapeHtml(inspectedStanceDef.id)}" id="explorer-stance-badge" title="${escapeHtml(inspectedStanceDef.description)}">${escapeHtml(inspectedStanceDef.badge)}</span>`
+                : ''
+            }
           </div>
           <div class="explorer-stat-row">
             <span class="stat-chip">${iconHeart()}<span>HP ${inspectedSnap.hp}/${inspectedSnap.maxHp}</span></span>
@@ -1726,6 +1912,7 @@ class HollowhearthApp {
           </div>
         </div>
         <div class="explorer-card-flavor">${escapeHtml(inspectedDef.flavorText)}</div>
+        ${stanceButtonsHtml}
         <div class="explorer-gear-strip">
           <button type="button" class="gear-slot-chip" id="btn-open-gear" title="Equip earned cards into Weapon (+1 dmg) or Charm (+1 Shield)">
             <span>WEAPON: <strong>${escapeHtml(weaponName)}</strong></span>
@@ -1817,6 +2004,7 @@ class HollowhearthApp {
             <span class="zoom-readout num" id="zoom-readout">${this.currentZoom.toFixed(1)}x</span>
             <button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom In (+)" aria-label="Zoom In">+</button>
             <button type="button" class="zoom-btn zoom-reset-btn" id="btn-reset-view" title="Reset View (0)">RESET</button>
+            <button type="button" class="zoom-btn zoom-reset-btn" id="btn-open-settings" title="Settings & Sound" aria-label="Settings">${this.sound.isEnabled() ? 'SFX ON' : 'SFX OFF'}</button>
           </div>
         </div>
       </header>
@@ -1986,6 +2174,8 @@ class HollowhearthApp {
       active.position.x === this.state.watchtowerPosition.x && active.position.y === this.state.watchtowerPosition.y;
     const activeTile = this.state.tiles[coordKey(active.position)];
     const onUnusedShrine = activeTile?.feature === 'shrine' && !activeTile.shrineUsed;
+    const onUnusedAltar = activeTile?.feature === 'altar' && !activeTile.featureUsed;
+    const onUnusedWell = activeTile?.feature === 'well' && !activeTile.featureUsed;
 
     const bottomHudHtml = `
       <footer class="bottom-hud">
@@ -2001,6 +2191,8 @@ class HollowhearthApp {
             ${onSpring ? `<button type="button" class="action-btn shrine-btn" id="btn-open-spring">SPRING</button>` : ''}
             ${onPetDen ? `<button type="button" class="action-btn market-btn" id="btn-open-pet-den">PET DEN</button>` : ''}
             ${onWatchtower ? `<button type="button" class="action-btn shrine-btn" id="btn-open-watchtower">WATCHTOWER</button>` : ''}
+            ${onUnusedAltar ? `<button type="button" class="action-btn market-btn" id="btn-open-altar">ALTAR (${this.content.mapFeatures.altar.arcCost} ARCS)</button>` : ''}
+            ${onUnusedWell ? `<button type="button" class="action-btn shrine-btn" id="btn-use-well">WELL (FULL HP)</button>` : ''}
             ${onUnusedShrine ? `<button type="button" class="action-btn shrine-btn" id="btn-open-shrine">SHRINE</button>` : ''}
             <button type="button" class="action-btn move-btn${this.mode.kind === 'move' ? ' is-active' : ''}" id="btn-move">MOVE (${active.speedRemaining} left)</button>
             <button
@@ -2289,6 +2481,8 @@ class HollowhearthApp {
       const winnerExp = raceState?.winnerExplorerId
         ? this.state.explorers.find((e) => e.id === raceState.winnerExplorerId)
         : null;
+      const retryHintLine =
+        !raceState && this.state.status === 'lost' ? selectRetryHint(this.state, this.content) : null;
 
       endScreenHtml = `
         <div class="end-backdrop">
@@ -2310,6 +2504,7 @@ class HollowhearthApp {
                    </div>`
             }
             ${unlockOneLine}
+            ${retryHintLine ? `<div class="end-retry-hint" id="end-retry-hint">${escapeHtml(retryHintLine)}</div>` : ''}
             <div class="end-actions">
               ${
                 this.isSinglePlayer
@@ -2384,6 +2579,98 @@ class HollowhearthApp {
         `
         : '';
 
+    // Stage 4 (Section 8): Run-Start Modifier Card (shown once at the start of a run)
+    const activeModDef = this.state.activeModifierId
+      ? this.content.modifiers.get(this.state.activeModifierId)
+      : null;
+    const modifierModalHtml =
+      this.modifierCardVisible && activeModDef && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="modifier-start-modal">
+            <div class="feature-modal-panel modifier-start-card">
+              <div class="modifier-kicker">RUN MODIFIER</div>
+              <h3 class="modifier-name">${escapeHtml(activeModDef.name)}</h3>
+              <p class="modifier-desc">${escapeHtml(activeModDef.description)}</p>
+              <button type="button" class="action-btn end-turn-btn" id="btn-dismiss-modifier">BEGIN HUNT</button>
+            </div>
+          </div>
+        `
+        : '';
+
+    // Stage 4 (Section 4): Discovery Gamble Confirm Box (shows exact odds; cancel costs nothing)
+    const gambleModalHtml =
+      this.pendingGambleConfirm && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="gamble-confirm-modal">
+            <div class="feature-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">${escapeHtml(this.pendingGambleConfirm.option.name.toUpperCase())}</h3>
+                  <div class="feature-modal-sub">Choose whether to enter this gamble tile. Canceling costs nothing.</div>
+                </div>
+              </div>
+              <div class="gamble-odds-box">${escapeHtml(this.pendingGambleConfirm.option.oddsText)}</div>
+              <div class="gamble-actions">
+                <button type="button" class="sel-btn cancel" id="btn-gamble-cancel">CANCEL</button>
+                <button type="button" class="sel-btn confirm" id="btn-gamble-confirm">CONFIRM</button>
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    // Stage 4 (Section 6): Hollow Altar Modal
+    const altarCost = this.content.mapFeatures.altar.arcCost;
+    const altarModalHtml =
+      this.altarOpen && onUnusedAltar && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="altar-modal">
+            <div class="feature-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">HOLLOW ALTAR</h3>
+                  <div class="feature-modal-sub">Spend ${altarCost} Arcs to receive one random earned card from the pool. Works once per run.</div>
+                </div>
+                <button type="button" class="log-close-btn" id="btn-close-altar">Close</button>
+              </div>
+              <div class="structure-action-card">
+                <div class="structure-action-info">
+                  <strong>Make an Offering</strong>
+                  <div class="feature-modal-sub">Arcs available: ${active.arcs}</div>
+                </div>
+                <button type="button" class="sel-btn confirm" id="btn-confirm-altar" ${active.arcs < altarCost ? 'data-blocked="1"' : ''}>OFFER (${altarCost} ARCS)</button>
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    // Stage 4 (Section 7): Settings Modal with Sound ON/OFF toggle
+    const settingsModalHtml = this.settingsOpen
+      ? `
+        <div class="feature-modal-backdrop" id="settings-modal">
+          <div class="feature-modal-panel">
+            <div class="feature-modal-header">
+              <div>
+                <h3 class="feature-modal-title">SETTINGS</h3>
+                <div class="feature-modal-sub">Audio preferences are saved in your browser.</div>
+              </div>
+              <button type="button" class="log-close-btn" id="btn-close-settings">Close</button>
+            </div>
+            <div class="settings-toggle-row">
+              <div>
+                <strong>Sound Effects</strong>
+                <div class="feature-modal-sub">Short cues for hits, blocks, heals, Arcs, ambushes, and Beast phases.</div>
+              </div>
+              <button type="button" class="sel-btn ${this.sound.isEnabled() ? 'confirm' : 'cancel'}" id="btn-toggle-sound">
+                ${this.sound.isEnabled() ? 'SOUND: ON' : 'SOUND: OFF'}
+              </button>
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
     this.hudOverlay.innerHTML = `
       <div class="top-stack">
         ${topHudHtml}
@@ -2398,9 +2685,13 @@ class HollowhearthApp {
       ${springModalHtml}
       ${petDenModalHtml}
       ${watchtowerModalHtml}
+      ${altarModalHtml}
       ${shrineModalHtml}
       ${relicModalHtml}
       ${gearModalHtml}
+      ${gambleModalHtml}
+      ${modifierModalHtml}
+      ${settingsModalHtml}
       ${endScreenHtml}
     `;
 
@@ -2444,6 +2735,58 @@ class HollowhearthApp {
 
     this.hudOverlay.querySelector('#btn-reset-view')?.addEventListener('click', () => {
       this.boardScene.resetView();
+    });
+
+    this.hudOverlay.querySelector('#btn-open-settings')?.addEventListener('click', () => {
+      this.settingsOpen = true;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-close-settings')?.addEventListener('click', () => {
+      this.settingsOpen = false;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-toggle-sound')?.addEventListener('click', () => {
+      this.sound.toggle();
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelectorAll<HTMLElement>('[data-pick-stance]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const stanceId = el.dataset.pickStance as StanceId | undefined;
+        if (stanceId) this.dispatchAction({ kind: 'choose_stance', stanceId });
+      });
+    });
+
+    this.hudOverlay.querySelector('#btn-dismiss-modifier')?.addEventListener('click', () => {
+      this.modifierCardVisible = false;
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelector('#btn-gamble-cancel')?.addEventListener('click', () => {
+      this.pendingGambleConfirm = null;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-gamble-confirm')?.addEventListener('click', () => {
+      const pending = this.pendingGambleConfirm;
+      this.pendingGambleConfirm = null;
+      if (pending) {
+        this.dispatchAction({ kind: 'move', coord: pending.coord, confirmGamble: true });
+      }
+    });
+
+    this.hudOverlay.querySelector('#btn-open-altar')?.addEventListener('click', () => {
+      this.altarOpen = true;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-close-altar')?.addEventListener('click', () => {
+      this.altarOpen = false;
+      this.renderGameHud();
+    });
+    this.hudOverlay.querySelector('#btn-confirm-altar')?.addEventListener('click', () => {
+      this.dispatchAction({ kind: 'use_altar' });
+    });
+    this.hudOverlay.querySelector('#btn-use-well')?.addEventListener('click', () => {
+      this.dispatchAction({ kind: 'use_well' });
     });
 
     this.hudOverlay.querySelector('#btn-move')?.addEventListener('click', () => {

@@ -2625,3 +2625,134 @@ body,
   border-color: rgba(242, 198, 107, 0.72);
   background: linear-gradient(180deg, rgba(32, 24, 16, 0.94), rgba(18, 14, 10, 0.96));
 }
+
+/* Stage 4: Stances, Settings Sound Toggle, Modifier Run-Start Card, Gamble Confirm, Retry Hint */
+.stance-badge-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: rgba(56, 74, 96, 0.9);
+  border: 1px solid rgba(138, 184, 224, 0.55);
+  color: #dff0ff;
+}
+
+.stance-badge-pill.stance-brace {
+  background: rgba(34, 68, 98, 0.92);
+  border-color: rgba(112, 206, 240, 0.72);
+  color: #a9e8ff;
+}
+
+.stance-badge-pill.stance-sprint {
+  background: rgba(34, 88, 66, 0.92);
+  border-color: rgba(110, 232, 168, 0.72);
+  color: #b4ffd8;
+}
+
+.stance-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.stance-picker-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin-right: 2px;
+}
+
+.stance-btn {
+  border: 1px solid rgba(212, 160, 74, 0.35);
+  background: rgba(18, 22, 34, 0.9);
+  color: #cbbda2;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.stance-btn.is-active {
+  background: linear-gradient(180deg, #d7ad5c 0%, #9b7028 100%);
+  color: #161006;
+  border-color: #f4d68c;
+}
+
+.stance-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.modifier-start-card {
+  max-width: 440px;
+  text-align: center;
+}
+
+.modifier-kicker {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: #f2c96b;
+  text-transform: uppercase;
+  margin-bottom: 6px;
+}
+
+.modifier-name {
+  font-family: var(--font-display);
+  font-size: 26px;
+  color: #fff2cc;
+  margin: 0 0 10px;
+}
+
+.modifier-desc {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #e6dcc6;
+  margin-bottom: 18px;
+}
+
+.gamble-odds-box {
+  background: rgba(24, 16, 14, 0.88);
+  border: 1px solid rgba(242, 186, 72, 0.65);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin: 12px 0 16px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #ffe9b3;
+  text-align: center;
+}
+
+.gamble-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.end-retry-hint {
+  margin-top: 8px;
+  margin-bottom: 4px;
+  font-size: 13.5px;
+  color: #f3d58d;
+  font-style: italic;
+  text-align: center;
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  background: rgba(16, 20, 32, 0.85);
+  border: 1px solid rgba(212, 160, 74, 0.35);
+  border-radius: 8px;
+}

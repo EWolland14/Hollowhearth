@@ -663,13 +663,17 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(winRes.state.status).toBe('won');
 
     // Loss condition: all explorers knocked out simultaneously -> status === 'lost' (no draw)
-    let sLose = createGame({ seed: 'loss-m1', explorerIds: ['aldric', 'brenna'], content });
+    // Stage 4: Beast telegraphs 1 round ahead, then resolves on the following round!
+    let sLose = createGame({ seed: 'loss-m1', explorerIds: ['aldric', 'brenna'], disableModifier: true, content });
+    sLose.monsters = [];
     sLose.explorers[0].health = 2;
     sLose.explorers[1].health = 0;
     sLose.explorers[1].knockedOut = true;
     sLose.beast.awakened = true;
     sLose.beast.position = { x: sLose.campPosition.x, y: sLose.campPosition.y - 1 };
-    const loseRes = endTurn(sLose, content);
+    const teleRes = endTurn(sLose, content);
+    expect(teleRes.state.beast.telegraphedTarget).toEqual(sLose.campPosition);
+    const loseRes = endTurn(teleRes.state, content);
     expect(loseRes.state.status).toBe('lost');
   });
 
@@ -876,6 +880,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       t.height = 0;
       t.obstacle = null;
       t.crossing = null;
+      t.feature = null;
     }
     const aldric = state.explorers[0];
     aldric.position = { x: 5, y: 5 };
@@ -1003,6 +1008,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       t.height = 0;
       t.obstacle = null;
       t.crossing = null;
+      t.feature = null;
     }
     state.monsters = [];
     state.beast.awakened = true;
@@ -1020,17 +1026,20 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(p60.state.beast.health).toBe(24);
     expect(p60.state.beast.phase60Triggered).toBe(true);
     expect(p60.events.filter((e) => e.type === 'beast_phase' && e.data?.phase === 60).length).toBe(1);
-    const crackedTiles = Object.values(p60.state.tiles).filter((t) => t.cracked);
+    // Stage 4: Phase 60 cracks are telegraphed 1 round ahead, then crack when Beast phase resolves
+    expect(p60.state.beast.telegraphedPhaseCoords.length).toBe(3);
+    const afterCrack = runBeastTurn(p60.state, content).state;
+    const crackedTiles = Object.values(afterCrack.tiles).filter((t) => t.cracked);
     expect(crackedTiles.length).toBe(3);
     for (const ct of crackedTiles) {
-      expect(manhattanDistance(ct, p60.state.beast.position)).toBeLessThanOrEqual(2);
+      expect(manhattanDistance(ct, afterCrack.beast.position)).toBeLessThanOrEqual(2);
     }
     const sampleCracked = crackedTiles[0];
-    const adjToCracked = p60.state.tiles[coordKey({ x: sampleCracked.x, y: sampleCracked.y === 0 ? 1 : sampleCracked.y - 1 })];
+    const adjToCracked = afterCrack.tiles[coordKey({ x: sampleCracked.x, y: sampleCracked.y === 0 ? 1 : sampleCracked.y - 1 })];
     const step = canStepBetweenTiles(adjToCracked, sampleCracked, content);
     expect(step.ok && step.moveCost).toBe(2);
 
-    const midHit = playCard(p60.state, 'aldric', 'hs_1', { targetBeast: true }, content);
+    const midHit = playCard(afterCrack, 'aldric', 'hs_1', { targetBeast: true }, content);
     expect(midHit.events.some((e) => e.type === 'beast_phase')).toBe(false);
 
     const p30 = playCard(midHit.state, 'aldric', 'hs_2', { targetBeast: true }, content);
@@ -1127,7 +1136,9 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(sp.explorers[0].baseSpeed).toBe(2);
     expect(sp.explorers[0].hand.length).toBe(2);
 
-    // Clear monsters and run 12 rounds verifying revive_explorer NEVER appears and objectives never repeat (within 15-round solo limit!)
+    // Clear monsters & nest and run 12 rounds verifying revive_explorer NEVER appears and objectives never repeat (within 15-round solo limit!)
+    sp.activeModifierId = null;
+    sp.monsterNest = null;
     sp.monsters = [];
     let prevObj = sp.currentObjective!.id;
     expect(prevObj).not.toBe('revive_explorer');
@@ -1498,7 +1509,9 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     enrage.explorers[0].position = { x: 5, y: 5 };
     enrage.explorers[0].health = 12;
     enrage.explorers[0].shield = 0;
-    const hit17 = runBeastTurn(enrage, content);
+    const tele17 = runBeastTurn(enrage, content);
+    expect(tele17.state.beast.telegraphedDamage).toBe(8);
+    const hit17 = runBeastTurn(tele17.state, content);
     expect(hit17.state.explorers[0].health).toBe(4); // 12 - 8 = 4!
   });
 

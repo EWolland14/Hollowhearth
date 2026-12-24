@@ -7,6 +7,7 @@ import {
   basicStrike,
   buyMarketItem,
   chooseRelicCard,
+  chooseStance,
   createGame,
   createRaceGame,
   endTurn,
@@ -20,8 +21,10 @@ import {
   restExplorer,
   unequipGearSlot,
   upgradeCardAtMarket,
+  useAltar,
   useHealingSpring,
   useShrine,
+  useWell,
   type ActionResult,
   type ActionTarget,
   type ContentBundle,
@@ -29,7 +32,8 @@ import {
   type GameEvent,
   type GameState,
   type GearSlot,
-  type RoomMode
+  type RoomMode,
+  type StanceId
 } from '@hollowhearth/engine';
 
 export interface RoomPlayer {
@@ -357,7 +361,8 @@ export class RoomManager {
     code: string,
     playerId: string,
     action:
-      | { kind: 'move'; coord: Coord }
+      | { kind: 'move'; coord: Coord; confirmGamble?: boolean }
+      | { kind: 'choose_stance'; stanceId: StanceId }
       | { kind: 'play_card'; cardInstanceId: string; target?: ActionTarget }
       | { kind: 'basic_attack'; target: ActionTarget }
       | { kind: 'rest' }
@@ -366,6 +371,8 @@ export class RoomManager {
       | { kind: 'use_healing_spring' }
       | { kind: 'adopt_pet' }
       | { kind: 'activate_watchtower' }
+      | { kind: 'use_altar' }
+      | { kind: 'use_well' }
       | { kind: 'use_shrine'; choiceId: string }
       | { kind: 'choose_relic'; cardId: string }
       | { kind: 'equip_gear'; cardId: string; slot: GearSlot }
@@ -398,7 +405,10 @@ export class RoomManager {
     let res: ActionResult;
     switch (action.kind) {
       case 'move':
-        res = moveExplorerAlongPath(auth.state, auth.explorerId, action.coord, this.content);
+        res = moveExplorerAlongPath(auth.state, auth.explorerId, action.coord, this.content, { confirmGamble: action.confirmGamble });
+        break;
+      case 'choose_stance':
+        res = chooseStance(auth.state, auth.explorerId, action.stanceId, this.content);
         break;
       case 'play_card':
         res = playCard(auth.state, auth.explorerId, action.cardInstanceId, action.target, this.content);
@@ -423,6 +433,12 @@ export class RoomManager {
         break;
       case 'activate_watchtower':
         res = activateWatchtower(auth.state, auth.explorerId, this.content);
+        break;
+      case 'use_altar':
+        res = useAltar(auth.state, auth.explorerId, this.content);
+        break;
+      case 'use_well':
+        res = useWell(auth.state, auth.explorerId, this.content);
         break;
       case 'use_shrine':
         res = useShrine(auth.state, auth.explorerId, action.choiceId, this.content);

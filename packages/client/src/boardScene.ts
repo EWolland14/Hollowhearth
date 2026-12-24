@@ -641,6 +641,34 @@ export class IsometricBoardScene extends Phaser.Scene {
     return clamped;
   }
 
+  /** Stage 4 (Section 9): Smoothly pulls camera zoom to target (e.g. 0.8x) over durationMs (1000ms). */
+  public animateZoomTo(targetZoom: number, durationMs = 1000): void {
+    const clamped = Phaser.Math.Clamp(Math.round(targetZoom * 100) / 100, this.minUserZoom, this.maxUserZoom);
+    if (!this.tweens || !this.cameras?.main) {
+      this.setUserZoom(clamped);
+      return;
+    }
+    const holder = { z: this.userZoom };
+    this.tweens.add({
+      targets: holder,
+      z: clamped,
+      duration: durationMs,
+      ease: 'Cubic.easeInOut',
+      onUpdate: () => {
+        this.userZoom = holder.z;
+        this.applyCameraTransform();
+      },
+      onComplete: () => {
+        this.userZoom = clamped;
+        this.panOffsetX = 0;
+        this.panOffsetY = 0;
+        this.applyCameraTransform();
+        this.redrawTokensAndLabels();
+        this.callbacks.onZoomChange?.(clamped);
+      }
+    });
+  }
+
   /** Section 8: Reset view fits the 12x12 map to the mat, centers it cleanly, and resets zoom to 1.0x. */
   public resetView(): void {
     this.userZoom = 1.0;
@@ -1776,6 +1804,167 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.strokeStyle = activeGlow ? '#f5d98a' : '#2c3138';
       ctx.lineWidth = 1.2;
       ctx.stroke();
+    } else if (tile.feature === 'monster_nest') {
+      const destroyed = Boolean(this.state?.monsterNest?.destroyed || tile.featureUsed);
+      const glow = ctx.createRadialGradient(cx, cy - 4, 2, cx, cy - 4, 26);
+      glow.addColorStop(0, destroyed ? 'rgba(90, 90, 95, 0.25)' : 'rgba(196, 56, 42, 0.45)');
+      glow.addColorStop(1, 'rgba(196, 56, 42, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 2, 24, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = destroyed ? '#444248' : '#3a1f24';
+      ctx.strokeStyle = destroyed ? '#242328' : '#d65d46';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 1, 18, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = destroyed ? '#6e6a6a' : '#e6d8be';
+      ctx.lineWidth = 2;
+      for (const dx of [-11, -5, 2, 9]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + dx, cy + 2);
+        ctx.lineTo(cx + dx * 1.15, cy - (destroyed ? 6 : 16));
+        ctx.stroke();
+      }
+      if (!destroyed) {
+        ctx.fillStyle = '#ff7252';
+        ctx.beginPath();
+        ctx.arc(cx - 4, cy - 3, 2.4, 0, Math.PI * 2);
+        ctx.arc(cx + 5, cy - 2, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (tile.feature === 'altar') {
+      const activeGlow = !tile.featureUsed;
+      if (activeGlow) {
+        const glow = ctx.createRadialGradient(cx, cy - 8, 2, cx, cy - 8, 26);
+        glow.addColorStop(0, 'rgba(198, 124, 242, 0.55)');
+        glow.addColorStop(1, 'rgba(198, 124, 242, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, 24, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = activeGlow ? '#594b6e' : '#3f3e46';
+      ctx.strokeStyle = activeGlow ? '#e5b968' : '#26252c';
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(cx - 12, cy - 12, 24, 14);
+      ctx.strokeRect(cx - 12, cy - 12, 24, 14);
+      ctx.fillStyle = activeGlow ? '#e6a8ff' : '#585560';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 24);
+      ctx.lineTo(cx + 7, cy - 14);
+      ctx.lineTo(cx, cy - 8);
+      ctx.lineTo(cx - 7, cy - 14);
+      ctx.closePath();
+      ctx.fill();
+    } else if (tile.feature === 'well') {
+      const activeGlow = !tile.featureUsed;
+      ctx.fillStyle = '#7b828e';
+      ctx.strokeStyle = '#252932';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 2, 16, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = activeGlow ? '#52e0d4' : '#3a464e';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy - 1, 11, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#8b653c';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - 11, cy - 1);
+      ctx.lineTo(cx - 11, cy - 18);
+      ctx.lineTo(cx + 11, cy - 18);
+      ctx.lineTo(cx + 11, cy - 1);
+      ctx.stroke();
+    } else if (tile.feature === 'pressure_plate') {
+      const used = Boolean(tile.featureUsed);
+      ctx.fillStyle = used ? '#4e5058' : '#a88446';
+      ctx.strokeStyle = used ? '#2a2c32' : '#f2cf78';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 7);
+      ctx.lineTo(cx + 14, cy);
+      ctx.lineTo(cx, cy + 7);
+      ctx.lineTo(cx - 14, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = used ? '#363840' : '#ffe69e';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (tile.feature === 'collapsing_bridge') {
+      ctx.fillStyle = '#1b4766';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 14);
+      ctx.lineTo(cx + 26, cy);
+      ctx.lineTo(cx, cy + 14);
+      ctx.lineTo(cx - 26, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#9c6e3b';
+      ctx.strokeStyle = '#3c2512';
+      ctx.lineWidth = 1.4;
+      for (const offset of [-10, -4, 2, 8]) {
+        ctx.fillRect(cx - 13, cy + offset - 2, 26, 4.5);
+        ctx.strokeRect(cx - 13, cy + offset - 2, 26, 4.5);
+      }
+      ctx.strokeStyle = '#f5c25b';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy - 5);
+      ctx.lineTo(cx + 1, cy + 1);
+      ctx.lineTo(cx + 9, cy - 3);
+      ctx.stroke();
+    } else if (tile.feature === 'spore_field') {
+      const glow = ctx.createRadialGradient(cx, cy - 2, 2, cx, cy - 2, 24);
+      glow.addColorStop(0, 'rgba(154, 232, 86, 0.45)');
+      glow.addColorStop(1, 'rgba(116, 68, 178, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 22, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (const [dx, dy, r] of [
+        [-9, 2, 5],
+        [6, -3, 6],
+        [0, 4, 4.5]
+      ] as Array<[number, number, number]>) {
+        ctx.fillStyle = '#7c489e';
+        ctx.beginPath();
+        ctx.arc(cx + dx, cy + dy - 5, r, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#c8f56a';
+        ctx.beginPath();
+        ctx.arc(cx + dx - 1, cy + dy - 7, 1.4, 0, Math.PI * 2);
+        ctx.arc(cx + dx + 2, cy + dy - 6, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (tile.feature === 'camp_outpost') {
+      const glow = ctx.createRadialGradient(cx, cy - 4, 2, cx, cy - 4, 24);
+      glow.addColorStop(0, 'rgba(255, 166, 72, 0.48)');
+      glow.addColorStop(1, 'rgba(255, 166, 72, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 22, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#b98c52';
+      ctx.strokeStyle = '#3b2814';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(cx - 14, cy + 4);
+      ctx.lineTo(cx - 3, cy - 15);
+      ctx.lineTo(cx + 8, cy + 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ff9836';
+      ctx.beginPath();
+      ctx.arc(cx + 11, cy + 1, 4, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.restore();
   }
@@ -2347,6 +2536,23 @@ export class IsometricBoardScene extends Phaser.Scene {
       drawHighlight(state.emberTideWarningCoord, 0xff6b2b, 0.98, 3.4, 0.28);
     }
 
+    // Stage 4 (Section 2): RED Beast Telegraph on target tile & phase crack tiles!
+    if (state.beast.telegraphedTarget) {
+      drawHighlight(state.beast.telegraphedTarget, 0xff3b2f, 1.0, 3.8, 0.44);
+    }
+    for (const pc of state.beast.telegraphedPhaseCoords ?? []) {
+      drawHighlight(pc, 0xff4c38, 0.96, 3.2, 0.34);
+    }
+
+    // Stage 4 (Section 4): Gamble tile mark — visible ONLY when adjacent to an explorer!
+    if (active && !active.knockedOut) {
+      for (const tile of Object.values(state.tiles)) {
+        if (!tile.entered && tile.gambleId && manhattanDistance(tile, active.position) === 1) {
+          drawHighlight(tile, 0xf7b731, 0.95, 3.0, 0.22);
+        }
+      }
+    }
+
     if (this.selectedCoord) {
       drawHighlight(this.selectedCoord, 0xe6b95c, 0.95, 2.8, 0.08);
     } else if (this.hoveredCoord) {
@@ -2422,6 +2628,91 @@ export class IsometricBoardScene extends Phaser.Scene {
         backgroundColor: 'rgba(12, 15, 24, 0.86)',
         padding: { left: 4, right: 4, top: 1, bottom: 1 }
       });
+    }
+
+    // Stage 4 (Section 6): Revealed map feature labels
+    for (const tile of Object.values(state.tiles)) {
+      if (!tile.revealed || !tile.feature) continue;
+      let featLabel = '';
+      let featColor = '#efe2c0';
+      if (tile.feature === 'monster_nest' && state.monsterNest) {
+        featLabel = state.monsterNest.destroyed
+          ? 'Nest (Cleared)'
+          : `Monster Nest ${state.monsterNest.health}/${state.monsterNest.maxHealth}`;
+        featColor = state.monsterNest.destroyed ? '#8e8a86' : '#ff8c76';
+      } else if (tile.feature === 'altar') {
+        featLabel = tile.featureUsed ? 'Altar (Used)' : 'Altar (2 Arcs)';
+        featColor = tile.featureUsed ? '#8e8a86' : '#e6a8ff';
+      } else if (tile.feature === 'well') {
+        featLabel = tile.featureUsed ? 'Well (Used)' : 'Well (Full HP)';
+        featColor = tile.featureUsed ? '#8e8a86' : '#74f0e4';
+      } else if (tile.feature === 'pressure_plate') {
+        featLabel = tile.featureUsed ? 'Plate (Used)' : 'Pressure Plate';
+        featColor = '#f5d27a';
+      } else if (tile.feature === 'collapsing_bridge') {
+        featLabel = 'Collapsing Bridge';
+        featColor = '#f2c166';
+      } else if (tile.feature === 'spore_field') {
+        featLabel = 'Spore Field (+1 Rng)';
+        featColor = '#c6f56b';
+      } else if (tile.feature === 'camp_outpost') {
+        featLabel = 'Camp Outpost (+2 HP)';
+        featColor = '#ffb96b';
+      }
+      if (featLabel) {
+        const iso = this.project(tile.x, tile.y, tile.height);
+        addLabel(iso.x, iso.y + 18, featLabel, {
+          fontFamily: 'Inter, sans-serif',
+          fontSize: '9px',
+          fontStyle: 'bold',
+          color: featColor,
+          backgroundColor: 'rgba(12, 15, 24, 0.88)',
+          padding: { left: 4, right: 4, top: 1, bottom: 1 }
+        });
+      }
+    }
+
+    // Stage 4 (Section 2): Telegraphed Beast strike damage label on the red tile!
+    if (state.beast.telegraphedTarget) {
+      const tt = state.tiles[coordKey(state.beast.telegraphedTarget)];
+      const iso = this.project(state.beast.telegraphedTarget.x, state.beast.telegraphedTarget.y, tt?.height ?? 0);
+      addLabel(iso.x, iso.y - 8, `BEAST STRIKE -${state.beast.telegraphedDamage}`, {
+        fontFamily: 'Inter, sans-serif',
+        fontSize: '10.5px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+        backgroundColor: 'rgba(186, 28, 22, 0.94)',
+        padding: { left: 6, right: 6, top: 2, bottom: 2 }
+      });
+    }
+    for (const pc of state.beast.telegraphedPhaseCoords ?? []) {
+      const pt = state.tiles[coordKey(pc)];
+      const iso = this.project(pc.x, pc.y, pt?.height ?? 0);
+      addLabel(iso.x, iso.y - 6, 'CRACK NEXT ROUND', {
+        fontFamily: 'Inter, sans-serif',
+        fontSize: '9.5px',
+        fontStyle: 'bold',
+        color: '#ffe0c4',
+        backgroundColor: 'rgba(168, 34, 24, 0.92)',
+        padding: { left: 5, right: 5, top: 1, bottom: 1 }
+      });
+    }
+
+    // Stage 4 (Section 4): Gamble badge shown ONLY when adjacent to an explorer
+    if (active && !active.knockedOut) {
+      for (const tile of Object.values(state.tiles)) {
+        if (!tile.entered && tile.gambleId && manhattanDistance(tile, active.position) === 1) {
+          const iso = this.project(tile.x, tile.y, tile.revealed ? tile.height : 0);
+          addLabel(iso.x, iso.y - 4, 'GAMBLE ?', {
+            fontFamily: 'Cinzel, Georgia, serif',
+            fontSize: '10px',
+            fontStyle: 'bold',
+            color: '#ffe999',
+            backgroundColor: 'rgba(72, 26, 18, 0.94)',
+            padding: { left: 5, right: 5, top: 2, bottom: 2 }
+          });
+        }
+      }
     }
 
     // Monsters (original biome monster sprites + intent label showing "moves N, hits Target (D)")
@@ -2611,9 +2902,13 @@ export class IsometricBoardScene extends Phaser.Scene {
         }
       }
 
-      // Clean non-overlapping nameplate above head: "Aldric HP 12/12"
+      // Clean non-overlapping nameplate above head + Stage 4 Stance token badge!
       if (group.length <= 2 || isAct) {
-        const label = exp.knockedOut ? `${exp.name} (Knocked Out)` : `${exp.name} HP ${exp.health}/${exp.maxHealth}`;
+        const stanceDef = this.content?.stances.get(exp.stance);
+        const stanceTag = !exp.knockedOut && stanceDef ? ` [${stanceDef.badge}]` : '';
+        const label = exp.knockedOut
+          ? `${exp.name} (Knocked Out)`
+          : `${exp.name} HP ${exp.health}/${exp.maxHealth}${stanceTag}`;
         addLabel(x, y - 68, label, {
           fontFamily: 'Inter, sans-serif',
           fontSize: '11px',
@@ -2710,10 +3005,35 @@ export class IsometricBoardScene extends Phaser.Scene {
             lines.push('Structure: Pet Den (Adopt Ember Pup for 4 Arcs; 1 pet per run)');
           } else if (tile.feature === 'watchtower') {
             lines.push('Structure: Watchtower (Reveals all tiles within 3 spaces permanently)');
+          } else if (tile.feature === 'monster_nest' && this.state.monsterNest) {
+            lines.push(
+              this.state.monsterNest.destroyed
+                ? 'Monster Nest (Destroyed)'
+                : `Monster Nest: HP ${this.state.monsterNest.health}/${this.state.monsterNest.maxHealth} (spawns 1 monster every 3 rounds)`
+            );
+          } else if (tile.feature === 'altar') {
+            lines.push(`Hollow Altar (${tile.featureUsed ? 'Used' : 'Spend 2 Arcs for 1 earned card'})`);
+          } else if (tile.feature === 'well') {
+            lines.push(`Ancient Well (${tile.featureUsed ? 'Used' : 'Heal to full Health once per run'})`);
+          } else if (tile.feature === 'pressure_plate') {
+            lines.push(`Pressure Plate (${tile.featureUsed ? 'Triggered' : 'Reveals 1 hidden monster within 3 tiles'})`);
+          } else if (tile.feature === 'collapsing_bridge') {
+            lines.push('Collapsing Bridge (Cross once, then collapses into deep water)');
+          } else if (tile.feature === 'spore_field') {
+            lines.push('Spore Field (1 poison damage at turn end; +1 range for ranged attacks)');
+          } else if (tile.feature === 'camp_outpost') {
+            lines.push('Camp Outpost (Heals 2 Health at end of turn; sells nothing)');
           } else {
             lines.push(`Feature: ${fDef.name}`);
           }
         }
+      }
+      if (
+        this.state.beast.telegraphedTarget &&
+        this.state.beast.telegraphedTarget.x === tile.x &&
+        this.state.beast.telegraphedTarget.y === tile.y
+      ) {
+        lines.push(`Beast Telegraph: ${this.state.beast.telegraphedDamage} damage at start of next round (move off to avoid!)`);
       }
       if (
         this.state.emberTideWarningCoord &&
@@ -2802,6 +3122,15 @@ export class IsometricBoardScene extends Phaser.Scene {
           this.state.beast.position.y === tile.y
         ) {
           this.callbacks.onTargetEnemyClick({ targetBeast: true });
+          return;
+        }
+        if (
+          this.state.monsterNest &&
+          !this.state.monsterNest.destroyed &&
+          this.state.monsterNest.position.x === tile.x &&
+          this.state.monsterNest.position.y === tile.y
+        ) {
+          this.callbacks.onTargetEnemyClick({ targetNest: true });
           return;
         }
         const mon = this.state.monsters.find((m) => !m.hidden && m.position.x === tile.x && m.position.y === tile.y);

@@ -1,0 +1,29 @@
+{
+  "tilesPerMap": 5,
+  "options": [
+    {
+      "id": "ember_vault",
+      "name": "Cracked Arc Vault",
+      "winChance": 0.5,
+      "oddsText": "50%: gain 3 Arcs. 50%: lose 2 Health.",
+      "winEffect": { "arcs": 3 },
+      "loseEffect": { "damage": 2 }
+    },
+    {
+      "id": "blood_spring",
+      "name": "Volatile Spring",
+      "winChance": 0.5,
+      "oddsText": "50%: heal 4 Health. 50%: lose 2 Health.",
+      "winEffect": { "heal": 4 },
+      "loseEffect": { "damage": 2 }
+    },
+    {
+      "id": "hollow_cache",
+      "name": "Sealed Relic Chest",
+      "winChance": 0.5,
+      "oddsText": "50%: gain 1 earned card. 50%: lose 2 Health.",
+      "winEffect": { "grantEarnedCard": true },
+      "loseEffect": { "damage": 2 }
+    }
+  ]
+}

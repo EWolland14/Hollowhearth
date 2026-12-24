@@ -96,7 +96,7 @@ export function canStepBetweenTiles(
   return { ok: true, moveCost: baseCost + uphillCost };
 }
 
-/** True if the tile hosts a map structure that monsters cannot enter. */
+/** True if the tile hosts a map structure or Stage 4 feature that monsters cannot spawn on. */
 export function isStructureTile(tile: TileState): boolean {
   if (tile.isCamp) return true;
   if (
@@ -104,7 +104,14 @@ export function isStructureTile(tile: TileState): boolean {
     tile.feature === 'shrine' ||
     tile.feature === 'healing_spring' ||
     tile.feature === 'pet_den' ||
-    tile.feature === 'watchtower'
+    tile.feature === 'watchtower' ||
+    tile.feature === 'monster_nest' ||
+    tile.feature === 'altar' ||
+    tile.feature === 'well' ||
+    tile.feature === 'pressure_plate' ||
+    tile.feature === 'collapsing_bridge' ||
+    tile.feature === 'spore_field' ||
+    tile.feature === 'camp_outpost'
   ) {
     return true;
   }
@@ -559,6 +566,21 @@ export function validateGeneratedMap(
   );
   if (nearBiomes.size < content.config.startingMonstersCount) {
     errors.push('Fewer than 2 distinct biomes have walkable tiles near Camp for starting monsters.');
+  }
+
+  // Stage 4: Validate all 7 new map feature max counts per map (and none on lair)
+  const countFeat = (fid: string) => allTiles.filter((t) => t.feature === fid).length;
+  const mf = content.mapFeatures;
+  if (countFeat('monster_nest') > mf.monsterNest.maxPerMap) errors.push('Too many monster nests.');
+  if (countFeat('altar') > mf.altar.maxPerMap) errors.push('Too many altars.');
+  if (countFeat('well') > mf.well.maxPerMap) errors.push('Too many wells.');
+  if (countFeat('pressure_plate') > mf.pressurePlate.maxPerMap) errors.push('Too many pressure plates.');
+  if (countFeat('collapsing_bridge') > mf.collapsingBridge.maxPerMap) errors.push('Too many collapsing bridges.');
+  if (countFeat('spore_field') > mf.sporeField.maxPerMap) errors.push('Too many spore fields.');
+  if (countFeat('camp_outpost') > mf.campOutpost.maxPerMap) errors.push('Too many camp outposts.');
+  const outpost = allTiles.find((t) => t.feature === 'camp_outpost');
+  if (outpost && manhattanDistance(outpost, campPosition) < mf.campOutpost.minDistanceFromCamp) {
+    errors.push('Camp outpost is too close to main camp.');
   }
 
   return { ok: errors.length === 0, errors };
@@ -1165,6 +1187,74 @@ function buildMapOnce(
 
   const watchtowerTile = pickStructureTile((t) => t.x >= 3 && t.x <= 8 && t.y >= 3 && t.y <= 8);
   watchtowerTile.feature = 'watchtower';
+
+  // Stage 4 (Section 6): Place up to the configured max of each of the 7 new map features (face-down, never on lair/structures/camp)
+  const mf = content.mapFeatures;
+  const pickFeatureTiles = (
+    maxCount: number,
+    filterFn: (t: TileState) => boolean
+  ): TileState[] => {
+    const candidates = rng.shuffle(
+      Object.values(tiles).filter(
+        (t) =>
+          !usedStructureKeys.has(t.key) &&
+          !t.isCamp &&
+          !t.isBeastLair &&
+          !t.obstacle &&
+          !t.feature &&
+          !t.structureId &&
+          !t.crossing &&
+          reachable.has(t.key) &&
+          manhattanDistance(t, campPosition) >= 2 &&
+          filterFn(t)
+      )
+    );
+    const picked = candidates.slice(0, maxCount);
+    for (const p of picked) usedStructureKeys.add(p.key);
+    return picked;
+  };
+
+  // 1. Monster Nest (max 1)
+  for (const t of pickFeatureTiles(mf.monsterNest.maxPerMap, (x) => manhattanDistance(x, campPosition) >= 4)) {
+    t.feature = 'monster_nest';
+  }
+  // 2. Altar (max 2)
+  for (const t of pickFeatureTiles(mf.altar.maxPerMap, () => true)) {
+    t.feature = 'altar';
+    t.featureUsed = false;
+  }
+  // 3. Well (max 2)
+  for (const t of pickFeatureTiles(mf.well.maxPerMap, () => true)) {
+    t.feature = 'well';
+    t.featureUsed = false;
+  }
+  // 4. Pressure Plate (max 3)
+  for (const t of pickFeatureTiles(mf.pressurePlate.maxPerMap, () => true)) {
+    t.feature = 'pressure_plate';
+    t.featureUsed = false;
+  }
+  // 5. Collapsing Bridge (max 2): crosses a gap (water beneath bridge); becomes deep_water after 1 crossing
+  for (const t of pickFeatureTiles(mf.collapsingBridge.maxPerMap, (x) => {
+    const ns = getCardinalNeighbors(x, width, height).map((n) => tiles[coordKey(n)]).filter(Boolean);
+    return ns.filter((nt) => !isObstacleBlockingMovement(nt, content) && nt.height === x.height).length >= 2;
+  })) {
+    t.feature = 'collapsing_bridge';
+    t.obstacle = mf.collapsingBridge.becomesObstacle;
+    t.crossing = 'bridge';
+    t.bridgeCollapsed = false;
+    t.bridgeSteppedOn = false;
+  }
+  // 6. Spore Field (max 2)
+  for (const t of pickFeatureTiles(mf.sporeField.maxPerMap, () => true)) {
+    t.feature = 'spore_field';
+  }
+  // 7. Camp Outpost (max 1, >= 4 tiles from main Camp)
+  for (const t of pickFeatureTiles(
+    mf.campOutpost.maxPerMap,
+    (x) => manhattanDistance(x, campPosition) >= mf.campOutpost.minDistanceFromCamp
+  )) {
+    t.feature = 'camp_outpost';
+  }
 
   return {
     tiles,

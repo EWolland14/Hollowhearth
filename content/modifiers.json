@@ -1,0 +1,19 @@
+[
+  {
+    "id": "thick_fog",
+    "name": "Thick Fog",
+    "description": "Only adjacent tiles are revealed, and the Watchtower reveals nothing."
+  },
+  {
+    "id": "hungry_beast",
+    "name": "Hungry Beast",
+    "wakeRound": 3,
+    "description": "The Beast starts moving at Round 3, even before an explorer approaches its lair."
+  },
+  {
+    "id": "keen_eyes",
+    "name": "Keen Eyes",
+    "rangedBonus": 1,
+    "description": "Ranged cards gain +1 range."
+  }
+]

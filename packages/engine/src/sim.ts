@@ -9,6 +9,7 @@ import {
   basicStrike,
   buyMarketItem,
   chooseRelicCard,
+  chooseStance,
   computeRunScore,
   coordKey,
   createGame,
@@ -23,8 +24,10 @@ import {
   playCard,
   restExplorer,
   upgradeCardAtMarket,
+  useAltar,
   useHealingSpring,
   useShrine,
+  useWell,
   type ContentBundle,
   type Coord,
   type GameState
@@ -104,6 +107,29 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
 
   cur = tryEquipGear(cur, content);
 
+  // Stage 4: Choose Stance before moving (Brace if standing next to enemy & not on telegraphed tile; Sprint if far from enemies)
+  {
+    const expSt = getActiveExplorer(cur);
+    const onTelegraph =
+      cur.beast.telegraphedTarget &&
+      cur.beast.telegraphedTarget.x === expSt.position.x &&
+      cur.beast.telegraphedTarget.y === expSt.position.y;
+    const visMobs = cur.monsters.filter((m) => !m.hidden);
+    const adjEnemy =
+      (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(expSt.position, cur.beast.position) <= 1) ||
+      visMobs.some((m) => manhattanDistance(expSt.position, m.position) <= 1);
+    const nearEnemy =
+      (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(expSt.position, cur.beast.position) <= 3) ||
+      visMobs.some((m) => manhattanDistance(expSt.position, m.position) <= 3);
+    if (adjEnemy && !onTelegraph && expSt.health <= Math.ceil(expSt.maxHealth * 0.65)) {
+      const r = chooseStance(cur, expSt.id, 'brace', content);
+      if (r.ok) cur = r.state;
+    } else if (!nearEnemy && !onTelegraph && cur.round <= 11) {
+      const r = chooseStance(cur, expSt.id, 'sprint', content);
+      if (r.ok) cur = r.state;
+    }
+  }
+
   // Play free draw / passive cards first
   for (const inst of [...getActiveExplorer(cur).hand]) {
     const exp = getActiveExplorer(cur);
@@ -140,6 +166,20 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
       const wr = activateWatchtower(cur, exp.id, content);
       if (wr.ok) cur = wr.state;
     }
+    if (tile?.feature === 'altar' && !tile.featureUsed && exp.arcs >= content.mapFeatures.altar.arcCost && exp.earnedCardIds.length < content.config.maxEarnedCards) {
+      const ar = useAltar(cur, exp.id, content);
+      if (ar.ok) {
+        cur = ar.state;
+        cur = tryEquipGear(cur, content);
+      }
+    }
+    if (tile?.feature === 'well' && !tile.featureUsed && exp.health <= exp.maxHealth - 4) {
+      const wr = useWell(cur, exp.id, content);
+      if (wr.ok) {
+        cur = wr.state;
+        healed = true;
+      }
+    }
     if (tile?.feature === 'market') {
       // Upgrade primary damage reusable card first (3 Arcs, once per card!)
       const e2 = getActiveExplorer(cur);
@@ -167,6 +207,29 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
             marketBuys += 1;
             if (itemId === 'healing_draught') healed = true;
             cur = tryEquipGear(cur, content);
+
+  // Stage 4: Choose Stance before moving (Brace if standing next to enemy & not on telegraphed tile; Sprint if far from enemies)
+  {
+    const expSt = getActiveExplorer(cur);
+    const onTelegraph =
+      cur.beast.telegraphedTarget &&
+      cur.beast.telegraphedTarget.x === expSt.position.x &&
+      cur.beast.telegraphedTarget.y === expSt.position.y;
+    const visMobs = cur.monsters.filter((m) => !m.hidden);
+    const adjEnemy =
+      (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(expSt.position, cur.beast.position) <= 1) ||
+      visMobs.some((m) => manhattanDistance(expSt.position, m.position) <= 1);
+    const nearEnemy =
+      (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(expSt.position, cur.beast.position) <= 3) ||
+      visMobs.some((m) => manhattanDistance(expSt.position, m.position) <= 3);
+    if (adjEnemy && !onTelegraph && expSt.health <= Math.ceil(expSt.maxHealth * 0.65)) {
+      const r = chooseStance(cur, expSt.id, 'brace', content);
+      if (r.ok) cur = r.state;
+    } else if (!nearEnemy && !onTelegraph && cur.round <= 11) {
+      const r = chooseStance(cur, expSt.id, 'sprint', content);
+      if (r.ok) cur = r.state;
+    }
+  }
             break;
           }
         }
@@ -182,13 +245,35 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
     if (!exp || exp.knockedOut || exp.speedRemaining <= 0) break;
 
     const visibleMonsters = cur.monsters.filter((m) => !m.hidden);
+    const onTelegraph =
+      cur.beast.telegraphedTarget &&
+      cur.beast.telegraphedTarget.x === exp.position.x &&
+      cur.beast.telegraphedTarget.y === exp.position.y;
     const hasAdjEnemy =
       (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(exp.position, cur.beast.position) <= 1) ||
       visibleMonsters.some((m) => manhattanDistance(exp.position, m.position) <= 1);
-    if (hasAdjEnemy) break;
+    if (hasAdjEnemy && !onTelegraph) break;
 
     const reachable = getReachableTiles(cur, exp.id, content);
     if (reachable.size === 0) break;
+
+    // Dodge Beast telegraphed tile immediately!
+    if (onTelegraph) {
+      const safeDodge =
+        Array.from(reachable.values()).find(
+          (r) =>
+            (r.coord.x !== cur.beast.telegraphedTarget!.x || r.coord.y !== cur.beast.telegraphedTarget!.y) &&
+            manhattanDistance(r.coord, cur.beast.position) <= 2
+        ) ?? Array.from(reachable.values())[0];
+      if (safeDodge) {
+        const mr = moveExplorerAlongPath(cur, exp.id, safeDodge.coord, content, { confirmGamble: true });
+        if (mr.ok) {
+          cur = resolvePendingRelic(mr.state, content);
+          interactTileFeatures();
+          break;
+        }
+      }
+    }
 
     let goal: Coord | null = null;
     const koAlly = cur.explorers.find((e) => e.knockedOut && e.id !== exp.id);
@@ -255,10 +340,33 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
     ) {
       break;
     }
-    const mRes = moveExplorerAlongPath(cur, exp.id, bestEntry.coord, content);
+    const mRes = moveExplorerAlongPath(cur, exp.id, bestEntry.coord, content, { confirmGamble: true });
     if (!mRes.ok) break;
     cur = resolvePendingRelic(mRes.state, content);
     cur = tryEquipGear(cur, content);
+
+  // Stage 4: Choose Stance before moving (Brace if standing next to enemy & not on telegraphed tile; Sprint if far from enemies)
+  {
+    const expSt = getActiveExplorer(cur);
+    const onTelegraph =
+      cur.beast.telegraphedTarget &&
+      cur.beast.telegraphedTarget.x === expSt.position.x &&
+      cur.beast.telegraphedTarget.y === expSt.position.y;
+    const visMobs = cur.monsters.filter((m) => !m.hidden);
+    const adjEnemy =
+      (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(expSt.position, cur.beast.position) <= 1) ||
+      visMobs.some((m) => manhattanDistance(expSt.position, m.position) <= 1);
+    const nearEnemy =
+      (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(expSt.position, cur.beast.position) <= 3) ||
+      visMobs.some((m) => manhattanDistance(expSt.position, m.position) <= 3);
+    if (adjEnemy && !onTelegraph && expSt.health <= Math.ceil(expSt.maxHealth * 0.65)) {
+      const r = chooseStance(cur, expSt.id, 'brace', content);
+      if (r.ok) cur = r.state;
+    } else if (!nearEnemy && !onTelegraph && cur.round <= 11) {
+      const r = chooseStance(cur, expSt.id, 'sprint', content);
+      if (r.ok) cur = r.state;
+    }
+  }
     interactTileFeatures();
   }
 
@@ -420,7 +528,13 @@ function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
   return { state: cur, dealtDamage, healed, marketBuys, rests };
 }
 
-function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount: number, seedPrefix: string) {
+function simulateBatch(
+  explorerIds: string[],
+  singlePlayer: boolean,
+  gamesCount: number,
+  seedPrefix: string,
+  disableModifier = false
+) {
   const content = loadContent();
   const maxRounds = singlePlayer ? content.config.maxRounds : 45;
 
@@ -444,6 +558,13 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
   let totalTurns = 0;
   let monsterReachedWithin6 = 0;
   let totalScore = 0;
+  const stanceTotals = { standard: 0, brace: 0, sprint: 0 };
+  let totalGambles = 0;
+  let totalAmbushes = 0;
+  let totalPairs = 0;
+  let totalNestSpawns = 0;
+  let totalAltars = 0;
+  let totalWells = 0;
   const biomeTotals = {
     frozen_span: 0,
     sunken_ruins: 0,
@@ -456,6 +577,7 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
       seed: `${seedPrefix}-${i}`,
       explorerIds,
       singlePlayer,
+      disableModifier,
       content
     });
     let safety = 0;
@@ -489,6 +611,15 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
     totalShrines += state.stats.shrinesUsed;
     if (state.stats.petUsed || state.pet !== null) gamesWithPet += 1;
     totalScars += state.stats.scarsTaken;
+    stanceTotals.standard += state.stats.stanceUses.standard ?? 0;
+    stanceTotals.brace += state.stats.stanceUses.brace ?? 0;
+    stanceTotals.sprint += state.stats.stanceUses.sprint ?? 0;
+    totalGambles += state.stats.gambleUses ?? 0;
+    totalAmbushes += state.stats.ambushCount ?? 0;
+    totalPairs += state.stats.pairCount ?? 0;
+    totalNestSpawns += state.stats.nestSpawns ?? 0;
+    totalAltars += state.stats.altarUses ?? 0;
+    totalWells += state.stats.wellUses ?? 0;
     if (state.stats.startingMonsterReachedRound !== null && state.stats.startingMonsterReachedRound <= 6) {
       monsterReachedWithin6 += 1;
     }
@@ -517,6 +648,17 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
     avgRests: totalRests / gamesCount,
     petUsePct: (gamesWithPet / gamesCount) * 100,
     avgScars: totalScars / gamesCount,
+    stancePerGame: {
+      standard: stanceTotals.standard / gamesCount,
+      brace: stanceTotals.brace / gamesCount,
+      sprint: stanceTotals.sprint / gamesCount
+    },
+    gamblePerGame: totalGambles / gamesCount,
+    ambushTotal: totalAmbushes,
+    pairTotal: totalPairs,
+    nestSpawnsTotal: totalNestSpawns,
+    altarUsesTotal: totalAltars,
+    wellUsesTotal: totalWells,
     monsterReach6Pct: (monsterReachedWithin6 / gamesCount) * 100,
     damageTurnsPct: totalTurns > 0 ? (totalDamageTurns / totalTurns) * 100 : 0,
     healTurnsPct: totalTurns > 0 ? (totalHealTurns / totalTurns) * 100 : 0,
@@ -532,18 +674,26 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
 
 function main(): void {
   const content = loadContent();
-  console.log('=== STAGE 2 SINGLE-PLAYER SIMULATION (1,000 SEEDED GAMES PER EXPLORER, STRUCTURES + UPGRADES, BEAST STATS UNCHANGED) ===');
+  console.log('=== STAGE 4 SINGLE-PLAYER SIMULATION (1,000 SEEDED GAMES PER EXPLORER WITH MODIFIERS, BEAST STATS UNCHANGED) ===');
+  let sumLenWith = 0;
+  let sumLenWithout = 0;
   for (const exp of content.lists.explorers) {
-    const r = simulateBatch([exp.id], true, 1000, `s2-sp-${exp.id}`);
+    const r = simulateBatch([exp.id], true, 1000, `s4-sp-${exp.id}`, false);
+    const noMod = simulateBatch([exp.id], true, 1000, `s4-sp-nomod-${exp.id}`, true);
+    sumLenWith += r.avgRounds;
+    sumLenWithout += noMod.avgRounds;
     console.log(
-      `${exp.name.padEnd(10)} | len=${r.avgRounds.toFixed(1)} | win=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L) | endHP=${r.avgEndHealth.toFixed(2)} | mkt=${(r.avgMarketBuys + r.avgMarketUpgrades).toFixed(2)}/g (upg=${r.avgMarketUpgrades.toFixed(2)}) spr=${r.avgSprings.toFixed(2)} den=${r.avgPetDens.toFixed(2)} wt=${r.avgWatchtowers.toFixed(2)} | pet=${r.petUsePct.toFixed(1)}% | scars=${r.avgScars.toFixed(2)}/g | mob<=6=${r.monsterReach6Pct.toFixed(1)}% | dmg=${r.damageTurnsPct.toFixed(1)}% vs heal=${r.healTurnsPct.toFixed(1)}% | biomes(F/S/L/O)=${r.biomesPerGame.frozen_span.toFixed(1)}/${r.biomesPerGame.sunken_ruins.toFixed(1)}/${r.biomesPerGame.lava_depths.toFixed(1)}/${r.biomesPerGame.overgrown_terraces.toFixed(1)}`
+      `${exp.name.padEnd(10)} | len=${r.avgRounds.toFixed(1)} (noMod=${noMod.avgRounds.toFixed(1)}) | win=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L) | endHP=${r.avgEndHealth.toFixed(2)} | stances(Std/Br/Sp)=${r.stancePerGame.standard.toFixed(1)}/${r.stancePerGame.brace.toFixed(1)}/${r.stancePerGame.sprint.toFixed(1)} | gamble=${r.gamblePerGame.toFixed(2)}/g | ambush=${r.ambushTotal} | pairs=${r.pairTotal} | nestSpawns=${r.nestSpawnsTotal} | altar=${r.altarUsesTotal} well=${r.wellUsesTotal} | pet=${r.petUsePct.toFixed(1)}% | scars=${r.avgScars.toFixed(2)}/g`
     );
   }
+  console.log(
+    `\nAVERAGE RUN LENGTH ACROSS ALL 6 EXPLORERS: WITH MODIFIERS = ${(sumLenWith / 6).toFixed(2)} rounds | WITHOUT MODIFIERS = ${(sumLenWithout / 6).toFixed(2)} rounds`
+  );
 
   console.log('\n=== 4-PLAYER MULTIPLAYER SIMULATION (1,000 SEEDED GAMES) ===');
-  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'brenna'], false, 1000, 's1-mp-4p');
+  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'brenna'], false, 1000, 's4-mp-4p', false);
   console.log(
-    `4P Co-op   | len=${mp.avgRounds.toFixed(1)} | win=${mp.winRate.toFixed(1)}% (${mp.wins}W/${mp.losses}L/${mp.timeouts}T) | endHP=${mp.avgEndHealth.toFixed(2)} | mkt=${mp.avgMarketBuys.toFixed(2)}/g | mob<=6=${mp.monsterReach6Pct.toFixed(1)}% | pet=${mp.petUsePct.toFixed(1)}% | scars=${mp.avgScars.toFixed(2)}/g`
+    `4P Co-op   | len=${mp.avgRounds.toFixed(1)} | win=${mp.winRate.toFixed(1)}% (${mp.wins}W/${mp.losses}L/${mp.timeouts}T) | endHP=${mp.avgEndHealth.toFixed(2)} | gamble=${mp.gamblePerGame.toFixed(2)}/g | ambush=${mp.ambushTotal} | pairs=${mp.pairTotal} | nestSpawns=${mp.nestSpawnsTotal} | altar=${mp.altarUsesTotal} well=${mp.wellUsesTotal}`
   );
 }
 

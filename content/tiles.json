@@ -117,6 +117,34 @@
     {
       "id": "shrine",
       "name": "Ancient Shrine"
+    },
+    {
+      "id": "monster_nest",
+      "name": "Monster Nest"
+    },
+    {
+      "id": "altar",
+      "name": "Hollow Altar"
+    },
+    {
+      "id": "well",
+      "name": "Ancient Well"
+    },
+    {
+      "id": "pressure_plate",
+      "name": "Pressure Plate"
+    },
+    {
+      "id": "collapsing_bridge",
+      "name": "Collapsing Bridge"
+    },
+    {
+      "id": "spore_field",
+      "name": "Spore Field"
+    },
+    {
+      "id": "camp_outpost",
+      "name": "Camp Outpost"
     }
   ],
   "crossings": [

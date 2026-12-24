@@ -142,6 +142,74 @@ export interface StructuresConfig {
   watchtowerRevealRadius: number;
 }
 
+export type StanceId = 'standard' | 'brace' | 'sprint';
+
+export interface StanceDef {
+  id: StanceId;
+  name: string;
+  badge: string;
+  shieldBonus: number;
+  speedBonus: number;
+  blocksMove: boolean;
+  blocksAttack: boolean;
+  description: string;
+}
+
+export interface GambleEffectDef {
+  arcs?: number;
+  heal?: number;
+  damage?: number;
+  grantEarnedCard?: boolean;
+}
+
+export interface GambleOptionDef {
+  id: string;
+  name: string;
+  winChance: number;
+  oddsText: string;
+  winEffect: GambleEffectDef;
+  loseEffect: GambleEffectDef;
+}
+
+export interface GamblesConfig {
+  tilesPerMap: number;
+  options: GambleOptionDef[];
+}
+
+export interface MapFeaturesConfig {
+  monsterNest: { maxPerMap: number; maxHealth: number; spawnIntervalRounds: number; name: string };
+  altar: { maxPerMap: number; arcCost: number; name: string };
+  well: { maxPerMap: number; name: string };
+  pressurePlate: { maxPerMap: number; revealRadius: number; name: string };
+  collapsingBridge: { maxPerMap: number; becomesObstacle: string; name: string };
+  sporeField: { maxPerMap: number; endTurnPoisonDamage: number; rangedBonus: number; name: string };
+  campOutpost: { maxPerMap: number; minDistanceFromCamp: number; healAmount: number; name: string };
+}
+
+export type RunModifierId = 'thick_fog' | 'hungry_beast' | 'keen_eyes';
+
+export interface RunModifierDef {
+  id: RunModifierId;
+  name: string;
+  description: string;
+  wakeRound?: number;
+  rangedBonus?: number;
+}
+
+export interface RetryHintsConfig {
+  noHealingKo: string;
+  beastAliveAtLimit: string;
+  noMarketUpgrade: string;
+}
+
+export interface MonsterNestState {
+  position: Coord;
+  health: number;
+  maxHealth: number;
+  destroyed: boolean;
+  activeSpawnId: string | null;
+}
+
 export interface CardUpgradeState {
   powerBonus: number;
   rangeBonus: number;
@@ -191,6 +259,8 @@ export interface MonsterDef {
   attack: number;
   moveSteps: number;
   damageTag: string | null;
+  isAmbusher?: boolean;
+  packBonusDamage?: number;
   onHitEffect: MonsterOnHitEffect | null;
 }
 
@@ -313,6 +383,10 @@ export interface BeastDef {
   introLine: string;
   phase60Line: string;
   phase30Line: string;
+  endgameThreshold: number;
+  endgameZoom: number;
+  endgameDurationMs: number;
+  endgameLine: string;
 }
 
 export interface GameConfig {
@@ -393,6 +467,11 @@ export interface ContentBundle {
   shrineChoices: ReadonlyMap<string, ShrineChoiceDef>;
   pet: PetDef;
   structures: StructuresConfig;
+  stances: ReadonlyMap<StanceId, StanceDef>;
+  gambles: GamblesConfig;
+  mapFeatures: MapFeaturesConfig;
+  modifiers: ReadonlyMap<RunModifierId, RunModifierDef>;
+  hints: RetryHintsConfig;
   lists: {
     biomes: readonly BiomeDef[];
     obstacles: readonly ObstacleDef[];
@@ -407,6 +486,8 @@ export interface ContentBundle {
     unlocks: readonly UnlockDef[];
     marketItems: readonly MarketItemDef[];
     shrineChoices: readonly ShrineChoiceDef[];
+    stances: readonly StanceDef[];
+    modifiers: readonly RunModifierDef[];
   };
 }
 
@@ -443,6 +524,10 @@ export interface TileState {
   entered: boolean;
   cracked: boolean;
   shrineUsed: boolean;
+  featureUsed?: boolean;
+  gambleId?: string | null;
+  bridgeCollapsed?: boolean;
+  bridgeSteppedOn?: boolean;
   isEmberTideLava: boolean;
   cliffSides: Array<'n' | 's' | 'e' | 'w'>;
   herbConsumed: boolean;
@@ -476,6 +561,8 @@ export interface ExplorerState {
   usedRestThisTurn: boolean;
   usedMarketThisTurn: boolean;
   usedSpringThisTurn: boolean;
+  stance: StanceId;
+  movedThisTurn: boolean;
   cardUpgrades: Record<string, CardUpgradeState>;
   scars: number;
   weaponSlot: string | null;
@@ -499,6 +586,8 @@ export interface MonsterState {
   damageTag: string | null;
   slowedNextTurn: number;
   hidden: boolean;
+  ambushTriggered?: boolean;
+  actedOnAmbushRound?: number | null;
   noiseTarget: Coord | null;
   attackedByThisRound: string[];
 }
@@ -516,6 +605,10 @@ export interface BeastState {
   slowedNextTurn: number;
   phase60Triggered: boolean;
   phase30Triggered: boolean;
+  endgameTriggered: boolean;
+  telegraphedTarget: Coord | null;
+  telegraphedDamage: number;
+  telegraphedPhaseCoords: Coord[];
   attackedByThisRound: string[];
 }
 
@@ -621,6 +714,21 @@ export interface GameEvent {
     | 'beast_roar'
     | 'explorer_knocked_out'
     | 'explorer_revived'
+    | 'stance_selected'
+    | 'beast_telegraph'
+    | 'beast_telegraph_resolved'
+    | 'beast_endgame'
+    | 'monster_ambush'
+    | 'gamble_resolved'
+    | 'nest_spawned'
+    | 'nest_damaged'
+    | 'nest_destroyed'
+    | 'altar_used'
+    | 'well_used'
+    | 'pressure_plate_triggered'
+    | 'bridge_collapsed'
+    | 'spore_poison'
+    | 'outpost_heal'
     | 'round_ended'
     | 'game_over';
   message: string;
@@ -649,6 +757,8 @@ export interface GameState {
   explorers: ExplorerState[];
   monsters: MonsterState[];
   beast: BeastState;
+  monsterNest: MonsterNestState | null;
+  activeModifierId: RunModifierId | null;
   pet: PetState | null;
   marketStock: MarketStockItem[];
   marketLastRefreshRound: number;
@@ -688,12 +798,20 @@ export interface GameState {
     firstMonsterFightRound: number | null;
     firstBeastMoveRound: number | null;
     startingMonsterReachedRound: number | null;
+    stanceUses: Record<StanceId, number>;
+    gambleUses: number;
+    ambushCount: number;
+    pairCount: number;
+    nestSpawns: number;
+    altarUses: number;
+    wellUses: number;
   };
 }
 
 export interface ActionTarget {
   monsterId?: string;
   targetBeast?: boolean;
+  targetNest?: boolean;
   explorerId?: string;
   coord?: Coord;
 }

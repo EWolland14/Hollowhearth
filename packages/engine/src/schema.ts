@@ -9,8 +9,11 @@ import type {
   CrossingDef,
   DiscoveryDef,
   ExplorerDef,
+  GambleOptionDef,
+  GamblesConfig,
   GameConfig,
   HeightLevel,
+  MapFeaturesConfig,
   MapTemplateDef,
   MarketItemDef,
   MonsterDef,
@@ -18,7 +21,12 @@ import type {
   ObjectiveId,
   ObstacleDef,
   PetDef,
+  RetryHintsConfig,
+  RunModifierDef,
+  RunModifierId,
   ShrineChoiceDef,
+  StanceDef,
+  StanceId,
   StructuresConfig,
   TileFeatureDef,
   UnlockDef
@@ -108,6 +116,11 @@ export interface RawContentInput {
   shrines?: unknown;
   pet?: unknown;
   structures?: unknown;
+  stances?: unknown;
+  gambles?: unknown;
+  mapFeatures?: unknown;
+  modifiers?: unknown;
+  hints?: unknown;
 }
 
 export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
@@ -502,6 +515,8 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       attack: assertInt(item, 'attack', ctx, 1),
       moveSteps: typeof item.moveSteps === 'number' ? assertInt(item, 'moveSteps', ctx, 1) : monsterMoveSteps,
       damageTag: typeof item.damageTag === 'string' ? item.damageTag : null,
+      isAmbusher: Boolean(item.isAmbusher),
+      packBonusDamage: typeof item.packBonusDamage === 'number' ? assertInt(item, 'packBonusDamage', ctx, 0) : 0,
       onHitEffect
     };
     monsters.set(id, def);
@@ -564,7 +579,14 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     phase30Radius: assertInt(b, 'phase30Radius', 'beast.json', 1),
     introLine: assertNonEmptyString(b, 'introLine', 'beast.json'),
     phase60Line: assertNonEmptyString(b, 'phase60Line', 'beast.json'),
-    phase30Line: assertNonEmptyString(b, 'phase30Line', 'beast.json')
+    phase30Line: assertNonEmptyString(b, 'phase30Line', 'beast.json'),
+    endgameThreshold: typeof b.endgameThreshold === 'number' ? assertInt(b, 'endgameThreshold', 'beast.json', 1) : 20,
+    endgameZoom: typeof b.endgameZoom === 'number' ? b.endgameZoom : 0.8,
+    endgameDurationMs: typeof b.endgameDurationMs === 'number' ? assertInt(b, 'endgameDurationMs', 'beast.json', 100) : 1000,
+    endgameLine:
+      typeof b.endgameLine === 'string' && b.endgameLine.length > 0
+        ? b.endgameLine
+        : 'The Hollow fractures beneath the Beast! Finish the hunt!'
   };
 
   // 9. Validate maps/templates.json (3 hand-designed 6x6 templates per biome)
@@ -752,6 +774,154 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
         watchtowerRevealRadius: 3
       };
 
+  // 16. Validate stances.json
+  const stanceList: StanceDef[] = Array.isArray(raw.stances)
+    ? raw.stances.map((s, i) => {
+        if (!isRecord(s)) throw new Error(`stances.json[${i}] must be an object`);
+        const id = assertNonEmptyString(s, 'id', `stances.json[${i}]`) as StanceId;
+        return {
+          id,
+          name: assertNonEmptyString(s, 'name', `stances.json[${i}]`),
+          badge: assertNonEmptyString(s, 'badge', `stances.json[${i}]`),
+          shieldBonus: assertInt(s, 'shieldBonus', `stances.json[${i}]`, 0),
+          speedBonus: assertInt(s, 'speedBonus', `stances.json[${i}]`, 0),
+          blocksMove: Boolean(s.blocksMove),
+          blocksAttack: Boolean(s.blocksAttack),
+          description: assertNonEmptyString(s, 'description', `stances.json[${i}]`)
+        };
+      })
+    : [
+        { id: 'standard', name: 'Standard', badge: 'STD', shieldBonus: 0, speedBonus: 0, blocksMove: false, blocksAttack: false, description: 'No bonus.' },
+        { id: 'brace', name: 'Brace', badge: 'BRACE', shieldBonus: 2, speedBonus: 0, blocksMove: true, blocksAttack: false, description: 'Do not move. Gain 2 Shield.' },
+        { id: 'sprint', name: 'Sprint', badge: 'SPRINT', shieldBonus: 0, speedBonus: 2, blocksMove: false, blocksAttack: true, description: '+2 Speed. Cannot attack.' }
+      ];
+  const stances = new Map<StanceId, StanceDef>(stanceList.map((s) => [s.id, s]));
+
+  // 17. Validate gambles.json
+  const rawGambles = isRecord(raw.gambles) ? raw.gambles : null;
+  const gambles: GamblesConfig = rawGambles
+    ? {
+        tilesPerMap: assertInt(rawGambles, 'tilesPerMap', 'gambles.json', 0),
+        options: Array.isArray(rawGambles.options)
+          ? rawGambles.options.map((o, i): GambleOptionDef => {
+              if (!isRecord(o)) throw new Error(`gambles.json.options[${i}] must be an object`);
+              return {
+                id: assertNonEmptyString(o, 'id', `gambles.json.options[${i}]`),
+                name: assertNonEmptyString(o, 'name', `gambles.json.options[${i}]`),
+                winChance: typeof o.winChance === 'number' ? o.winChance : 0.5,
+                oddsText: assertNonEmptyString(o, 'oddsText', `gambles.json.options[${i}]`),
+                winEffect: isRecord(o.winEffect) ? (o.winEffect as GambleOptionDef['winEffect']) : { arcs: 3 },
+                loseEffect: isRecord(o.loseEffect) ? (o.loseEffect as GambleOptionDef['loseEffect']) : { damage: 2 }
+              };
+            })
+          : []
+      }
+    : {
+        tilesPerMap: 5,
+        options: [
+          { id: 'ember_vault', name: 'Cracked Arc Vault', winChance: 0.5, oddsText: '50%: gain 3 Arcs. 50%: lose 2 Health.', winEffect: { arcs: 3 }, loseEffect: { damage: 2 } }
+        ]
+      };
+
+  // 18. Validate map_features.json
+  const rawMf = isRecord(raw.mapFeatures) ? raw.mapFeatures : null;
+  const mapFeatures: MapFeaturesConfig = rawMf
+    ? {
+        monsterNest: isRecord(rawMf.monsterNest)
+          ? {
+              maxPerMap: assertInt(rawMf.monsterNest, 'maxPerMap', 'map_features.json.monsterNest', 0),
+              maxHealth: assertInt(rawMf.monsterNest, 'maxHealth', 'map_features.json.monsterNest', 1),
+              spawnIntervalRounds: assertInt(rawMf.monsterNest, 'spawnIntervalRounds', 'map_features.json.monsterNest', 1),
+              name: assertNonEmptyString(rawMf.monsterNest, 'name', 'map_features.json.monsterNest')
+            }
+          : { maxPerMap: 1, maxHealth: 6, spawnIntervalRounds: 3, name: 'Monster Nest' },
+        altar: isRecord(rawMf.altar)
+          ? {
+              maxPerMap: assertInt(rawMf.altar, 'maxPerMap', 'map_features.json.altar', 0),
+              arcCost: assertInt(rawMf.altar, 'arcCost', 'map_features.json.altar', 0),
+              name: assertNonEmptyString(rawMf.altar, 'name', 'map_features.json.altar')
+            }
+          : { maxPerMap: 2, arcCost: 2, name: 'Hollow Altar' },
+        well: isRecord(rawMf.well)
+          ? {
+              maxPerMap: assertInt(rawMf.well, 'maxPerMap', 'map_features.json.well', 0),
+              name: assertNonEmptyString(rawMf.well, 'name', 'map_features.json.well')
+            }
+          : { maxPerMap: 2, name: 'Ancient Well' },
+        pressurePlate: isRecord(rawMf.pressurePlate)
+          ? {
+              maxPerMap: assertInt(rawMf.pressurePlate, 'maxPerMap', 'map_features.json.pressurePlate', 0),
+              revealRadius: assertInt(rawMf.pressurePlate, 'revealRadius', 'map_features.json.pressurePlate', 1),
+              name: assertNonEmptyString(rawMf.pressurePlate, 'name', 'map_features.json.pressurePlate')
+            }
+          : { maxPerMap: 3, revealRadius: 3, name: 'Pressure Plate' },
+        collapsingBridge: isRecord(rawMf.collapsingBridge)
+          ? {
+              maxPerMap: assertInt(rawMf.collapsingBridge, 'maxPerMap', 'map_features.json.collapsingBridge', 0),
+              becomesObstacle: assertNonEmptyString(rawMf.collapsingBridge, 'becomesObstacle', 'map_features.json.collapsingBridge'),
+              name: assertNonEmptyString(rawMf.collapsingBridge, 'name', 'map_features.json.collapsingBridge')
+            }
+          : { maxPerMap: 2, becomesObstacle: 'deep_water', name: 'Collapsing Bridge' },
+        sporeField: isRecord(rawMf.sporeField)
+          ? {
+              maxPerMap: assertInt(rawMf.sporeField, 'maxPerMap', 'map_features.json.sporeField', 0),
+              endTurnPoisonDamage: assertInt(rawMf.sporeField, 'endTurnPoisonDamage', 'map_features.json.sporeField', 0),
+              rangedBonus: assertInt(rawMf.sporeField, 'rangedBonus', 'map_features.json.sporeField', 0),
+              name: assertNonEmptyString(rawMf.sporeField, 'name', 'map_features.json.sporeField')
+            }
+          : { maxPerMap: 2, endTurnPoisonDamage: 1, rangedBonus: 1, name: 'Spore Field' },
+        campOutpost: isRecord(rawMf.campOutpost)
+          ? {
+              maxPerMap: assertInt(rawMf.campOutpost, 'maxPerMap', 'map_features.json.campOutpost', 0),
+              minDistanceFromCamp: assertInt(rawMf.campOutpost, 'minDistanceFromCamp', 'map_features.json.campOutpost', 1),
+              healAmount: assertInt(rawMf.campOutpost, 'healAmount', 'map_features.json.campOutpost', 1),
+              name: assertNonEmptyString(rawMf.campOutpost, 'name', 'map_features.json.campOutpost')
+            }
+          : { maxPerMap: 1, minDistanceFromCamp: 4, healAmount: 2, name: 'Camp Outpost' }
+      }
+    : {
+        monsterNest: { maxPerMap: 1, maxHealth: 6, spawnIntervalRounds: 3, name: 'Monster Nest' },
+        altar: { maxPerMap: 2, arcCost: 2, name: 'Hollow Altar' },
+        well: { maxPerMap: 2, name: 'Ancient Well' },
+        pressurePlate: { maxPerMap: 3, revealRadius: 3, name: 'Pressure Plate' },
+        collapsingBridge: { maxPerMap: 2, becomesObstacle: 'deep_water', name: 'Collapsing Bridge' },
+        sporeField: { maxPerMap: 2, endTurnPoisonDamage: 1, rangedBonus: 1, name: 'Spore Field' },
+        campOutpost: { maxPerMap: 1, minDistanceFromCamp: 4, healAmount: 2, name: 'Camp Outpost' }
+      };
+
+  // 19. Validate modifiers.json
+  const modifierList: RunModifierDef[] = Array.isArray(raw.modifiers)
+    ? raw.modifiers.map((m, i) => {
+        if (!isRecord(m)) throw new Error(`modifiers.json[${i}] must be an object`);
+        return {
+          id: assertNonEmptyString(m, 'id', `modifiers.json[${i}]`) as RunModifierId,
+          name: assertNonEmptyString(m, 'name', `modifiers.json[${i}]`),
+          description: assertNonEmptyString(m, 'description', `modifiers.json[${i}]`),
+          wakeRound: typeof m.wakeRound === 'number' ? assertInt(m, 'wakeRound', `modifiers.json[${i}]`, 1) : undefined,
+          rangedBonus: typeof m.rangedBonus === 'number' ? assertInt(m, 'rangedBonus', `modifiers.json[${i}]`, 0) : undefined
+        };
+      })
+    : [
+        { id: 'thick_fog', name: 'Thick Fog', description: 'Only adjacent tiles are revealed, and the Watchtower reveals nothing.' },
+        { id: 'hungry_beast', name: 'Hungry Beast', wakeRound: 3, description: 'The Beast starts moving at Round 3.' },
+        { id: 'keen_eyes', name: 'Keen Eyes', rangedBonus: 1, description: 'Ranged cards gain +1 range.' }
+      ];
+  const modifiers = new Map<RunModifierId, RunModifierDef>(modifierList.map((m) => [m.id, m]));
+
+  // 20. Validate hints.json
+  const rawHints = isRecord(raw.hints) ? raw.hints : null;
+  const hints: RetryHintsConfig = rawHints
+    ? {
+        noHealingKo: assertNonEmptyString(rawHints, 'noHealingKo', 'hints.json'),
+        beastAliveAtLimit: assertNonEmptyString(rawHints, 'beastAliveAtLimit', 'hints.json'),
+        noMarketUpgrade: assertNonEmptyString(rawHints, 'noMarketUpgrade', 'hints.json')
+      }
+    : {
+        noHealingKo: 'Bring a healer, or use Rest before you are low.',
+        beastAliveAtLimit: 'Find the lair sooner. Watch the compass.',
+        noMarketUpgrade: 'Upgrade a card at the market early.'
+      };
+
   return {
     config,
     biomes,
@@ -770,6 +940,11 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     shrineChoices,
     pet,
     structures,
+    stances,
+    gambles,
+    mapFeatures,
+    modifiers,
+    hints,
     lists: {
       biomes: biomeList,
       obstacles: obstacleList,
@@ -783,7 +958,9 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       objectives: objectiveList,
       unlocks: unlockList,
       marketItems: marketItemList,
-      shrineChoices: shrineChoiceList
+      shrineChoices: shrineChoiceList,
+      stances: stanceList,
+      modifiers: modifierList
     }
   };
 }

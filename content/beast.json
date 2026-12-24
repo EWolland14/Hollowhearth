@@ -15,5 +15,9 @@
   "phase30Radius": 2,
   "introLine": "A low rumble shakes the broken stone. The Beast rises from the dark to hunt the hearth.",
   "phase60Line": "The Beast slams the earth! Deep cracks split the tiles around it.",
-  "phase30Line": "The Beast bellows into the Hollow, summoning a lesser hunter to its side!"
+  "phase30Line": "The Beast bellows into the Hollow, summoning a lesser hunter to its side!",
+  "endgameThreshold": 20,
+  "endgameZoom": 0.8,
+  "endgameDurationMs": 1000,
+  "endgameLine": "The Hollow fractures beneath the Beast's fury! Press the final assault!"
 }

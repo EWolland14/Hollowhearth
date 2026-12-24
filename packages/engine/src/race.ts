@@ -11,6 +11,7 @@ import {
   basicStrike,
   buyMarketItem,
   chooseRelicCard,
+  chooseStance,
   createGame,
   endTurn,
   equipEarnedCard,
@@ -19,8 +20,10 @@ import {
   restExplorer,
   unequipGearSlot,
   upgradeCardAtMarket,
+  useAltar,
   useHealingSpring,
-  useShrine
+  useShrine,
+  useWell
 } from './engine.js';
 import type {
   ActionResult,
@@ -31,11 +34,13 @@ import type {
   GameState,
   GearSlot,
   RaceProgress,
+  StanceId,
   TileState
 } from './types.js';
 
 export type RaceAction =
-  | { kind: 'move'; coord: Coord }
+  | { kind: 'move'; coord: Coord; confirmGamble?: boolean }
+  | { kind: 'choose_stance'; stanceId: StanceId }
   | { kind: 'play_card'; cardInstanceId: string; target?: ActionTarget }
   | { kind: 'basic_attack'; target: ActionTarget }
   | { kind: 'rest' }
@@ -44,6 +49,8 @@ export type RaceAction =
   | { kind: 'use_healing_spring' }
   | { kind: 'adopt_pet' }
   | { kind: 'activate_watchtower' }
+  | { kind: 'use_altar' }
+  | { kind: 'use_well' }
   | { kind: 'use_shrine'; choiceId: string }
   | { kind: 'choose_relic'; cardId: string }
   | { kind: 'equip_gear'; cardId: string; slot: GearSlot }
@@ -84,12 +91,17 @@ export function createRaceGame(options: {
   const revealedByExplorer: Record<string, string[]> = {};
   const killsByExplorer: Record<string, number> = {};
 
-  // Ensure every racer begins Round 1 simultaneously with identical turn readiness
+  // Ensure every racer begins Round 1 simultaneously with identical turn readiness & Round 1 Arcs
   for (let i = 0; i < base.explorers.length; i++) {
     const exp = base.explorers[i];
     revealedByExplorer[exp.id] = initialRevealed.slice();
     killsByExplorer[exp.id] = 0;
+    if (i > 0) {
+      exp.arcs = Math.min(content.config.maxArcs, exp.arcs + content.config.arcsPerTurn);
+    }
     exp.speedRemaining = exp.baseSpeed;
+    exp.stance = 'standard';
+    exp.movedThisTurn = false;
     exp.usedBasicStrikeThisTurn = false;
     exp.usedRestThisTurn = false;
     exp.usedMarketThisTurn = false;
@@ -396,7 +408,10 @@ export function performRaceAction(
   let res: ActionResult;
   switch (action.kind) {
     case 'move':
-      res = moveExplorerAlongPath(working, explorerId, action.coord, content);
+      res = moveExplorerAlongPath(working, explorerId, action.coord, content, { confirmGamble: action.confirmGamble });
+      break;
+    case 'choose_stance':
+      res = chooseStance(working, explorerId, action.stanceId, content);
       break;
     case 'play_card':
       res = playCard(working, explorerId, action.cardInstanceId, action.target, content);
@@ -421,6 +436,12 @@ export function performRaceAction(
       break;
     case 'activate_watchtower':
       res = activateWatchtower(working, explorerId, content);
+      break;
+    case 'use_altar':
+      res = useAltar(working, explorerId, content);
+      break;
+    case 'use_well':
+      res = useWell(working, explorerId, content);
       break;
     case 'use_shrine':
       res = useShrine(working, explorerId, action.choiceId, content);

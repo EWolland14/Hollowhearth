@@ -1,0 +1,32 @@
+[
+  {
+    "id": "standard",
+    "name": "Standard",
+    "badge": "STD",
+    "shieldBonus": 0,
+    "speedBonus": 0,
+    "blocksMove": false,
+    "blocksAttack": false,
+    "description": "No bonus. Move and attack freely."
+  },
+  {
+    "id": "brace",
+    "name": "Brace",
+    "badge": "BRACE",
+    "shieldBonus": 2,
+    "speedBonus": 0,
+    "blocksMove": true,
+    "blocksAttack": false,
+    "description": "Do not move this turn. Gain 2 Shield until the start of your next turn."
+  },
+  {
+    "id": "sprint",
+    "name": "Sprint",
+    "badge": "SPRINT",
+    "shieldBonus": 0,
+    "speedBonus": 2,
+    "blocksMove": false,
+    "blocksAttack": true,
+    "description": "+2 Speed this turn. You cannot attack this turn."
+  }
+]

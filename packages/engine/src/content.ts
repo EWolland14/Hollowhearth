@@ -15,6 +15,11 @@ import marketJson from '../../../content/market.json' with { type: 'json' };
 import shrinesJson from '../../../content/shrines.json' with { type: 'json' };
 import petJson from '../../../content/pet.json' with { type: 'json' };
 import structuresJson from '../../../content/structures.json' with { type: 'json' };
+import stancesJson from '../../../content/stances.json' with { type: 'json' };
+import gamblesJson from '../../../content/gambles.json' with { type: 'json' };
+import mapFeaturesJson from '../../../content/map_features.json' with { type: 'json' };
+import modifiersJson from '../../../content/modifiers.json' with { type: 'json' };
+import hintsJson from '../../../content/hints.json' with { type: 'json' };
 import { validateAndBuildContent } from './schema.js';
 import type { ContentBundle } from './types.js';
 
@@ -37,7 +42,12 @@ export function loadContent(): ContentBundle {
       market: marketJson,
       shrines: shrinesJson,
       pet: petJson,
-      structures: structuresJson
+      structures: structuresJson,
+      stances: stancesJson,
+      gambles: gamblesJson,
+      mapFeatures: mapFeaturesJson,
+      modifiers: modifiersJson,
+      hints: hintsJson
     });
   }
   return cachedBundle;
