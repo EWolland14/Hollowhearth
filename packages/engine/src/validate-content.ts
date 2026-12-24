@@ -30,7 +30,8 @@ try {
     objectives: readJson('objectives.json'),
     unlocks: readJson('unlocks.json'),
     market: readJson('market.json'),
-    shrines: readJson('shrines.json')
+    shrines: readJson('shrines.json'),
+    pet: readJson('pet.json')
   });
   let templateCount = 0;
   for (const list of bundle.mapTemplates.values()) templateCount += list.length;

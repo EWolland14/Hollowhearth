@@ -1697,6 +1697,127 @@ body,
   min-height: 230px !important;
 }
 
+/* Phase 4: Gear Slots, Pet Chip, & Scars Badge on Explorer Panel */
+.explorer-gear-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 10px;
+  background: rgba(16, 18, 24, 0.94);
+  border-top: 1px solid rgba(141, 107, 56, 0.42);
+  font-size: 10.5px;
+}
+
+.gear-slot-chip {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 0;
+}
+
+.gear-slot-chip:hover {
+  color: var(--gold-bright);
+}
+
+.gear-slot-chip strong {
+  color: var(--ink-light);
+}
+
+.pet-status-chip {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(94, 58, 20, 0.72);
+  border: 1px solid var(--gold-main);
+  color: #ffe394;
+  white-space: nowrap;
+}
+
+.pet-status-chip.is-ko {
+  opacity: 0.55;
+  border-color: #6b655e;
+  color: var(--ink-muted);
+}
+
+.scar-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(112, 26, 20, 0.88);
+  border: 1px solid #e06a52;
+  color: #ffd4ca;
+  white-space: nowrap;
+}
+
+.gear-active-slots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.gear-slot-box {
+  background: rgba(20, 23, 31, 0.92);
+  border: 1px solid var(--bronze-border);
+  border-radius: 7px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gear-slot-label {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gold-main);
+  letter-spacing: 0.06em;
+}
+
+.gear-slot-val {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.gear-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.gear-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(28, 32, 42, 0.85);
+  border: 1px solid rgba(141, 107, 56, 0.36);
+  font-size: 12.5px;
+}
+
+.gear-row-btns {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
 /* ===========================
    LOG DRAWER, TOOLTIP, TOAST & END MODAL
    =========================== */

@@ -15,6 +15,7 @@ import {
   coordKey,
   createGame,
   endTurn,
+  equipEarnedCard,
   getActiveExplorer,
   getReachableTiles,
   getValidCardTargets,
@@ -23,6 +24,7 @@ import {
   moveExplorerAlongPath,
   playCard,
   restExplorer,
+  unequipGearSlot,
   useShrine,
   type ActionTarget,
   type CardDef,
@@ -32,6 +34,7 @@ import {
   type ExplorerState,
   type GameEvent,
   type GameState,
+  type GearSlot,
   type UnlockDef
 } from '@hollowhearth/engine';
 import { IsometricBoardScene, type BoardInteractionMode, type HoverPayload } from './boardScene.js';
@@ -462,6 +465,7 @@ class HollowhearthApp {
   private logOpen = false;
   private marketOpen = false;
   private shrineOpen = false;
+  private gearOpen = false;
   private reducedMotion = false;
   private seed: string;
   private seedWasSpecified = false;
@@ -752,8 +756,10 @@ class HollowhearthApp {
         this.showToast('Arcs full', 'info');
       } else if (ev.type === 'explorer_rested' || ev.type === 'camp_heal') {
         this.showToast(ev.message, 'success');
-      } else if (ev.type === 'market_purchase' || ev.type === 'shrine_used' || ev.type === 'relic_choice_picked') {
+      } else if (ev.type === 'market_purchase' || ev.type === 'shrine_used' || ev.type === 'relic_choice_picked' || ev.type === 'pet_acquired' || ev.type === 'pet_revived' || ev.type === 'pet_ability_unlocked' || ev.type === 'gear_equipped' || ev.type === 'gear_unequipped') {
         this.showToast(ev.message, 'success');
+      } else if (ev.type === 'explorer_scarred' || ev.type === 'pet_knocked_out') {
+        this.showToast(ev.message, 'error');
       } else if (ev.type === 'ember_tide_warning') {
         this.showToast('Ember Tide warning: an edge tile turns to lava next round!', 'info');
       } else if (ev.type === 'ember_tide_strike') {
@@ -835,6 +841,8 @@ class HollowhearthApp {
       | { kind: 'buy_market'; itemId: string }
       | { kind: 'use_shrine'; choiceId: string }
       | { kind: 'choose_relic'; cardId: string }
+      | { kind: 'equip_gear'; cardId: string; slot: GearSlot }
+      | { kind: 'unequip_gear'; slot: GearSlot }
       | { kind: 'end_turn' }
   ): void {
     if (!this.isSinglePlayer && this.room && this.wsConnected) {
@@ -897,6 +905,22 @@ class HollowhearthApp {
     if (action.kind === 'choose_relic') {
       const res = chooseRelicCard(this.state, active.id, action.cardId, this.content);
       if (!res.ok) return this.showToast(res.error ?? 'Relic choice failed.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'equip_gear') {
+      const res = equipEarnedCard(this.state, active.id, action.cardId, action.slot, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Could not equip card.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'unequip_gear') {
+      const res = unequipGearSlot(this.state, active.id, action.slot, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Could not unequip slot.');
       this.state = res.state;
       this.syncAll();
       this.processEventFeedback(prevState, res.events);
@@ -1537,6 +1561,11 @@ class HollowhearthApp {
     const roomCode = this.room?.code ?? null;
     const isHost = Boolean(this.room ? this.room.hostPlayerId === this.myPlayerId : true);
 
+    const inspectedLive = this.state.explorers.find((e) => e.id === inspectedDef.id);
+    const weaponName = inspectedLive?.weaponSlot ? (this.content.cards.get(inspectedLive.weaponSlot)?.name ?? inspectedLive.weaponSlot) : 'Empty';
+    const charmName = inspectedLive?.charmSlot ? (this.content.cards.get(inspectedLive.charmSlot)?.name ?? inspectedLive.charmSlot) : 'Empty';
+    const petForInspected = this.state.pet && this.state.pet.ownerId === inspectedDef.id ? this.state.pet : null;
+
     const explorerCardHtml = `
       <section class="explorer-card" aria-label="Explorer Details">
         <div class="explorer-card-header">
@@ -1546,7 +1575,7 @@ class HollowhearthApp {
             <span class="explorer-role">${escapeHtml(inspectedDef.role)}</span>
           </div>
           <div class="explorer-stat-row">
-            <span class="stat-chip">${iconHeart()}<span>HP ${inspectedSnap.hp}</span></span>
+            <span class="stat-chip">${iconHeart()}<span>HP ${inspectedSnap.hp}/${inspectedSnap.maxHp}</span></span>
             <span class="stat-sep">|</span>
             <span class="stat-chip">${iconBoot()}<span>SPD ${inspectedSnap.spd}</span></span>
             <span class="stat-sep">|</span>
@@ -1554,6 +1583,25 @@ class HollowhearthApp {
           </div>
         </div>
         <div class="explorer-card-flavor">${escapeHtml(inspectedDef.flavorText)}</div>
+        <div class="explorer-gear-strip">
+          <button type="button" class="gear-slot-chip" id="btn-open-gear" title="Equip earned cards into Weapon (+1 dmg) or Charm (+1 Shield)">
+            <span>WEAPON: <strong>${escapeHtml(weaponName)}</strong></span>
+            <span class="stat-sep">|</span>
+            <span>CHARM: <strong>${escapeHtml(charmName)}</strong></span>
+          </button>
+          ${
+            petForInspected
+              ? `<span class="pet-status-chip ${petForInspected.knockedOut ? 'is-ko' : ''}" title="${escapeHtml(this.content.pet.firstPassive.description)}${petForInspected.secondAbilityUnlocked ? ` + ${this.content.pet.secondAbility.description}` : ` (${petForInspected.objectivesCompletedWithPet}/${this.content.pet.secondAbilityObjectivesRequired} objectives)`}">
+                  ${escapeHtml(petForInspected.name)} ${petForInspected.knockedOut ? 'KO' : `${petForInspected.health}/${petForInspected.maxHealth}`}
+                </span>`
+              : ''
+          }
+          ${
+            inspectedLive && inspectedLive.scars > 0
+              ? `<span class="scar-badge" title="Each Beast hit of 6+ damage inflicts a Scar (-1 max HP, minimum 6).">SCARS ${inspectedLive.scars}</span>`
+              : ''
+          }
+        </div>
       </section>
     `;
 
@@ -1983,6 +2031,65 @@ class HollowhearthApp {
       `;
     }
 
+    // Phase 4.2: Gear Slots Equip/Unequip Modal (Weapon +1 dmg, Charm +1 Shield, counts toward 4-card limit)
+    const gearModalHtml =
+      this.gearOpen && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="gear-modal">
+            <div class="feature-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">GEAR SLOTS (${active.earnedCardIds.length}/${this.content.config.maxEarnedCards} EARNED)</h3>
+                  <div class="feature-modal-sub">Equip earned cards instead of holding them in hand. Weapon gives +1 attack damage; Charm gives +1 Shield at turn start.</div>
+                </div>
+                <button type="button" class="log-close-btn" id="btn-close-gear">Close</button>
+              </div>
+              <div class="gear-active-slots">
+                <div class="gear-slot-box">
+                  <div class="gear-slot-label">WEAPON SLOT (+1 DMG)</div>
+                  <div class="gear-slot-val">${active.weaponSlot ? escapeHtml(this.content.cards.get(active.weaponSlot)?.name ?? active.weaponSlot) : 'Empty'}</div>
+                  ${active.weaponSlot ? `<button type="button" class="sel-btn cancel" data-unequip-slot="weapon">Unequip</button>` : ''}
+                </div>
+                <div class="gear-slot-box">
+                  <div class="gear-slot-label">CHARM SLOT (+1 SHIELD)</div>
+                  <div class="gear-slot-val">${active.charmSlot ? escapeHtml(this.content.cards.get(active.charmSlot)?.name ?? active.charmSlot) : 'Empty'}</div>
+                  ${active.charmSlot ? `<button type="button" class="sel-btn cancel" data-unequip-slot="charm">Unequip</button>` : ''}
+                </div>
+              </div>
+              <div class="gear-card-list">
+                ${
+                  active.earnedCardIds.length === 0
+                    ? `<div class="feature-modal-sub">No earned cards yet. Find Relics, visit Shrines, or buy cards at the Market.</div>`
+                    : active.earnedCardIds
+                        .map((cid) => {
+                          const cDef = this.content.cards.get(cid);
+                          if (!cDef) return '';
+                          const isEquipped = active.weaponSlot === cid || active.charmSlot === cid;
+                          return `
+                            <div class="gear-card-row">
+                              <div>
+                                <strong>${escapeHtml(cDef.name)}</strong>
+                                <div class="feature-modal-sub">${escapeHtml(cDef.description)}</div>
+                              </div>
+                              <div class="gear-row-btns">
+                                ${
+                                  isEquipped
+                                    ? `<span class="market-bought-badge">EQUIPPED</span>`
+                                    : `<button type="button" class="sel-btn confirm" data-equip-card="${escapeHtml(cid)}" data-equip-slot="weapon">Weapon</button>
+                                       <button type="button" class="sel-btn confirm" data-equip-card="${escapeHtml(cid)}" data-equip-slot="charm">Charm</button>`
+                                }
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')
+                }
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
     this.hudOverlay.innerHTML = `
       <div class="top-stack">
         ${topHudHtml}
@@ -1997,6 +2104,7 @@ class HollowhearthApp {
       ${marketPanelHtml}
       ${shrineModalHtml}
       ${relicModalHtml}
+      ${gearModalHtml}
       ${endScreenHtml}
     `;
 
@@ -2075,6 +2183,35 @@ class HollowhearthApp {
       el.addEventListener('click', () => {
         const cardId = el.dataset.pickRelic;
         if (cardId) this.dispatchAction({ kind: 'choose_relic', cardId });
+      });
+    });
+
+    this.hudOverlay.querySelector('#btn-open-gear')?.addEventListener('click', () => {
+      this.gearOpen = true;
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelector('#btn-close-gear')?.addEventListener('click', () => {
+      this.gearOpen = false;
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelectorAll<HTMLElement>('[data-equip-card]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const cardId = el.dataset.equipCard;
+        const slot = el.dataset.equipSlot as GearSlot | undefined;
+        if (cardId && (slot === 'weapon' || slot === 'charm')) {
+          this.dispatchAction({ kind: 'equip_gear', cardId, slot });
+        }
+      });
+    });
+
+    this.hudOverlay.querySelectorAll<HTMLElement>('[data-unequip-slot]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const slot = el.dataset.unequipSlot as GearSlot | undefined;
+        if (slot === 'weapon' || slot === 'charm') {
+          this.dispatchAction({ kind: 'unequip_gear', slot });
+        }
       });
     });
 

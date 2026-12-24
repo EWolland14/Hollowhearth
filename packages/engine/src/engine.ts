@@ -28,6 +28,7 @@ import type {
   ExplorerState,
   GameEvent,
   GameState,
+  GearSlot,
   MarketStockItem,
   MonsterIntent,
   MonsterState,
@@ -74,6 +75,7 @@ function cloneState(state: GameState): GameState {
       position: { ...state.beast.position },
       attackedByThisRound: (state.beast.attackedByThisRound ?? []).slice()
     },
+    pet: state.pet ? { ...state.pet, position: { ...state.pet.position } } : null,
     marketStock: (state.marketStock ?? []).map((s) => ({ ...s })),
     pendingRelicChoice: state.pendingRelicChoice
       ? { explorerId: state.pendingRelicChoice.explorerId, cardIds: state.pendingRelicChoice.cardIds.slice() }
@@ -369,6 +371,24 @@ function tryCompleteObjective(
       data: { objectiveId: cur.id, rewardArcs: gained }
     }
   );
+
+  // Phase 4.1: Companion pet gains its second ability after completing 3 objectives while on the map
+  if (state.pet && !state.pet.knockedOut && state.pet.ownerId === explorer.id) {
+    state.pet.objectivesCompletedWithPet += 1;
+    if (
+      !state.pet.secondAbilityUnlocked &&
+      state.pet.objectivesCompletedWithPet >= content.pet.secondAbilityObjectivesRequired
+    ) {
+      state.pet.secondAbilityUnlocked = true;
+      emitEvent(
+        state,
+        events,
+        'pet_ability_unlocked',
+        `${state.pet.name} awakened ${content.pet.secondAbility.name}! (${content.pet.secondAbility.description})`,
+        { actorId: explorer.id, data: { abilityId: content.pet.secondAbility.id } }
+      );
+    }
+  }
 }
 
 /** Pure win/loss check: Win when Beast HP <= 0; Lose when all explorers are knocked out. No draw state. */
@@ -555,13 +575,24 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
 
   if (explorer.knockedOut || state.status !== 'active') return;
 
-  // 5. Apply Frost Ridge start-of-turn Shield
+  // 5. Apply Frost Ridge start-of-turn Shield, Companion Pet passive Shield, and Charm gear slot Shield
   if (featureDef?.startOfTurnShield) {
     explorer.shield = Math.max(explorer.shield, featureDef.startOfTurnShield);
     emitEvent(state, events, 'terrain_effect', `${explorer.name} gained ${featureDef.startOfTurnShield} Shield on ${featureDef.name}.`, {
       actorId: explorer.id,
       data: { feature: featureDef.id, shield: featureDef.startOfTurnShield }
     });
+  }
+  if (state.pet && !state.pet.knockedOut && state.pet.ownerId === explorer.id && content.pet.firstPassive.shieldAtTurnStart) {
+    explorer.shield += content.pet.firstPassive.shieldAtTurnStart;
+    // Pet also takes 1 lava damage if standing on lava
+    const petTile = state.tiles[coordKey(state.pet.position)];
+    if (petTile?.feature === 'lava') {
+      damagePet(state, content.config.emberTideDamage, 'Lava', events);
+    }
+  }
+  if (explorer.charmSlot && content.config.charmSlotShieldBonus > 0) {
+    explorer.shield += content.config.charmSlotShieldBonus;
   }
 
   // 6. Compute turn Speed & reset per-turn action flags
@@ -579,7 +610,8 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
 }
 
 function rollMarketStock(state: GameState, content: ContentBundle): MarketStockItem[] {
-  const pool = content.lists.marketItems;
+  // Only one pet per run: exclude companion_pet once a pet exists in this run
+  const pool = content.lists.marketItems.filter((item) => !(item.effect.grantPet && state.pet !== null));
   if (pool.length === 0) return [];
   const shuffled = withRng(state, (r) => r.shuffle([...pool]));
   return shuffled.slice(0, content.config.marketStockSize).map((item) => ({
@@ -589,6 +621,58 @@ function rollMarketStock(state: GameState, content: ContentBundle): MarketStockI
     description: item.description,
     bought: false
   }));
+}
+
+function grantPetToExplorer(
+  state: GameState,
+  explorer: ExplorerState,
+  content: ContentBundle,
+  events: GameEvent[],
+  sourceLabel: string
+): boolean {
+  if (state.pet !== null) {
+    // Only one pet per run -> convert duplicate discovery to +2 Arcs
+    const added = addArcs(state, explorer, content.config.earnedOverflowArcs, content, false);
+    emitEvent(state, events, 'discovery', `${explorer.name} already has a companion; gained +${added} Arcs.`, {
+      actorId: explorer.id
+    });
+    return false;
+  }
+  state.pet = {
+    id: content.pet.id,
+    name: content.pet.name,
+    ownerId: explorer.id,
+    position: { ...explorer.position },
+    health: content.pet.maxHealth,
+    maxHealth: content.pet.maxHealth,
+    knockedOut: false,
+    objectivesCompletedWithPet: 0,
+    secondAbilityUnlocked: false
+  };
+  state.stats.petUsed = true;
+  emitEvent(state, events, 'pet_acquired', `${explorer.name} gained companion ${content.pet.name} (${sourceLabel})!`, {
+    actorId: explorer.id,
+    data: { petId: content.pet.id }
+  });
+  return true;
+}
+
+/** Pure helper to apply damage to the companion pet (can be knocked out; revivable by Rest or Mend). */
+export function damagePet(
+  state: GameState,
+  amount: number,
+  source: string,
+  events: GameEvent[]
+): void {
+  if (!state.pet || state.pet.knockedOut || amount <= 0) return;
+  state.pet.health = Math.max(0, state.pet.health - amount);
+  if (state.pet.health === 0) {
+    state.pet.knockedOut = true;
+    emitEvent(state, events, 'pet_knocked_out', `${state.pet.name} was knocked out by ${source}! Revive with Rest or Mend.`, {
+      actorId: state.pet.ownerId,
+      data: { source }
+    });
+  }
 }
 
 function grantEarnedCardToExplorer(
@@ -735,6 +819,9 @@ export function createGame(options: {
       usedBasicStrikeThisTurn: false,
       usedRestThisTurn: false,
       usedMarketThisTurn: false,
+      scars: 0,
+      weaponSlot: null,
+      charmSlot: null,
       earnedCardIds: [],
       relics: [],
       deck: [],
@@ -774,6 +861,7 @@ export function createGame(options: {
       phase30Triggered: false,
       attackedByThisRound: []
     },
+    pet: null,
     marketStock: [],
     marketLastRefreshRound: 1,
     pendingRelicChoice: null,
@@ -794,6 +882,8 @@ export function createGame(options: {
       restCount: 0,
       marketPurchases: 0,
       shrinesUsed: 0,
+      petUsed: false,
+      scarsTaken: 0,
       damageTurns: 0,
       healTurns: 0,
       arcsEarnedTotal: 0,
@@ -1050,6 +1140,10 @@ export function resolveDiscovery(
       });
       break;
     }
+    case 'pet': {
+      grantPetToExplorer(state, explorer, content, events, 'Discovery');
+      break;
+    }
   }
 }
 
@@ -1104,7 +1198,12 @@ export function moveExplorer(
   }
   active.speedRemaining -= stepCheck.moveCost;
 
+  const prevExplorerPos = { ...active.position };
   active.position = { ...target };
+  // Phase 4.1: Companion pet follows the explorer cleanly onto their previous tile
+  if (next.pet && !next.pet.knockedOut && next.pet.ownerId === active.id) {
+    next.pet.position = prevExplorerPos;
+  }
   emitEvent(next, events, 'explorer_moved', `${active.name} moved.`, {
     actorId: active.id,
     data: { to: { ...target }, speedRemaining: active.speedRemaining }
@@ -1415,10 +1514,17 @@ function dealDamageToEnemyTarget(
   allowFormation = true
 ): void {
   const formationEnabled = !state.isSinglePlayer && state.explorers.length > 1;
+  // Phase 4.1 & 4.2: Weapon gear slot (+1 dmg) and Pet second ability Ember Fang (+1 dmg)
+  const weaponBonus = attacker.weaponSlot ? content.config.weaponSlotDamageBonus : 0;
+  const petDmgBonus =
+    state.pet && !state.pet.knockedOut && state.pet.ownerId === attacker.id && state.pet.secondAbilityUnlocked
+      ? (content.pet.secondAbility.bonusAttackDamage ?? 0)
+      : 0;
+  const effectiveAmount = amount + weaponBonus + petDmgBonus;
 
   if (target.targetBeast) {
     // Formation check on Beast (multiplayer only)
-    let totalDamage = amount;
+    let totalDamage = effectiveAmount;
     let formationBonus = 0;
     const hadOtherAttacker = state.beast.attackedByThisRound.some((id) => id !== attacker.id);
     if (formationEnabled && !state.beast.attackedByThisRound.includes(attacker.id)) {
@@ -1459,7 +1565,7 @@ function dealDamageToEnemyTarget(
     }
 
     // Phase C.2: Formation (multiplayer only: +1 damage when 2 explorers attack the same monster in the same round)
-    let totalDamage = amount;
+    let totalDamage = effectiveAmount;
     let formationBonus = 0;
     const hadOtherAttacker = monster.attackedByThisRound.some((id) => id !== attacker.id);
     if (formationEnabled && !monster.attackedByThisRound.includes(attacker.id)) {
@@ -1773,6 +1879,18 @@ export function playCard(
     } else {
       const pouchBonus = cardDef.id === 'heal' ? getRelicPassiveBonus(active, 'heal_bonus', content) : 0;
       healExplorerHealth(healTargetExplorer, eff.heal + pouchBonus);
+      // Phase 4.1: Mend also revives or heals the explorer's companion pet!
+      if (cardDef.id === 'mend' && next.pet && next.pet.ownerId === active.id) {
+        if (next.pet.knockedOut) {
+          next.pet.knockedOut = false;
+          next.pet.health = content.pet.reviveHealthOnMend;
+          emitEvent(next, events, 'pet_revived', `${active.name} revived ${next.pet.name} with Mend!`, {
+            actorId: active.id
+          });
+        } else {
+          next.pet.health = Math.min(next.pet.maxHealth, next.pet.health + eff.heal);
+        }
+      }
     }
   }
 
@@ -1911,6 +2029,18 @@ export function restExplorer(
   active.arcs -= content.config.restArcCost;
   active.usedRestThisTurn = true;
   const healed = healExplorerHealth(active, content.config.restHealAmount);
+  // Phase 4.1: Rest also revives a knocked-out companion pet (or heals it by 2)
+  if (next.pet && next.pet.ownerId === active.id) {
+    if (next.pet.knockedOut) {
+      next.pet.knockedOut = false;
+      next.pet.health = content.pet.reviveHealthOnRest;
+      emitEvent(next, events, 'pet_revived', `${active.name} revived ${next.pet.name} while resting!`, {
+        actorId: active.id
+      });
+    } else {
+      next.pet.health = Math.min(next.pet.maxHealth, next.pet.health + content.pet.reviveHealthOnRest);
+    }
+  }
   next.stats.restCount += 1;
   emitEvent(next, events, 'explorer_rested', `${active.name} rested (-${content.config.restArcCost} Arcs, +${healed} Health).`, {
     actorId: active.id,
@@ -1983,6 +2113,10 @@ export function buyMarketItem(
     } else {
       addArcs(next, active, content.config.earnedOverflowArcs, content, false);
     }
+  }
+
+  if (eff.grantPet) {
+    grantPetToExplorer(next, active, content, events, 'Market');
   }
 
   emitEvent(next, events, 'market_purchase', `${active.name} bought ${stockEntry.name} (${stockEntry.arcCost} Arcs).`, {
@@ -2079,6 +2213,82 @@ export function chooseRelicCard(
   emitEvent(next, events, 'relic_choice_picked', `${explorer.name} chose ${content.cards.get(chosenCardId)?.name ?? chosenCardId}.`, {
     actorId: explorer.id,
     data: { cardId: chosenCardId }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Phase 4.2: Equip an owned earned card into the explorer's Weapon or Charm gear slot (counts toward 4-card limit). */
+export function equipEarnedCard(
+  state: GameState,
+  explorerId: string,
+  cardId: string,
+  slot: GearSlot,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') return { ok: false, state: next, events, error: 'Game has already ended.' };
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  if (!active.earnedCardIds.includes(cardId)) {
+    return { ok: false, state: next, events, error: 'You do not own that earned card.' };
+  }
+  if (active.weaponSlot === cardId || active.charmSlot === cardId) {
+    return { ok: false, state: next, events, error: 'That card is already equipped in a gear slot.' };
+  }
+
+  // If another card was in that slot, return it to the discard pile so it stays in the 4-card pool
+  const prevInSlot = slot === 'weapon' ? active.weaponSlot : active.charmSlot;
+  if (prevInSlot) {
+    active.discard.push({ instanceId: allocId(next, 'earned'), cardId: prevInSlot });
+  }
+
+  // Remove the newly equipped card from hand, deck, or discard so it lives in the gear slot instead of hand
+  const removeOne = (arr: CardInstance[]) => {
+    const idx = arr.findIndex((c) => c.cardId === cardId);
+    if (idx >= 0) {
+      arr.splice(idx, 1);
+      return true;
+    }
+    return false;
+  };
+  removeOne(active.hand) || removeOne(active.deck) || removeOne(active.discard);
+
+  if (slot === 'weapon') active.weaponSlot = cardId;
+  else active.charmSlot = cardId;
+
+  const cardName = content.cards.get(cardId)?.name ?? cardId;
+  emitEvent(next, events, 'gear_equipped', `${active.name} equipped ${cardName} in ${slot} slot.`, {
+    actorId: active.id,
+    data: { cardId, slot }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Phase 4.2: Unequip a card from the Weapon or Charm gear slot back into the explorer's discard pile. */
+export function unequipGearSlot(
+  state: GameState,
+  explorerId: string,
+  slot: GearSlot,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') return { ok: false, state: next, events, error: 'Game has already ended.' };
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+
+  const prevInSlot = slot === 'weapon' ? active.weaponSlot : active.charmSlot;
+  if (!prevInSlot) return { ok: false, state: next, events, error: `No card equipped in ${slot} slot.` };
+
+  if (slot === 'weapon') active.weaponSlot = null;
+  else active.charmSlot = null;
+  active.discard.push({ instanceId: allocId(next, 'earned'), cardId: prevInSlot });
+
+  const cardName = content.cards.get(prevInSlot)?.name ?? prevInSlot;
+  emitEvent(next, events, 'gear_unequipped', `${active.name} unequipped ${cardName} from ${slot} slot.`, {
+    actorId: active.id,
+    data: { cardId: prevInSlot, slot }
   });
   return { ok: true, state: next, events };
 }
@@ -2515,6 +2725,24 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
       actorId: state.beast.id,
       data: { targetExplorerId: adjTarget.id, damage: dealt, coord: { ...adjTarget.position } }
     });
+    // Phase 4.3: Scars — if the Beast deals >= 6 damage in a single hit, lower max Health by 1 (never below 6)
+    if (dealt >= content.config.scarDamageThreshold) {
+      adjTarget.scars += 1;
+      state.stats.scarsTaken += 1;
+      adjTarget.maxHealth = Math.max(content.config.scarMinMaxHealth, adjTarget.maxHealth - content.config.scarMaxHealthPenalty);
+      adjTarget.health = Math.min(adjTarget.health, adjTarget.maxHealth);
+      emitEvent(
+        state,
+        events,
+        'explorer_scarred',
+        `${adjTarget.name} suffered a Scar! Max Health lowered to ${adjTarget.maxHealth}.`,
+        { actorId: adjTarget.id, data: { scars: adjTarget.scars, maxHealth: adjTarget.maxHealth } }
+      );
+    }
+    // Companion pet adjacent to the Beast can take splash damage (knocked out if HP hits 0)
+    if (state.pet && !state.pet.knockedOut && state.pet.ownerId === adjTarget.id) {
+      damagePet(state, 2, state.beast.name, events);
+    }
     if (state.status !== 'active') return;
   }
 

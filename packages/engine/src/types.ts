@@ -231,7 +231,41 @@ export interface CardDef {
   description: string;
 }
 
-export type DiscoveryId = 'empty' | 'monster' | 'arc_cache' | 'healing_herb' | 'relic' | 'trap';
+export interface PetPassiveDef {
+  id: string;
+  name: string;
+  shieldAtTurnStart?: number;
+  bonusAttackDamage?: number;
+  description: string;
+}
+
+export interface PetDef {
+  id: string;
+  name: string;
+  maxHealth: number;
+  reviveHealthOnRest: number;
+  reviveHealthOnMend: number;
+  marketArcCost: number;
+  firstPassive: PetPassiveDef;
+  secondAbilityObjectivesRequired: number;
+  secondAbility: PetPassiveDef;
+}
+
+export interface PetState {
+  id: string;
+  name: string;
+  ownerId: string;
+  position: Coord;
+  health: number;
+  maxHealth: number;
+  knockedOut: boolean;
+  objectivesCompletedWithPet: number;
+  secondAbilityUnlocked: boolean;
+}
+
+export type GearSlot = 'weapon' | 'charm';
+
+export type DiscoveryId = 'empty' | 'monster' | 'arc_cache' | 'healing_herb' | 'relic' | 'trap' | 'pet';
 
 export interface DiscoveryDef {
   id: DiscoveryId;
@@ -296,6 +330,11 @@ export interface GameConfig {
   relicChoiceCount: number;
   emberTideInterval: number;
   emberTideDamage: number;
+  weaponSlotDamageBonus: number;
+  charmSlotShieldBonus: number;
+  scarDamageThreshold: number;
+  scarMaxHealthPenalty: number;
+  scarMinMaxHealth: number;
   basicStrikeDamage: number;
   basicStrikeRange: number;
   reviveHealth: number;
@@ -328,6 +367,7 @@ export interface ContentBundle {
   unlocks: ReadonlyMap<string, UnlockDef>;
   marketItems: ReadonlyMap<string, MarketItemDef>;
   shrineChoices: ReadonlyMap<string, ShrineChoiceDef>;
+  pet: PetDef;
   lists: {
     biomes: readonly BiomeDef[];
     obstacles: readonly ObstacleDef[];
@@ -410,6 +450,9 @@ export interface ExplorerState {
   usedBasicStrikeThisTurn: boolean;
   usedRestThisTurn: boolean;
   usedMarketThisTurn: boolean;
+  scars: number;
+  weaponSlot: string | null;
+  charmSlot: string | null;
   earnedCardIds: string[];
   relics: string[];
   deck: CardInstance[];
@@ -496,6 +539,13 @@ export interface GameEvent {
     | 'relic_choice_picked'
     | 'ember_tide_warning'
     | 'ember_tide_strike'
+    | 'pet_acquired'
+    | 'pet_knocked_out'
+    | 'pet_revived'
+    | 'pet_ability_unlocked'
+    | 'gear_equipped'
+    | 'gear_unequipped'
+    | 'explorer_scarred'
     | 'terrain_effect'
     | 'monument_income'
     | 'poison_damage'
@@ -551,6 +601,7 @@ export interface GameState {
   explorers: ExplorerState[];
   monsters: MonsterState[];
   beast: BeastState;
+  pet: PetState | null;
   marketStock: MarketStockItem[];
   marketLastRefreshRound: number;
   pendingRelicChoice: PendingRelicChoice | null;
@@ -571,6 +622,8 @@ export interface GameState {
     restCount: number;
     marketPurchases: number;
     shrinesUsed: number;
+    petUsed: boolean;
+    scarsTaken: number;
     damageTurns: number;
     healTurns: number;
     arcsEarnedTotal: number;

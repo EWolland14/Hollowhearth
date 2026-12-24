@@ -17,6 +17,7 @@ import type {
   ObjectiveDef,
   ObjectiveId,
   ObstacleDef,
+  PetDef,
   ShrineChoiceDef,
   TileFeatureDef,
   UnlockDef
@@ -45,7 +46,8 @@ const VALID_DISCOVERY_IDS = new Set([
   'arc_cache',
   'healing_herb',
   'relic',
-  'trap'
+  'trap',
+  'pet'
 ]);
 const VALID_OBJECTIVE_IDS = new Set<ObjectiveId>([
   'defeat_small_monster',
@@ -102,6 +104,7 @@ export interface RawContentInput {
   unlocks: unknown;
   market?: unknown;
   shrines?: unknown;
+  pet?: unknown;
 }
 
 export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
@@ -151,6 +154,11 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
   const relicChoiceCount = typeof cfg.relicChoiceCount === 'number' ? assertInt(cfg, 'relicChoiceCount', 'config.json', 1) : 2;
   const emberTideInterval = typeof cfg.emberTideInterval === 'number' ? assertInt(cfg, 'emberTideInterval', 'config.json', 1) : 3;
   const emberTideDamage = typeof cfg.emberTideDamage === 'number' ? assertInt(cfg, 'emberTideDamage', 'config.json', 1) : 1;
+  const weaponSlotDamageBonus = typeof cfg.weaponSlotDamageBonus === 'number' ? assertInt(cfg, 'weaponSlotDamageBonus', 'config.json', 0) : 1;
+  const charmSlotShieldBonus = typeof cfg.charmSlotShieldBonus === 'number' ? assertInt(cfg, 'charmSlotShieldBonus', 'config.json', 0) : 1;
+  const scarDamageThreshold = typeof cfg.scarDamageThreshold === 'number' ? assertInt(cfg, 'scarDamageThreshold', 'config.json', 1) : 6;
+  const scarMaxHealthPenalty = typeof cfg.scarMaxHealthPenalty === 'number' ? assertInt(cfg, 'scarMaxHealthPenalty', 'config.json', 1) : 1;
+  const scarMinMaxHealth = typeof cfg.scarMinMaxHealth === 'number' ? assertInt(cfg, 'scarMinMaxHealth', 'config.json', 1) : 6;
   const basicStrikeDamage = assertInt(cfg, 'basicStrikeDamage', 'config.json', 1);
   const basicStrikeRange = assertInt(cfg, 'basicStrikeRange', 'config.json', 1);
   const reviveHealth = assertInt(cfg, 'reviveHealth', 'config.json', 1);
@@ -200,6 +208,11 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     relicChoiceCount,
     emberTideInterval,
     emberTideDamage,
+    weaponSlotDamageBonus,
+    charmSlotShieldBonus,
+    scarDamageThreshold,
+    scarMaxHealthPenalty,
+    scarMinMaxHealth,
     basicStrikeDamage,
     basicStrikeRange,
     reviveHealth,
@@ -675,6 +688,32 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     shrineChoiceList.push(def);
   }
 
+  // 14. Validate pet.json
+  const rawPet = isRecord(raw.pet) ? raw.pet : null;
+  const pet: PetDef = rawPet
+    ? {
+        id: assertNonEmptyString(rawPet, 'id', 'pet.json'),
+        name: assertNonEmptyString(rawPet, 'name', 'pet.json'),
+        maxHealth: assertInt(rawPet, 'maxHealth', 'pet.json', 1),
+        reviveHealthOnRest: assertInt(rawPet, 'reviveHealthOnRest', 'pet.json', 1),
+        reviveHealthOnMend: assertInt(rawPet, 'reviveHealthOnMend', 'pet.json', 1),
+        marketArcCost: assertInt(rawPet, 'marketArcCost', 'pet.json', 1),
+        firstPassive: rawPet.firstPassive as PetDef['firstPassive'],
+        secondAbilityObjectivesRequired: assertInt(rawPet, 'secondAbilityObjectivesRequired', 'pet.json', 1),
+        secondAbility: rawPet.secondAbility as PetDef['secondAbility']
+      }
+    : {
+        id: 'ember_pup',
+        name: 'Ember Pup',
+        maxHealth: 4,
+        reviveHealthOnRest: 2,
+        reviveHealthOnMend: 3,
+        marketArcCost: 4,
+        firstPassive: { id: 'ward_howl', name: 'Ward Howl', shieldAtTurnStart: 1, description: '+1 Shield at turn start.' },
+        secondAbilityObjectivesRequired: 3,
+        secondAbility: { id: 'ember_fang', name: 'Ember Fang', bonusAttackDamage: 1, description: '+1 bonus attack damage.' }
+      };
+
   return {
     config,
     biomes,
@@ -691,6 +730,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     unlocks,
     marketItems,
     shrineChoices,
+    pet,
     lists: {
       biomes: biomeList,
       obstacles: obstacleList,

@@ -2,7 +2,7 @@
   {
     "id": "empty",
     "name": "Empty",
-    "weight": 35
+    "weight": 32
   },
   {
     "id": "monster",
@@ -31,5 +31,10 @@
     "name": "Trap",
     "weight": 5,
     "damage": 2
+  },
+  {
+    "id": "pet",
+    "name": "Companion Pet",
+    "weight": 3
   }
 ]

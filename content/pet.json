@@ -1,0 +1,21 @@
+{
+  "id": "ember_pup",
+  "name": "Ember Pup",
+  "maxHealth": 4,
+  "reviveHealthOnRest": 2,
+  "reviveHealthOnMend": 3,
+  "marketArcCost": 4,
+  "firstPassive": {
+    "id": "ward_howl",
+    "name": "Ward Howl",
+    "shieldAtTurnStart": 1,
+    "description": "Grants +1 Shield at the start of your turn."
+  },
+  "secondAbilityObjectivesRequired": 3,
+  "secondAbility": {
+    "id": "ember_fang",
+    "name": "Ember Fang",
+    "bonusAttackDamage": 1,
+    "description": "Your attacks deal +1 bonus damage."
+  }
+}

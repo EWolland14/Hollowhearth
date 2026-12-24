@@ -1,14 +1,17 @@
-// Phase E Dual Simulation Runner:
-// 1. Single-Player Simulation: 1,000 seeded games for EACH of the 6 explorers (6,000 solo runs total).
-// 2. Multiplayer Simulation: 1,000 seeded games with 4 explorers.
-// Uses pure @hollowhearth/engine API only; zero Beast stat changes.
+// Single-Player Overhaul Simulation Runner:
+// Runs 1,000 seeded single-player games for EACH of the 6 explorers (6,000 total runs)
+// plus 1,000 seeded 4-player multiplayer games.
+// Uses pure @hollowhearth/engine API only; Beast base stats remain untouched.
 
 import {
   basicStrike,
+  buyMarketItem,
+  chooseRelicCard,
   computeRunScore,
   coordKey,
   createGame,
   endTurn,
+  equipEarnedCard,
   getActiveExplorer,
   getReachableTiles,
   getValidCardTargets,
@@ -16,25 +19,132 @@ import {
   manhattanDistance,
   moveExplorerAlongPath,
   playCard,
+  restExplorer,
+  useShrine,
   type ContentBundle,
   type Coord,
   type GameState
 } from './index.js';
 
-function runBotTurn(state: GameState, content: ContentBundle): GameState {
-  let cur = state;
-  const active = getActiveExplorer(cur);
-  if (!active || active.knockedOut) return cur;
+interface TurnOutcome {
+  state: GameState;
+  dealtDamage: boolean;
+  healed: boolean;
+  marketBuys: number;
+  rests: number;
+}
 
-  for (const inst of [...active.hand]) {
+function resolvePendingRelic(state: GameState, content: ContentBundle): GameState {
+  if (!state.pendingRelicChoice) return state;
+  const expId = state.pendingRelicChoice.explorerId;
+  // Prefer high-impact combat/sustain cards
+  const pref = [
+    'heavy_strike',
+    'heal',
+    'shield',
+    'bow_shot',
+    'swift_boots',
+    'lucky_coin',
+    'herbal_pouch',
+    'warm_cloak',
+    'sharpened_edge',
+    'hearth_lantern'
+  ];
+  const sorted = [...state.pendingRelicChoice.cardIds].sort((a, b) => {
+    const ia = pref.indexOf(a);
+    const ib = pref.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+  const res = chooseRelicCard(state, expId, sorted[0], content);
+  return res.ok ? res.state : state;
+}
+
+function tryEquipGear(state: GameState, content: ContentBundle): GameState {
+  let cur = state;
+  const exp = getActiveExplorer(cur);
+  if (!exp || exp.knockedOut) return cur;
+
+  // Equip a redundant/utility earned card into weapon (+1 dmg) or charm (+1 shield)
+  const available = exp.earnedCardIds.filter((cid) => cid !== exp.weaponSlot && cid !== exp.charmSlot);
+  if (!exp.weaponSlot && available.length > 0) {
+    const pick =
+      available.find((cid) => ['rally', 'speed_tonic', 'build_monument', 'bow_shot', 'sharpened_edge'].includes(cid)) ??
+      available[0];
+    const r = equipEarnedCard(cur, exp.id, pick, 'weapon', content);
+    if (r.ok) cur = r.state;
+  }
+  const exp2 = getActiveExplorer(cur);
+  if (exp2 && !exp2.charmSlot) {
+    const rem = exp2.earnedCardIds.filter((cid) => cid !== exp2.weaponSlot && cid !== exp2.charmSlot);
+    if (rem.length > 0) {
+      const pick =
+        rem.find((cid) => ['warm_cloak', 'build_monument', 'rally', 'speed_tonic', 'shield'].includes(cid)) ?? rem[0];
+      const r = equipEarnedCard(cur, exp2.id, pick, 'charm', content);
+      if (r.ok) cur = r.state;
+    }
+  }
+  return cur;
+}
+
+function runBotTurn(state: GameState, content: ContentBundle): TurnOutcome {
+  let cur = resolvePendingRelic(state, content);
+  let dealtDamage = false;
+  let healed = false;
+  let marketBuys = 0;
+  let rests = 0;
+
+  const active = getActiveExplorer(cur);
+  if (!active || active.knockedOut) {
+    return { state: cur, dealtDamage, healed, marketBuys, rests };
+  }
+
+  cur = tryEquipGear(cur, content);
+
+  // Play free draw / passive cards first
+  for (const inst of [...getActiveExplorer(cur).hand]) {
+    const exp = getActiveExplorer(cur);
     const def = content.cards.get(inst.cardId);
-    if (!def || active.arcs < def.arcCost) continue;
+    if (!def || exp.arcs < def.arcCost) continue;
     if (def.effect.draw || def.effect.passive) {
-      const r = playCard(cur, active.id, inst.instanceId, undefined, content);
+      const r = playCard(cur, exp.id, inst.instanceId, undefined, content);
       if (r.ok) cur = r.state;
     }
   }
 
+  // Handle Shrine / Market if currently standing on one
+  const interactTileFeatures = () => {
+    const exp = getActiveExplorer(cur);
+    if (!exp || exp.knockedOut) return;
+    const tile = cur.tiles[coordKey(exp.position)];
+    if (tile?.feature === 'shrine' && !tile.shrineUsed) {
+      const blessing = exp.health <= exp.maxHealth * 0.6 ? 'vitality_blessing' : 'swift_blessing';
+      const sr = useShrine(cur, exp.id, blessing, content);
+      if (sr.ok) cur = sr.state;
+    }
+    if (tile?.feature === 'market' && !exp.usedMarketThisTurn) {
+      // Priority: Pet (4) -> Healing Draught if hurt -> Earned Card -> Shield Charm
+      const buyOrder = ['companion_pet', 'healing_draught', 'earned_card', 'shield_charm', 'speed_tonic'];
+      for (const itemId of buyOrder) {
+        if (itemId === 'companion_pet' && cur.pet) continue;
+        if (itemId === 'healing_draught' && exp.health > exp.maxHealth - 3) continue;
+        const slot = cur.marketStock.find((s) => s.itemId === itemId && !s.bought);
+        if (slot && exp.arcs >= slot.arcCost) {
+          const br = buyMarketItem(cur, exp.id, slot.itemId, content);
+          if (br.ok) {
+            cur = br.state;
+            marketBuys += 1;
+            if (itemId === 'healing_draught') healed = true;
+            cur = tryEquipGear(cur, content);
+            break;
+          }
+        }
+      }
+    }
+  };
+
+  interactTileFeatures();
+
+  // Movement phase
   for (let moveLoop = 0; moveLoop < 3 && cur.status === 'active'; moveLoop++) {
     const exp = getActiveExplorer(cur);
     if (!exp || exp.knockedOut || exp.speedRemaining <= 0) break;
@@ -50,11 +160,24 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
 
     let goal: Coord | null = null;
     const koAlly = cur.explorers.find((e) => e.knockedOut && e.id !== exp.id);
+    const unusedShrine = Object.values(cur.tiles).find(
+      (t) => t.revealed && t.feature === 'shrine' && !t.shrineUsed
+    );
+    const wantMarket =
+      !exp.usedMarketThisTurn &&
+      cur.marketStock.some((s) => !s.bought && exp.arcs >= s.arcCost && (s.itemId === 'companion_pet' ? !cur.pet : s.itemId === 'healing_draught' ? exp.health <= exp.maxHealth - 3 : s.itemId === 'earned_card' && exp.earnedCardIds.length < 4));
+
     if (koAlly && exp.hand.some((c) => content.cards.get(c.cardId)?.effect.canRevive)) {
       goal = koAlly.position;
+    } else if (exp.health <= Math.ceil(exp.maxHealth * 0.4) && manhattanDistance(exp.position, cur.campPosition) <= 3) {
+      goal = cur.campPosition;
+    } else if (wantMarket && manhattanDistance(exp.position, cur.marketPosition) <= 3) {
+      goal = cur.marketPosition;
+    } else if (unusedShrine && manhattanDistance(exp.position, unusedShrine) <= 3) {
+      goal = { x: unusedShrine.x, y: unusedShrine.y };
     } else if (cur.beast.awakened && cur.beast.health > 0) {
       goal = cur.beast.position;
-    } else if (visibleMonsters.length > 0) {
+    } else if (visibleMonsters.length > 0 && cur.round <= 12) {
       const sorted = [...visibleMonsters].sort(
         (a, b) =>
           (b.attackedByThisRound.length > 0 ? 1 : 0) - (a.attackedByThisRound.length > 0 ? 1 : 0) ||
@@ -62,10 +185,15 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
       );
       goal = sorted[0].position;
     } else {
+      // Push toward Beast lair once geared or exploring unentered tiles toward lair
       const unentered = Object.values(cur.tiles)
         .filter((t) => !t.entered && !t.obstacle)
-        .sort((a, b) => manhattanDistance(exp.position, a) - manhattanDistance(exp.position, b) || a.y - b.y);
-      goal = unentered[0] ? { x: unentered[0].x, y: unentered[0].y } : cur.beastLairPosition;
+        .sort(
+          (a, b) =>
+            manhattanDistance(a, cur.beastLairPosition) - manhattanDistance(b, cur.beastLairPosition) ||
+            manhattanDistance(exp.position, a) - manhattanDistance(exp.position, b)
+        );
+      goal = cur.round >= 6 || exp.earnedCardIds.length >= 2 ? cur.beastLairPosition : (unentered[0] ? { x: unentered[0].x, y: unentered[0].y } : cur.beastLairPosition);
     }
 
     if (!goal) break;
@@ -87,34 +215,57 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     }
     const mRes = moveExplorerAlongPath(cur, exp.id, bestEntry.coord, content);
     if (!mRes.ok) break;
-    cur = mRes.state;
+    cur = resolvePendingRelic(mRes.state, content);
+    cur = tryEquipGear(cur, content);
+    interactTileFeatures();
   }
 
+  // Card play phase
   for (let pass = 0; pass < 4 && cur.status === 'active'; pass++) {
     const exp = getActiveExplorer(cur);
     if (!exp || exp.knockedOut) break;
     let playedAny = false;
 
+    // 1. Heal cards when hurt (or reviving ally/pet)
     for (const inst of [...exp.hand]) {
       const def = content.cards.get(inst.cardId);
       if (!def || exp.arcs < def.arcCost || !def.effect.heal) continue;
+      if (def.effect.damage && def.effect.heal) {
+        // Nature's Grace: use when hurt OR adjacent enemy
+        const hasAdj =
+          (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(exp.position, cur.beast.position) <= 1) ||
+          cur.monsters.some((m) => !m.hidden && manhattanDistance(exp.position, m.position) <= 1);
+        if (exp.health <= exp.maxHealth - 2 || hasAdj) {
+          const res = playCard(cur, exp.id, inst.instanceId, undefined, content);
+          if (res.ok) {
+            cur = res.state;
+            healed = true;
+            if (hasAdj) dealtDamage = true;
+            playedAny = true;
+            break;
+          }
+        }
+        continue;
+      }
       const targets = getValidCardTargets(cur, exp.id, def.id, content);
       const koTarget = targets.find((t) => t.explorerId && cur.explorers.find((e) => e.id === t.explorerId)?.knockedOut);
+      const petNeedsRevive = Boolean(cur.pet && cur.pet.knockedOut && def.id === 'mend');
       const hurtTarget = targets
         .filter((t) => {
           const ally = cur.explorers.find((e) => e.id === t.explorerId);
-          return ally && !ally.knockedOut && ally.health <= ally.maxHealth - 2;
+          return ally && !ally.knockedOut && ally.health <= ally.maxHealth - 3;
         })
         .sort((a, b) => {
           const ea = cur.explorers.find((e) => e.id === a.explorerId)!;
           const eb = cur.explorers.find((e) => e.id === b.explorerId)!;
           return ea.health - eb.health;
         })[0];
-      const chosen = koTarget ?? hurtTarget;
+      const chosen = koTarget ?? (petNeedsRevive ? { explorerId: exp.id } : hurtTarget);
       if (chosen) {
         const res = playCard(cur, exp.id, inst.instanceId, chosen, content);
         if (res.ok) {
           cur = res.state;
+          healed = true;
           playedAny = true;
           break;
         }
@@ -122,6 +273,23 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     }
     if (playedAny) continue;
 
+    // 2. Kestrel Hunter's Mark before attacking
+    const hmInst = exp.hand.find((i) => i.cardId === 'hunters_mark');
+    if (hmInst && exp.arcs >= 1 && exp.nextBowShotBonusDamage === 0) {
+      const hasAdjOrRange =
+        (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(exp.position, cur.beast.position) <= 3) ||
+        cur.monsters.some((m) => !m.hidden && manhattanDistance(exp.position, m.position) <= 3);
+      if (hasAdjOrRange) {
+        const r = playCard(cur, exp.id, hmInst.instanceId, undefined, content);
+        if (r.ok) {
+          cur = r.state;
+          playedAny = true;
+          continue;
+        }
+      }
+    }
+
+    // 3. Damage cards
     const dmgCards = exp.hand
       .map((inst) => ({ inst, def: content.cards.get(inst.cardId) }))
       .filter((x): x is { inst: typeof x.inst; def: NonNullable<typeof x.def> } => Boolean(x.def?.effect.damage) && exp.arcs >= x.def!.arcCost)
@@ -140,16 +308,18 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
       const res = playCard(cur, exp.id, inst.instanceId, chosen, content);
       if (res.ok) {
         cur = res.state;
+        dealtDamage = true;
         playedAny = true;
         break;
       }
     }
     if (playedAny) continue;
 
+    // 4. Shield cards when in danger
     const inDanger =
       (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(exp.position, cur.beast.position) <= 2) ||
       cur.monsters.some((m) => !m.hidden && manhattanDistance(exp.position, m.position) <= 2);
-    if (inDanger && exp.shield === 0) {
+    if (inDanger && exp.shield < 3) {
       const shieldCard = exp.hand.find((inst) => {
         const d = content.cards.get(inst.cardId);
         return d && d.effect.shield && !d.effect.damage && exp.arcs >= d.arcCost;
@@ -158,6 +328,7 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
         const res = playCard(cur, exp.id, shieldCard.instanceId, undefined, content);
         if (res.ok) {
           cur = res.state;
+          if (content.cards.get(shieldCard.cardId)?.effect.heal) healed = true;
           playedAny = true;
         }
       }
@@ -165,42 +336,65 @@ function runBotTurn(state: GameState, content: ContentBundle): GameState {
     if (!playedAny) break;
   }
 
+  // Free Basic Attack
   if (cur.status === 'active') {
     const exp = getActiveExplorer(cur);
     if (exp && !exp.knockedOut && !exp.usedBasicStrikeThisTurn) {
       if (cur.beast.awakened && cur.beast.health > 0 && manhattanDistance(exp.position, cur.beast.position) <= 1) {
         const res = basicStrike(cur, exp.id, { targetBeast: true }, content);
-        if (res.ok) cur = res.state;
+        if (res.ok) {
+          cur = res.state;
+          dealtDamage = true;
+        }
       } else {
         const adjMon = cur.monsters
           .filter((m) => !m.hidden && manhattanDistance(exp.position, m.position) <= 1)
           .sort((a, b) => a.health - b.health)[0];
         if (adjMon) {
           const res = basicStrike(cur, exp.id, { monsterId: adjMon.id }, content);
-          if (res.ok) cur = res.state;
+          if (res.ok) {
+            cur = res.state;
+            dealtDamage = true;
+          }
         }
       }
     }
   }
 
-  return cur;
+  // Rest if hurt (or pet KO'd) and safe
+  if (cur.status === 'active') {
+    const exp = getActiveExplorer(cur);
+    const wantsRest = exp && (exp.health <= exp.maxHealth - 2 || Boolean(cur.pet && cur.pet.knockedOut));
+    if (exp && !exp.knockedOut && !exp.usedRestThisTurn && wantsRest && exp.arcs >= content.config.restArcCost) {
+      const rRes = restExplorer(cur, exp.id, content);
+      if (rRes.ok) {
+        cur = rRes.state;
+        healed = true;
+        rests += 1;
+      }
+    }
+  }
+
+  return { state: cur, dealtDamage, healed, marketBuys, rests };
 }
 
 function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount: number, seedPrefix: string) {
   const content = loadContent();
-  const maxRounds = 40;
+  const maxRounds = 45;
 
   let wins = 0;
   let losses = 0;
   let timeouts = 0;
   let totalRounds = 0;
-  let gamesWithKo = 0;
-  let totalKos = 0;
-  let firstFightSum = 0;
-  let firstFightCount = 0;
-  let startMonsterReachedWithin6 = 0;
-  let startMonsterReachedRoundSum = 0;
-  let startMonsterReachedCount = 0;
+  let totalEndHealth = 0;
+  let totalMarketPurchases = 0;
+  let gamesWithMarket = 0;
+  let totalRests = 0;
+  let gamesWithPet = 0;
+  let totalScars = 0;
+  let totalDamageTurns = 0;
+  let totalHealTurns = 0;
+  let totalTurns = 0;
   let totalScore = 0;
 
   for (let i = 0; i < gamesCount; i++) {
@@ -211,9 +405,17 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
       content
     });
     let safety = 0;
+    let gameMarketBuys = 0;
+
     while (state.status === 'active' && state.round <= maxRounds && safety < 400) {
       safety += 1;
-      state = runBotTurn(state, content);
+      const out = runBotTurn(state, content);
+      state = out.state;
+      totalTurns += 1;
+      if (out.dealtDamage) totalDamageTurns += 1;
+      if (out.healed) totalHealTurns += 1;
+      gameMarketBuys += out.marketBuys;
+      totalRests += out.rests;
       if (state.status !== 'active') break;
       state = endTurn(state, content).state;
     }
@@ -223,20 +425,11 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
     else timeouts += 1;
 
     totalRounds += state.round;
-    if (state.stats.knockouts > 0) gamesWithKo += 1;
-    totalKos += state.stats.knockouts;
-
-    if (state.stats.firstMonsterFightRound !== null) {
-      firstFightSum += state.stats.firstMonsterFightRound;
-      firstFightCount += 1;
-    }
-    if (state.stats.startingMonsterReachedRound !== null) {
-      startMonsterReachedCount += 1;
-      startMonsterReachedRoundSum += state.stats.startingMonsterReachedRound;
-      if (state.stats.startingMonsterReachedRound <= 6) {
-        startMonsterReachedWithin6 += 1;
-      }
-    }
+    totalEndHealth += state.explorers.reduce((s, e) => s + e.health, 0) / state.explorers.length;
+    totalMarketPurchases += gameMarketBuys;
+    if (gameMarketBuys > 0) gamesWithMarket += 1;
+    if (state.stats.petUsed || state.pet !== null) gamesWithPet += 1;
+    totalScars += state.stats.scarsTaken;
     totalScore += computeRunScore(state).score;
   }
 
@@ -247,32 +440,33 @@ function simulateBatch(explorerIds: string[], singlePlayer: boolean, gamesCount:
     wins,
     losses,
     timeouts,
-    koRate: (gamesWithKo / gamesCount) * 100,
-    avgKos: totalKos / gamesCount,
-    avgFirstFight: firstFightCount > 0 ? firstFightSum / firstFightCount : 0,
-    startReachWithin6Pct: (startMonsterReachedWithin6 / gamesCount) * 100,
-    avgStartReachRound: startMonsterReachedCount > 0 ? startMonsterReachedRoundSum / startMonsterReachedCount : 0,
+    avgEndHealth: totalEndHealth / gamesCount,
+    avgMarketBuys: totalMarketPurchases / gamesCount,
+    marketUsePct: (gamesWithMarket / gamesCount) * 100,
+    avgRests: totalRests / gamesCount,
+    petUsePct: (gamesWithPet / gamesCount) * 100,
+    avgScars: totalScars / gamesCount,
+    damageTurnsPct: totalTurns > 0 ? (totalDamageTurns / totalTurns) * 100 : 0,
+    healTurnsPct: totalTurns > 0 ? (totalHealTurns / totalTurns) * 100 : 0,
     avgScore: totalScore / gamesCount
   };
 }
 
 function main(): void {
   const content = loadContent();
-  console.log('=== PHASE E SINGLE-PLAYER SIMULATION (1,000 SEEDED GAMES PER EXPLORER) ===');
+  console.log('=== SINGLE-PLAYER OVERHAUL SIMULATION (1,000 SEEDED GAMES PER EXPLORER, BEAST STATS UNCHANGED) ===');
   for (const exp of content.lists.explorers) {
-    const r = simulateBatch([exp.id], true, 1000, `sp-${exp.id}`);
+    const r = simulateBatch([exp.id], true, 1000, `oh-sp-${exp.id}`);
     console.log(
-      `${exp.name.padEnd(10)} | avgLen=${r.avgRounds.toFixed(2)} rds | winRate=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L/${r.timeouts}T) | firstFight=${r.avgFirstFight.toFixed(2)} rds | avgScore=${r.avgScore.toFixed(2)}`
+      `${exp.name.padEnd(10)} | len=${r.avgRounds.toFixed(1)} rds | win=${r.winRate.toFixed(1)}% (${r.wins}W/${r.losses}L/${r.timeouts}T) | endHP=${r.avgEndHealth.toFixed(2)} | mkt=${r.avgMarketBuys.toFixed(2)}/g (${r.marketUsePct.toFixed(0)}%) | rest=${r.avgRests.toFixed(2)}/g | pet=${r.petUsePct.toFixed(1)}% | scars=${r.avgScars.toFixed(2)}/g | dmgTurns=${r.damageTurnsPct.toFixed(1)}% vs healTurns=${r.healTurnsPct.toFixed(1)}% | score=${r.avgScore.toFixed(1)}`
     );
   }
 
-  console.log('\n=== PHASE E MULTIPLAYER SIMULATION (1,000 SEEDED GAMES, 4 EXPLORERS) ===');
-  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'brenna'], false, 1000, 'mp-4p');
-  console.log(`Average game length:               ${mp.avgRounds.toFixed(2)} rounds`);
-  console.log(`Win rate:                          ${mp.winRate.toFixed(1)}% (${mp.wins}W / ${mp.losses}L / ${mp.timeouts}T)`);
-  console.log(`Knock-out rate:                    ${mp.koRate.toFixed(1)}% (avg ${mp.avgKos.toFixed(2)} KOs/game)`);
-  console.log(`Starting monsters reach <= 6 rds:  ${mp.startReachWithin6Pct.toFixed(1)}% (avg round ${mp.avgStartReachRound.toFixed(2)})`);
-  console.log(`Average score:                     ${mp.avgScore.toFixed(2)}`);
+  console.log('\n=== 4-PLAYER MULTIPLAYER SIMULATION (1,000 SEEDED GAMES) ===');
+  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'brenna'], false, 1000, 'oh-mp-4p');
+  console.log(
+    `4P Co-op   | len=${mp.avgRounds.toFixed(1)} rds | win=${mp.winRate.toFixed(1)}% (${mp.wins}W/${mp.losses}L/${mp.timeouts}T) | endHP=${mp.avgEndHealth.toFixed(2)} | mkt=${mp.avgMarketBuys.toFixed(2)}/g | rest=${mp.avgRests.toFixed(2)}/g | pet=${mp.petUsePct.toFixed(1)}% | scars=${mp.avgScars.toFixed(2)}/g | dmgTurns=${mp.damageTurnsPct.toFixed(1)}% vs healTurns=${mp.healTurnsPct.toFixed(1)}%`
+  );
 }
 
 main();

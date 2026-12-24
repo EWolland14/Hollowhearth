@@ -13,6 +13,7 @@ import objectivesJson from '../../../content/objectives.json' with { type: 'json
 import unlocksJson from '../../../content/unlocks.json' with { type: 'json' };
 import marketJson from '../../../content/market.json' with { type: 'json' };
 import shrinesJson from '../../../content/shrines.json' with { type: 'json' };
+import petJson from '../../../content/pet.json' with { type: 'json' };
 import { validateAndBuildContent } from './schema.js';
 import type { ContentBundle } from './types.js';
 
@@ -33,7 +34,8 @@ export function loadContent(): ContentBundle {
       objectives: objectivesJson,
       unlocks: unlocksJson,
       market: marketJson,
-      shrines: shrinesJson
+      shrines: shrinesJson,
+      pet: petJson
     });
   }
   return cachedBundle;

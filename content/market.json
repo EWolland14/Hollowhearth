@@ -34,5 +34,14 @@
       "speedBonus": 1
     },
     "description": "Gain +1 Speed for this turn."
+  },
+  {
+    "id": "companion_pet",
+    "name": "Companion Pet",
+    "arcCost": 4,
+    "effect": {
+      "grantPet": true
+    },
+    "description": "Adopt Ember Pup (+1 Shield each turn; unlocks Ember Fang after 3 objectives)."
   }
 ]

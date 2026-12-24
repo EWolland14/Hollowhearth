@@ -2016,6 +2016,54 @@ export class IsometricBoardScene extends Phaser.Scene {
       });
     }
 
+    // Phase 4.1: Companion Pet rendered on the map following its explorer
+    if (state.pet) {
+      const pet = state.pet;
+      const petTile = state.tiles[coordKey(pet.position)];
+      const iso = this.project(pet.position.x, pet.position.y, petTile?.revealed ? petTile.height : 0);
+      const sameAsOwner = state.explorers.some(
+        (e) => e.id === pet.ownerId && e.position.x === pet.position.x && e.position.y === pet.position.y
+      );
+      const px = iso.x + (sameAsOwner ? 24 : 0);
+      const py = iso.y + (sameAsOwner ? 8 : 2);
+
+      // Warm golden-amber companion aura & shadow
+      if (!pet.knockedOut) {
+        this.tokenGfx.fillStyle(0xf2a649, 0.24);
+        this.tokenGfx.fillEllipse(px, py + 3, 34, 16);
+      }
+      this.tokenGfx.fillStyle(0x05060c, 0.5);
+      this.tokenGfx.fillEllipse(px, py + 4, 22, 10);
+
+      // Stylized Ember Pup silhouette (body, ears, glowing amber eyes & tail flame)
+      const bodyColor = pet.knockedOut ? 0x5c5752 : 0xc47335;
+      const trimColor = pet.knockedOut ? 0x8a847d : 0xffd17a;
+      this.tokenGfx.fillStyle(bodyColor, pet.knockedOut ? 0.65 : 1);
+      this.tokenGfx.fillEllipse(px, py - 8, 20, 13);
+      this.tokenGfx.fillCircle(px + 6, py - 15, 7);
+      // Pointed ears
+      this.tokenGfx.fillTriangle(px + 2, py - 20, px + 5, py - 27, px + 8, py - 20);
+      this.tokenGfx.fillTriangle(px + 7, py - 20, px + 10, py - 26, px + 12, py - 19);
+      // Glowing ember tail plume
+      this.tokenGfx.fillStyle(trimColor, pet.knockedOut ? 0.45 : 0.95);
+      this.tokenGfx.fillCircle(px - 10, py - 12, 4.5);
+      // Bright eyes
+      this.tokenGfx.fillStyle(0xfff5cc, pet.knockedOut ? 0.35 : 1);
+      this.tokenGfx.fillCircle(px + 8, py - 16, 1.4);
+
+      const petLabel = pet.knockedOut
+        ? `${pet.name} (KO)`
+        : `${pet.name} ${pet.health}/${pet.maxHealth}${pet.secondAbilityUnlocked ? ' ★' : ''}`;
+      addLabel(px, py - 36, petLabel, {
+        fontFamily: 'Inter, sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: pet.knockedOut ? '#b8ae9b' : '#ffe394',
+        backgroundColor: 'rgba(24, 15, 10, 0.90)',
+        padding: { left: 5, right: 5, top: 2, bottom: 2 }
+      });
+    }
+
     // Explorers (EXACT pre-change character PNG sprites untouched + original per-character soft ground glows!)
     const buckets = new Map<string, typeof state.explorers>();
     for (const exp of state.explorers) {
@@ -2202,6 +2250,11 @@ export class IsometricBoardScene extends Phaser.Scene {
     if (mon) {
       const intent = getMonsterIntents(this.state, this.content).find((i) => i.monsterId === mon.id);
       lines.push(intent ? intent.label : `${mon.name}: HP ${mon.health}/${mon.maxHealth}, Attack ${mon.attack}`);
+    }
+    if (this.state.pet && this.state.pet.position.x === tile.x && this.state.pet.position.y === tile.y) {
+      lines.push(
+        `${this.state.pet.name}: ${this.state.pet.knockedOut ? 'Knocked Out (revive with Rest or Mend)' : `HP ${this.state.pet.health}/${this.state.pet.maxHealth}`}`
+      );
     }
     if (this.state.beast.awakened && this.state.beast.health > 0 && this.state.beast.position.x === tile.x && this.state.beast.position.y === tile.y) {
       lines.push(`${this.state.beast.name}: HP ${this.state.beast.health}/${this.state.beast.maxHealth}, Attack ${this.state.beast.attack}`);

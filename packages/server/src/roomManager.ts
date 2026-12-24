@@ -7,18 +7,21 @@ import {
   chooseRelicCard,
   createGame,
   endTurn,
+  equipEarnedCard,
   getActiveExplorer,
   loadContent,
   moveExplorerAlongPath,
   playCard,
   restExplorer,
+  unequipGearSlot,
   useShrine,
   type ActionResult,
   type ActionTarget,
   type ContentBundle,
   type Coord,
   type GameEvent,
-  type GameState
+  type GameState,
+  type GearSlot
 } from '@hollowhearth/engine';
 
 export interface RoomPlayer {
@@ -307,6 +310,8 @@ export class RoomManager {
       | { kind: 'buy_market'; itemId: string }
       | { kind: 'use_shrine'; choiceId: string }
       | { kind: 'choose_relic'; cardId: string }
+      | { kind: 'equip_gear'; cardId: string; slot: GearSlot }
+      | { kind: 'unequip_gear'; slot: GearSlot }
       | { kind: 'end_turn' }
   ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
     const room = this.rooms.get(code.trim().toUpperCase());
@@ -337,6 +342,12 @@ export class RoomManager {
         break;
       case 'choose_relic':
         res = chooseRelicCard(auth.state, auth.explorerId, action.cardId, this.content);
+        break;
+      case 'equip_gear':
+        res = equipEarnedCard(auth.state, auth.explorerId, action.cardId, action.slot, this.content);
+        break;
+      case 'unequip_gear':
+        res = unequipGearSlot(auth.state, auth.explorerId, action.slot, this.content);
         break;
       case 'end_turn':
         res = endTurn(auth.state, this.content);

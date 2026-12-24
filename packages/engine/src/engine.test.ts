@@ -9,6 +9,7 @@ import {
   coordKey,
   createGame,
   endTurn,
+  equipEarnedCard,
   getActiveExplorer,
   getEffectiveDiscoveryTable,
   getExplorerEffectiveSpeed,
@@ -22,6 +23,7 @@ import {
   runBeastTurn,
   runMonstersTurn,
   startTurn,
+  unequipGearSlot,
   useShrine,
   validateAndBuildContent
 } from './index.js';
@@ -38,7 +40,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(content.lists.earnedCards.length).toBe(14);
     expect(content.lists.objectives.length).toBe(5);
     expect(content.lists.unlocks.length).toBe(1);
-    expect(content.lists.marketItems.length).toBe(4);
+    expect(content.lists.marketItems.length).toBe(5);
     expect(content.lists.shrineChoices.length).toBe(3);
     expect(content.beast.maxHealth).toBe(40);
 
@@ -334,7 +336,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     probe.tiles[tk].biome = 'sunken_ruins';
     probe.tiles[tk].isBeastLair = false;
     probe.tiles[tk].isCamp = false;
-    const counts: Record<DiscoveryId, number> = { empty: 0, monster: 0, arc_cache: 0, healing_herb: 0, relic: 0, trap: 0 };
+    const counts: Record<DiscoveryId, number> = { empty: 0, monster: 0, arc_cache: 0, healing_herb: 0, relic: 0, trap: 0, pet: 0 };
     for (let i = 0; i < 2000; i++) {
       probe.explorers[0].health = 12;
       probe.explorers[0].arcs = 0;
@@ -1246,5 +1248,154 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     const capState = createGame({ seed: 'oh-cap-1', explorerIds: ['aldric'], singlePlayer: true, content });
     expect(capState.monsters.length).toBeLessThanOrEqual(4);
     expect(capState.monsters.filter((m) => !m.hidden).length).toBe(2);
+  });
+
+  it('Overhaul Phase 4: Companion Pet (1 per run, follows, +1 Shield, Rest/Mend revive, 3-objective 2nd ability), Gear Slots (4-card limit), and Scars (floor 6 HP)', () => {
+    // 1. Companion Pet via Market (4 Arcs) — only 1 per run
+    let state = createGame({ seed: 'oh-phase4-1', explorerIds: ['brenna'], singlePlayer: true, content });
+    state.monsters = [];
+    state.explorers[0].position = { ...state.marketPosition };
+    state.explorers[0].arcs = 10;
+    state.marketStock = [
+      { itemId: 'companion_pet', name: 'Companion Pet', arcCost: 4, description: 'Adopt Ember Pup.', bought: false }
+    ];
+    const boughtPet = buyMarketItem(state, 'brenna', 'companion_pet', content);
+    expect(boughtPet.ok).toBe(true);
+    state = boughtPet.state;
+    expect(state.pet).not.toBeNull();
+    expect(state.pet!.name).toBe('Ember Pup');
+    expect(state.pet!.health).toBe(4);
+    expect(state.pet!.knockedOut).toBe(false);
+    expect(state.explorers[0].arcs).toBe(6);
+
+    // Pet follows explorer onto previous tile and grants +1 Shield at start of turn
+    const prevPos = { ...state.explorers[0].position };
+    const nextCoord = { x: prevPos.x, y: prevPos.y - 1 };
+    const nextTile = state.tiles[coordKey(nextCoord)];
+    nextTile.height = state.tiles[coordKey(prevPos)].height;
+    nextTile.obstacle = null;
+    nextTile.revealed = true;
+    nextTile.entered = true;
+    state.explorers[0].speedRemaining = 3;
+    const moved = moveExplorer(state, 'brenna', nextCoord, content);
+    expect(moved.ok).toBe(true);
+    state = moved.state;
+    expect(state.pet!.position).toEqual(prevPos);
+
+    state.explorers[0].shield = 0;
+    const turnWithPet = startTurn(state, content);
+    expect(turnWithPet.state.explorers[0].shield).toBe(1); // Ward Howl (+1 Shield)
+
+    // Pet KO -> revived by Rest (2 HP) and Mend (3 HP)
+    state = turnWithPet.state;
+    state.pet!.health = 0;
+    state.pet!.knockedOut = true;
+    state.explorers[0].arcs = 8;
+    state.explorers[0].usedRestThisTurn = false;
+    const restRev = restExplorer(state, 'brenna', content);
+    expect(restRev.ok).toBe(true);
+    expect(restRev.state.pet!.knockedOut).toBe(false);
+    expect(restRev.state.pet!.health).toBe(2);
+
+    // Mend revives pet to 3 HP when pet is KO'd
+    state = restRev.state;
+    state.pet!.health = 0;
+    state.pet!.knockedOut = true;
+    const mendInst = state.explorers[0].hand.find((c) => c.cardId === 'mend')!;
+    const mendRev = playCard(state, 'brenna', mendInst.instanceId, { explorerId: 'brenna' }, content);
+    expect(mendRev.ok).toBe(true);
+    expect(mendRev.state.pet!.knockedOut).toBe(false);
+    expect(mendRev.state.pet!.health).toBe(3);
+
+    // Completing 3 objectives while pet is alive unlocks 2nd ability (+1 attack dmg)
+    state = mendRev.state;
+    state.pet!.objectivesCompletedWithPet = 2;
+    state.currentObjective = {
+      id: 'defeat_small_monster',
+      name: 'Hunt the Hollow',
+      description: 'Defeat one small monster.',
+      rewardArcs: 1,
+      completed: false,
+      completedByExplorerId: null
+    };
+    state.explorers[0].position = { x: 5, y: 5 };
+    state.explorers[0].usedBasicStrikeThisTurn = false;
+    state.monsters = [
+      { id: 'pet_m1', defId: 'ember_imp', name: 'Ember Imp', biomeId: 'lava_depths', position: { x: 5, y: 4 }, health: 1, maxHealth: 4, attack: 2, damageTag: 'Fire', slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] },
+      { id: 'pet_m2', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 6 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const objKill = basicStrike(state, 'brenna', { monsterId: 'pet_m1' }, content);
+    expect(objKill.ok).toBe(true);
+    expect(objKill.state.pet!.objectivesCompletedWithPet).toBe(3);
+    expect(objKill.state.pet!.secondAbilityUnlocked).toBe(true);
+
+    // With Ember Fang unlocked, Basic Strike deals 1 + 1 = 2 damage!
+    objKill.state.explorers[0].usedBasicStrikeThisTurn = false;
+    const fangHit = basicStrike(objKill.state, 'brenna', { monsterId: 'pet_m2' }, content);
+    expect(fangHit.state.monsters.find((m) => m.id === 'pet_m2')!.health).toBe(4); // 6 - 2 = 4!
+
+    // 2. Gear Slots: weapon (+1 dmg), charm (+1 Shield), counts toward 4-card limit, unequip restores to discard
+    let gState = createGame({ seed: 'oh-gear-1', explorerIds: ['aldric'], singlePlayer: true, content });
+    gState.monsters = [
+      { id: 'gm1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 4 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    gState.explorers[0].position = { x: 5, y: 5 };
+    gState.explorers[0].earnedCardIds = ['heavy_strike', 'shield', 'rally', 'heal'];
+    gState.explorers[0].hand.push(
+      { instanceId: 'eq_hs', cardId: 'heavy_strike' },
+      { instanceId: 'eq_sh', cardId: 'shield' }
+    );
+    const eqW = equipEarnedCard(gState, 'aldric', 'heavy_strike', 'weapon', content);
+    expect(eqW.ok).toBe(true);
+    expect(eqW.state.explorers[0].weaponSlot).toBe('heavy_strike');
+    expect(eqW.state.explorers[0].hand.some((c) => c.cardId === 'heavy_strike')).toBe(false);
+    expect(eqW.state.explorers[0].earnedCardIds.length).toBe(4); // still counts toward 4-card limit!
+
+    const eqC = equipEarnedCard(eqW.state, 'aldric', 'shield', 'charm', content);
+    expect(eqC.ok).toBe(true);
+    expect(eqC.state.explorers[0].charmSlot).toBe('shield');
+
+    // Weapon slot adds +1 to Basic Attack (2 dmg total)
+    const wHit = basicStrike(eqC.state, 'aldric', { monsterId: 'gm1' }, content);
+    expect(wHit.state.monsters[0].health).toBe(4);
+
+    // Charm slot adds +1 Shield at start of turn
+    wHit.state.explorers[0].shield = 0;
+    const cTurn = startTurn(wHit.state, content);
+    expect(cTurn.state.explorers[0].shield).toBe(1);
+
+    // Unequip returns card to discard pile
+    const unEq = unequipGearSlot(cTurn.state, 'aldric', 'weapon', content);
+    expect(unEq.ok).toBe(true);
+    expect(unEq.state.explorers[0].weaponSlot).toBeNull();
+    expect(unEq.state.explorers[0].discard.some((c) => c.cardId === 'heavy_strike')).toBe(true);
+
+    // 3. Scars: Beast dealing >= 6 damage lowers maxHealth by 1, floor is 6; shielded hit (< 6) causes NO scar
+    let sState = createGame({ seed: 'oh-scars-1', explorerIds: ['aldric'], singlePlayer: true, content });
+    sState.monsters = [];
+    sState.explorers[0].position = { x: 5, y: 5 };
+    sState.beast.awakened = true;
+    sState.beast.position = { x: 5, y: 4 };
+    sState.beast.health = 40;
+
+    // Shielded hit: 6 - 2 = 4 dmg -> NO scar!
+    sState.explorers[0].health = 12;
+    sState.explorers[0].shield = 2;
+    const shieldedHit = runBeastTurn(sState, content);
+    expect(shieldedHit.state.explorers[0].scars).toBe(0);
+    expect(shieldedHit.state.explorers[0].maxHealth).toBe(12);
+
+    // Unshielded hits: 6 dmg each -> lowers maxHealth 12 -> 11 -> ... -> 6, and NEVER below 6!
+    let cur = shieldedHit.state;
+    for (let i = 0; i < 8; i++) {
+      cur.explorers[0].health = 12;
+      cur.explorers[0].shield = 0;
+      cur.explorers[0].knockedOut = false;
+      cur.beast.position = { x: 5, y: 4 };
+      cur = runBeastTurn(cur, content).state;
+    }
+    expect(cur.explorers[0].scars).toBe(8);
+    expect(cur.explorers[0].maxHealth).toBe(6); // floor 6 strictly enforced!
+    expect(cur.explorers[0].health).toBeLessThanOrEqual(6);
   });
 });
