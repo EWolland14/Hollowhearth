@@ -91,4 +91,41 @@ describe('Hollowhearth Private Multiplayer Lobby & Turn Authority', () => {
       expect(ended.room.gameState).toBeNull();
     }
   });
+
+  it('supports 2-player Private Race Mode with simultaneous actions and per-player fog projection', () => {
+    const rm = new RoomManager(content);
+    const host = rm.createRoom('RacerOne', 'race');
+    expect(host.room.mode).toBe('race');
+    expect(host.room.maxPlayers).toBe(2);
+
+    // Race requires 2 players to start
+    expect(rm.startGame(host.roomCode, host.playerId, 'race-room-seed').ok).toBe(false);
+
+    const guest = rm.joinRoom(host.roomCode, 'RacerTwo');
+    expect(guest.ok).toBe(true);
+    if (!guest.ok) return;
+
+    // 3rd player rejected in Race Mode
+    expect(rm.joinRoom(host.roomCode, 'ThirdWheel').ok).toBe(false);
+
+    // Start Race!
+    const started = rm.startGame(host.roomCode, host.playerId, 'race-room-seed');
+    expect(started.ok).toBe(true);
+
+    // Both players can act simultaneously!
+    const hostSnap = rm.getRoomSnapshot(host.roomCode, host.playerId)!;
+    const guestSnap = rm.getRoomSnapshot(host.roomCode, guest.playerId)!;
+    expect(hostSnap.gameState?.seed).toBe(guestSnap.gameState?.seed);
+    expect(hostSnap.gameState?.activeExplorerIndex).toBe(0);
+    expect(guestSnap.gameState?.activeExplorerIndex).toBe(1);
+
+    // Guest ends turn first (simultaneous!) -> Round stays 1; then Host ends turn -> Round 2!
+    const gEnd = rm.performAction(host.roomCode, guest.playerId, { kind: 'end_turn' });
+    expect(gEnd.ok).toBe(true);
+    expect(gEnd.ok && gEnd.room.gameState?.round).toBe(1);
+
+    const hEnd = rm.performAction(host.roomCode, host.playerId, { kind: 'end_turn' });
+    expect(hEnd.ok).toBe(true);
+    expect(hEnd.ok && hEnd.room.gameState?.round).toBe(2);
+  });
 });

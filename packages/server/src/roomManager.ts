@@ -8,12 +8,15 @@ import {
   buyMarketItem,
   chooseRelicCard,
   createGame,
+  createRaceGame,
   endTurn,
   equipEarnedCard,
   getActiveExplorer,
   loadContent,
   moveExplorerAlongPath,
+  performRaceAction,
   playCard,
+  projectRaceStateForExplorer,
   restExplorer,
   unequipGearSlot,
   upgradeCardAtMarket,
@@ -25,7 +28,8 @@ import {
   type Coord,
   type GameEvent,
   type GameState,
-  type GearSlot
+  type GearSlot,
+  type RoomMode
 } from '@hollowhearth/engine';
 
 export interface RoomPlayer {
@@ -39,6 +43,7 @@ export interface RoomPlayer {
 
 export interface RoomSnapshot {
   code: string;
+  mode: RoomMode;
   status: 'lobby' | 'playing';
   hostPlayerId: string;
   maxPlayers: number;
@@ -51,6 +56,7 @@ export interface RoomSnapshot {
 
 interface InternalRoom {
   code: string;
+  mode: RoomMode;
   status: 'lobby' | 'playing';
   hostPlayerId: string;
   players: RoomPlayer[];
@@ -91,35 +97,55 @@ export class RoomManager {
     return found?.id ?? null;
   }
 
-  public getRoomSnapshot(code: string): RoomSnapshot | null {
+  public getRoomSnapshot(code: string, forPlayerId?: string | null): RoomSnapshot | null {
     const room = this.rooms.get(code.trim().toUpperCase());
     if (!room) return null;
 
     let pausedByDisconnect = false;
     let disconnectedPlayerName: string | null = null;
     if (room.status === 'playing' && room.gameState && room.gameState.status === 'active') {
-      const activeExp = getActiveExplorer(room.gameState);
-      const owner = room.players.find((p) => p.explorerId === activeExp.id);
-      if (owner && !owner.connected) {
-        pausedByDisconnect = true;
-        disconnectedPlayerName = owner.name;
+      if (room.mode === 'race') {
+        const disconnected = room.players.find((p) => !p.connected);
+        if (disconnected) {
+          pausedByDisconnect = true;
+          disconnectedPlayerName = disconnected.name;
+        }
+      } else {
+        const activeExp = getActiveExplorer(room.gameState);
+        const owner = room.players.find((p) => p.explorerId === activeExp.id);
+        if (owner && !owner.connected) {
+          pausedByDisconnect = true;
+          disconnectedPlayerName = owner.name;
+        }
+      }
+    }
+
+    let projectedState = room.gameState;
+    if (room.mode === 'race' && room.gameState && forPlayerId) {
+      const viewer = room.players.find((p) => p.id === forPlayerId);
+      if (viewer) {
+        projectedState = projectRaceStateForExplorer(room.gameState, viewer.explorerId);
       }
     }
 
     return {
       code: room.code,
+      mode: room.mode,
       status: room.status,
       hostPlayerId: room.hostPlayerId,
-      maxPlayers: this.content.config.maxPlayers,
+      maxPlayers: room.mode === 'race' ? 2 : this.content.config.maxPlayers,
       players: room.players.map((p) => ({ ...p })),
       pausedByDisconnect,
       disconnectedPlayerName,
-      gameState: room.gameState,
+      gameState: projectedState,
       lastEvents: room.lastEvents
     };
   }
 
-  public createRoom(hostName: string): { ok: true; roomCode: string; playerId: string; room: RoomSnapshot } {
+  public createRoom(
+    hostName: string,
+    mode: RoomMode = 'coop'
+  ): { ok: true; roomCode: string; playerId: string; room: RoomSnapshot } {
     const code = this.generateCode();
     const playerId = this.nextPlayerId();
     const firstExplorer = this.content.lists.explorers[0];
@@ -127,6 +153,7 @@ export class RoomManager {
 
     const room: InternalRoom = {
       code,
+      mode,
       status: 'lobby',
       hostPlayerId: playerId,
       players: [
@@ -143,7 +170,23 @@ export class RoomManager {
       lastEvents: []
     };
     this.rooms.set(code, room);
-    return { ok: true, roomCode: code, playerId, room: this.getRoomSnapshot(code)! };
+    return { ok: true, roomCode: code, playerId, room: this.getRoomSnapshot(code, playerId)! };
+  }
+
+  public setRoomMode(
+    code: string,
+    requesterId: string,
+    mode: RoomMode
+  ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
+    const room = this.rooms.get(code.trim().toUpperCase());
+    if (!room) return { ok: false, error: 'Room not found.' };
+    if (room.hostPlayerId !== requesterId) return { ok: false, error: 'Only the host can change room mode.' };
+    if (room.status !== 'lobby') return { ok: false, error: 'Cannot change mode after the game starts.' };
+    if (mode === 'race' && room.players.length > 2) {
+      return { ok: false, error: 'Race Mode supports exactly 2 players.' };
+    }
+    room.mode = mode;
+    return { ok: true, room: this.getRoomSnapshot(room.code, requesterId)! };
   }
 
   public joinRoom(
@@ -179,8 +222,9 @@ export class RoomManager {
       return { ok: false, error: 'That game is already in progress.' };
     }
 
-    if (room.players.length >= this.content.config.maxPlayers) {
-      return { ok: false, error: `Lobby is full (maximum ${this.content.config.maxPlayers} players).` };
+    const roomMaxPlayers = room.mode === 'race' ? 2 : this.content.config.maxPlayers;
+    if (room.players.length >= roomMaxPlayers) {
+      return { ok: false, error: `Lobby is full (maximum ${roomMaxPlayers} players).` };
     }
 
     const freeExplorerId = this.firstFreeExplorerId(room);
@@ -242,6 +286,9 @@ export class RoomManager {
     if (room.hostPlayerId !== requesterId) {
       return { ok: false, error: 'Only the host can start the game.' };
     }
+    if (room.mode === 'race' && room.players.length !== 2) {
+      return { ok: false, error: 'Race Mode requires exactly 2 players in the lobby.' };
+    }
     if (room.players.length < this.content.config.minPlayers) {
       return { ok: false, error: 'At least one player must be in the lobby to start.' };
     }
@@ -251,10 +298,13 @@ export class RoomManager {
     }
 
     const finalSeed = seed?.trim() || `hh-${room.code.toLowerCase()}-${Date.now().toString(36)}`;
-    room.gameState = createGame({ seed: finalSeed, explorerIds, content: this.content });
+    room.gameState =
+      room.mode === 'race'
+        ? createRaceGame({ seed: finalSeed, explorerIds, content: this.content })
+        : createGame({ seed: finalSeed, explorerIds, content: this.content });
     room.status = 'playing';
     room.lastEvents = room.gameState.events.slice(-6);
-    return { ok: true, room: this.getRoomSnapshot(room.code)! };
+    return { ok: true, room: this.getRoomSnapshot(room.code, requesterId)! };
   }
 
   public endGame(code: string, requesterId: string): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
@@ -324,6 +374,23 @@ export class RoomManager {
   ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
     const room = this.rooms.get(code.trim().toUpperCase());
     if (!room) return { ok: false, error: 'Room not found.' };
+
+    if (room.mode === 'race') {
+      const player = room.players.find((p) => p.id === playerId);
+      if (!player) return { ok: false, error: 'Player not found in room.' };
+      if (room.status !== 'playing' || !room.gameState) return { ok: false, error: 'Game has not started.' };
+      const disconnected = room.players.find((p) => !p.connected);
+      if (disconnected) {
+        return { ok: false, error: `Race paused: waiting for ${disconnected.name} to reconnect.` };
+      }
+      const raceRes = performRaceAction(room.gameState, player.explorerId, action, this.content);
+      if (!raceRes.ok) {
+        return { ok: false, error: raceRes.error ?? 'Action rejected by race rules engine.' };
+      }
+      room.gameState = raceRes.state;
+      room.lastEvents = raceRes.events;
+      return { ok: true, room: this.getRoomSnapshot(room.code, playerId)! };
+    }
 
     const auth = this.assertCanAct(room, playerId);
     if (!auth.ok) return auth;

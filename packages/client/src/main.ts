@@ -63,6 +63,7 @@ interface RoomPlayer {
 
 interface RoomSnapshot {
   code: string;
+  mode: 'coop' | 'race';
   status: 'lobby' | 'playing';
   hostPlayerId: string;
   maxPlayers: number;
@@ -1490,8 +1491,9 @@ class HollowhearthApp {
     ];
     const me = players.find((p) => p.id === this.myPlayerId) ?? players[0];
     const isHost = Boolean(this.room ? this.room.hostPlayerId === this.myPlayerId : true);
+    const roomMode: 'coop' | 'race' = this.room?.mode ?? 'coop';
     const roomCode = this.room?.code ?? 'CONNECT';
-    const maxPlayers = this.room?.maxPlayers ?? this.content.config.maxPlayers;
+    const maxPlayers = this.room?.maxPlayers ?? (roomMode === 'race' ? 2 : this.content.config.maxPlayers);
 
     const selectedChar =
       this.content.explorers.get(me?.explorerId ?? 'aldric') ?? this.content.lists.explorers[0];
@@ -1572,11 +1574,15 @@ class HollowhearthApp {
 
           <div class="lobby-center-header">
             <img src="/assets/logo.png" alt="Hollowhearth" />
-            <div>
+            <div class="lobby-code-mode-row">
               <span class="room-code-pill">
                 <span>Code:</span>
                 <strong class="num" id="lobby-room-code" style="color:var(--gold-bright)">${escapeHtml(roomCode)}</strong>
                 <span class="num" style="color:var(--text-muted)">${players.length}/${maxPlayers}</span>
+              </span>
+              <span class="lobby-mode-pill" role="group" aria-label="Room Mode">
+                <button type="button" id="btn-mode-coop" class="lobby-mode-btn ${roomMode === 'coop' ? 'is-active' : ''}" ${!isHost ? 'disabled' : ''}>CO-OP</button>
+                <button type="button" id="btn-mode-race" class="lobby-mode-btn ${roomMode === 'race' ? 'is-active' : ''}" ${!isHost ? 'disabled' : ''}>RACE (2P)</button>
               </span>
             </div>
             <div class="lobby-join-bar">
@@ -1600,7 +1606,7 @@ class HollowhearthApp {
               <h3 style="font-size:15px">Choose Your Explorer</h3>
               ${
                 isHost
-                  ? `<button id="lobby-start" class="primary" ${players.length < 1 ? 'disabled' : ''}>START GAME</button>`
+                  ? `<button id="lobby-start" class="primary" ${roomMode === 'race' ? (players.length !== 2 ? 'disabled' : '') : players.length < 1 ? 'disabled' : ''}>${roomMode === 'race' ? 'START RACE' : 'START GAME'}</button>`
                   : `<button id="lobby-ready" class="${me?.ready ? '' : 'primary'}">${me?.ready ? 'UNREADY' : 'READY'}</button>`
               }
             </div>
@@ -1642,10 +1648,22 @@ class HollowhearthApp {
       }
     });
 
+    this.hudOverlay.querySelector('#btn-mode-coop')?.addEventListener('click', () => {
+      if (this.wsConnected && this.room) {
+        this.sendWs({ type: 'set_mode', mode: 'coop' });
+      }
+    });
+
+    this.hudOverlay.querySelector('#btn-mode-race')?.addEventListener('click', () => {
+      if (this.wsConnected && this.room) {
+        this.sendWs({ type: 'set_mode', mode: 'race' });
+      }
+    });
+
     this.hudOverlay.querySelector('#btn-new-private-room')?.addEventListener('click', () => {
       this.myPlayerId = null;
       this.room = null;
-      this.sendWs({ type: 'create_room', name: this.requestedPlayerName || 'Aldric' });
+      this.sendWs({ type: 'create_room', name: this.requestedPlayerName || 'Aldric', mode: roomMode });
     });
 
     this.hudOverlay.querySelector('#btn-back-start')?.addEventListener('click', () => {
@@ -1730,11 +1748,12 @@ class HollowhearthApp {
       </section>
     `;
 
-    const shownExplorers = this.state.isSinglePlayer
-      ? this.state.explorers
-          .map((e) => this.content.explorers.get(e.id))
-          .filter((d): d is ExplorerDef => Boolean(d))
-      : this.content.lists.explorers;
+    const shownExplorers =
+      this.state.isSinglePlayer || this.state.race?.enabled
+        ? this.state.explorers
+            .map((e) => this.content.explorers.get(e.id))
+            .filter((d): d is ExplorerDef => Boolean(d))
+        : this.content.lists.explorers;
 
     const rosterItemsHtml = shownExplorers
       .map((def) => {
@@ -1803,9 +1822,21 @@ class HollowhearthApp {
       </header>
     `;
 
-    // Phase D.3: Round Objective bar at top center below the top bar
+    // Stage 3: Race Mode HUD bar OR Phase D.3 Round Objective bar
+    const race = this.state.race?.enabled ? this.state.race : null;
+    const myEndedRaceTurn = Boolean(race && race.endedTurnIds.includes(active.id));
+    const rivalExplorer = race ? this.state.explorers.find((e) => e.id !== active.id) ?? null : null;
+    const threatsRemaining = this.state.monsters.length + (this.state.beast.health > 0 ? 1 : 0);
     const obj = this.state.currentObjective;
-    const objectiveBarHtml = obj
+    const objectiveBarHtml = race
+      ? `
+        <div class="objective-bar race-status-bar" role="status" aria-label="Race Status">
+          <span class="objective-kicker">RACE MODE</span>
+          <span class="objective-desc">Threats Left: <strong class="num">${threatsRemaining}</strong> · Kills: <strong class="num">${race.killsByExplorer[active.id] ?? 0}</strong>${rivalExplorer ? ` · Rival ${escapeHtml(rivalExplorer.name)}: <strong class="num">HP ${rivalExplorer.health}/${rivalExplorer.maxHealth}</strong>` : ''}</span>
+          <span class="objective-reward">${myEndedRaceTurn ? 'WAITING FOR RIVAL' : `SEED ${escapeHtml(this.state.seed)}`}</span>
+        </div>
+      `
+      : obj
       ? `
         <div class="objective-bar ${obj.completed ? 'is-complete' : ''}" role="status" aria-label="Round Objective">
           <span class="objective-kicker">${obj.completed ? 'OBJECTIVE COMPLETE' : 'ROUND OBJECTIVE'}</span>
@@ -1978,7 +2009,7 @@ class HollowhearthApp {
               id="btn-rest"
               ${restDisabledReason ? `title="${escapeHtml(restDisabledReason)}"` : `title="Spend ${restCost} Arcs to heal ${this.content.config.restHealAmount} Health"`}
             >REST (${restCost} ARCS)</button>
-            <button type="button" class="action-btn end-turn-btn" id="btn-end-turn">END TURN</button>
+            <button type="button" class="action-btn end-turn-btn${myEndedRaceTurn ? ' is-disabled' : ''}" id="btn-end-turn">${myEndedRaceTurn ? 'WAITING...' : 'END TURN'}</button>
           </div>
         </div>
         ${legendHtml}
@@ -2239,22 +2270,45 @@ class HollowhearthApp {
     let endScreenHtml = '';
     if (this.state.status !== 'active') {
       if (this.hoverEl) this.hoverEl.style.display = 'none';
+      const raceState = this.state.race?.enabled ? this.state.race : null;
+      const isRaceWinner = raceState ? raceState.winnerExplorerId === active.id : this.state.status === 'won';
+      const endOutcomeCls = raceState ? (isRaceWinner ? 'won' : 'lost') : this.state.status;
+      const endHeading = raceState
+        ? isRaceWinner
+          ? 'RACE VICTORY'
+          : 'RACE DEFEAT'
+        : this.state.status === 'won'
+          ? 'VICTORY'
+          : 'DEFEAT';
       const summary = computeRunScore(this.state);
       // Stage 2 (Section 7): Minimal Result Screen — ONLY Victory/Defeat, Score, New best, and 1-line unlock on win (no breakdown/summary!)
       const unlockOneLine =
-        this.state.status === 'won' && this.lastRunUnlock
+        !raceState && this.state.status === 'won' && this.lastRunUnlock
           ? `<div class="end-unlock-one-line">Unlocked: <strong>${escapeHtml(this.lastRunUnlock.name)}</strong></div>`
           : '';
+      const winnerExp = raceState?.winnerExplorerId
+        ? this.state.explorers.find((e) => e.id === raceState.winnerExplorerId)
+        : null;
 
       endScreenHtml = `
         <div class="end-backdrop">
           <div class="end-panel end-panel-minimal">
-            <div class="end-title ${this.state.status}">${this.state.status === 'won' ? 'VICTORY' : 'DEFEAT'}</div>
-            <div class="end-minimal-score">
-              <span class="end-minimal-label">SCORE</span>
-              <strong class="num">${summary.score}</strong>
-              ${this.lastRunIsNewBest ? `<span class="new-best-pill">NEW BEST</span>` : ''}
-            </div>
+            <div class="end-title ${endOutcomeCls}">${endHeading}</div>
+            ${
+              raceState
+                ? `<div class="end-minimal-score">
+                     <span class="end-minimal-label">ROUND</span>
+                     <strong class="num">${raceState.finishRound ?? this.state.round}</strong>
+                     <span class="end-minimal-label">HP</span>
+                     <strong class="num">${raceState.winnerHealthLeft ?? 0}</strong>
+                   </div>
+                   ${winnerExp ? `<div class="end-unlock-one-line">Winner: <strong>${escapeHtml(winnerExp.name)}</strong></div>` : ''}`
+                : `<div class="end-minimal-score">
+                     <span class="end-minimal-label">SCORE</span>
+                     <strong class="num">${summary.score}</strong>
+                     ${this.lastRunIsNewBest ? `<span class="new-best-pill">NEW BEST</span>` : ''}
+                   </div>`
+            }
             ${unlockOneLine}
             <div class="end-actions">
               ${

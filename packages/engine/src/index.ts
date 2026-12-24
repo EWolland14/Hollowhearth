@@ -6,3 +6,4 @@ export * from './schema.js';
 export * from './content.js';
 export * from './map.js';
 export * from './engine.js';
+export * from './race.js';

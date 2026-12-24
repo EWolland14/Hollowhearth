@@ -2578,3 +2578,50 @@ body,
     aspect-ratio: 4 / 3.2;
   }
 }
+
+/* Stage 3: Private Lobby Co-op / Race Mode Toggle & Race HUD Bar */
+.lobby-code-mode-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.lobby-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  background: rgba(14, 18, 28, 0.9);
+  border: 1px solid rgba(212, 160, 74, 0.5);
+  gap: 2px;
+}
+
+.lobby-mode-btn {
+  border: none;
+  background: transparent;
+  color: #c2b69e;
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  padding: 4px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.lobby-mode-btn.is-active {
+  background: linear-gradient(180deg, #d7ad5c 0%, #9b7028 100%);
+  color: #161006;
+  font-weight: 700;
+}
+
+.lobby-mode-btn:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.race-status-bar {
+  border-color: rgba(242, 198, 107, 0.72);
+  background: linear-gradient(180deg, rgba(32, 24, 16, 0.94), rgba(18, 14, 10, 0.96));
+}

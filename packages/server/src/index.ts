@@ -56,10 +56,13 @@ function sendJson(ws: WebSocket, payload: unknown): void {
   }
 }
 
-function broadcastRoom(code: string, snapshot: RoomSnapshot): void {
+function broadcastRoom(code: string): void {
   for (const c of clients) {
     if (c.roomCode === code) {
-      sendJson(c.ws, { type: 'room_state', room: snapshot, youPlayerId: c.playerId });
+      const snap = rooms.getRoomSnapshot(code, c.playerId);
+      if (snap) {
+        sendJson(c.ws, { type: 'room_state', room: snap, youPlayerId: c.playerId });
+      }
     }
   }
 }
@@ -129,11 +132,23 @@ wss.on('connection', (ws) => {
 
     switch (msg?.type) {
       case 'create_room': {
-        const res = rooms.createRoom(String(msg.name ?? ''));
+        const mode = msg.mode === 'race' ? 'race' : 'coop';
+        const res = rooms.createRoom(String(msg.name ?? ''), mode);
         meta.roomCode = res.roomCode;
         meta.playerId = res.playerId;
         sendJson(ws, { type: 'joined', roomCode: res.roomCode, playerId: res.playerId, room: res.room });
-        broadcastRoom(res.roomCode, res.room);
+        broadcastRoom(res.roomCode);
+        break;
+      }
+      case 'set_mode': {
+        if (!meta.roomCode || !meta.playerId) return;
+        const mode = msg.mode === 'race' ? 'race' : 'coop';
+        const res = rooms.setRoomMode(meta.roomCode, meta.playerId, mode);
+        if (!res.ok) {
+          sendJson(ws, { type: 'error', message: res.error });
+          return;
+        }
+        broadcastRoom(meta.roomCode);
         break;
       }
       case 'join_room': {
@@ -144,8 +159,9 @@ wss.on('connection', (ws) => {
         }
         meta.roomCode = res.roomCode;
         meta.playerId = res.playerId;
-        sendJson(ws, { type: 'joined', roomCode: res.roomCode, playerId: res.playerId, room: res.room });
-        broadcastRoom(res.roomCode, res.room);
+        const mySnap = rooms.getRoomSnapshot(res.roomCode, res.playerId) ?? res.room;
+        sendJson(ws, { type: 'joined', roomCode: res.roomCode, playerId: res.playerId, room: mySnap });
+        broadcastRoom(res.roomCode);
         break;
       }
       case 'select_explorer': {
@@ -155,7 +171,7 @@ wss.on('connection', (ws) => {
           sendJson(ws, { type: 'error', message: res.error });
           return;
         }
-        broadcastRoom(meta.roomCode, res.room);
+        broadcastRoom(meta.roomCode);
         break;
       }
       case 'toggle_ready': {
@@ -165,7 +181,7 @@ wss.on('connection', (ws) => {
           sendJson(ws, { type: 'error', message: res.error });
           return;
         }
-        broadcastRoom(meta.roomCode, res.room);
+        broadcastRoom(meta.roomCode);
         break;
       }
       case 'start_game': {
@@ -175,7 +191,7 @@ wss.on('connection', (ws) => {
           sendJson(ws, { type: 'error', message: res.error });
           return;
         }
-        broadcastRoom(meta.roomCode, res.room);
+        broadcastRoom(meta.roomCode);
         break;
       }
       case 'end_game': {
@@ -185,7 +201,7 @@ wss.on('connection', (ws) => {
           sendJson(ws, { type: 'error', message: res.error });
           return;
         }
-        broadcastRoom(meta.roomCode, res.room);
+        broadcastRoom(meta.roomCode);
         break;
       }
       case 'action': {
@@ -195,7 +211,7 @@ wss.on('connection', (ws) => {
           sendJson(ws, { type: 'error', message: res.error });
           return;
         }
-        broadcastRoom(meta.roomCode, res.room);
+        broadcastRoom(meta.roomCode);
         break;
       }
       default:
@@ -207,7 +223,7 @@ wss.on('connection', (ws) => {
     clients.delete(meta);
     if (meta.roomCode && meta.playerId) {
       const snap = rooms.markDisconnected(meta.roomCode, meta.playerId);
-      if (snap) broadcastRoom(meta.roomCode, snap);
+      if (snap) broadcastRoom(meta.roomCode);
     }
   });
 });

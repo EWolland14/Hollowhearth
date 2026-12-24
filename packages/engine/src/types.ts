@@ -550,6 +550,19 @@ export interface RunScoreSummary {
 }
 
 export type GameStatus = 'active' | 'won' | 'lost';
+export type RoomMode = 'coop' | 'race';
+
+export interface RaceProgress {
+  enabled: true;
+  revealedByExplorer: Record<string, string[]>;
+  endedTurnIds: string[];
+  killsByExplorer: Record<string, number>;
+  beastKillerId: string | null;
+  beastFallRound: number | null;
+  winnerExplorerId: string | null;
+  finishRound: number | null;
+  winnerHealthLeft: number | null;
+}
 
 export interface GameEvent {
   round: number;
@@ -646,6 +659,7 @@ export interface GameState {
   currentObjective: RoundObjectiveState | null;
   lastObjectiveId: ObjectiveId | null;
   unlockedIds: string[];
+  race?: RaceProgress | null;
   events: GameEvent[];
   stats: {
     knockouts: number;
