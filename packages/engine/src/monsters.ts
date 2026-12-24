@@ -95,30 +95,15 @@ export function spawnBiomeMonsterOnBlock(
   });
 }
 
-/** Explicit monster growth (ONLY allowed via cards, buildings, or spells — never random rolls). */
+/** Priority 0: Monster growth is removed from launch. Monsters have fixed stats. */
 export function growMonsterStat(
-  state: GameState,
-  monster: MonsterInstance,
-  delta: { health?: number; attack?: number },
-  source: string,
-  events: GameLogEntry[]
+  _state: GameState,
+  _monster: MonsterInstance,
+  _delta: { health?: number; attack?: number },
+  _source: string,
+  _events: GameLogEntry[]
 ): void {
-  const parts: string[] = [];
-  if (delta.health && delta.health > 0) {
-    monster.maxHealth += delta.health;
-    monster.health += delta.health;
-    parts.push(`+${delta.health} HP`);
-  }
-  if (delta.attack && delta.attack > 0) {
-    monster.attack += delta.attack;
-    parts.push(`+${delta.attack} ATK`);
-  }
-  if (parts.length > 0) {
-    monster.statChangePopup = parts.join(', ');
-    pushLog(state, events, 'monster_stat_change', `${monster.name} grew (${parts.join(', ')}) from ${source}.`, {
-      data: { monsterId: monster.id, delta, source }
-    });
-  }
+  // Intentionally disabled in Priority 0 simplified core (preserved in DESIGN_LATER.md).
 }
 
 /** Select the nearest targetable living player (respecting stealth). */

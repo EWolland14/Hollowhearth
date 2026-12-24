@@ -51,6 +51,14 @@ export interface ChatMsg {
   system?: boolean;
 }
 
+export interface ExitPathInfo {
+  biome: string;
+  locationId: string;
+  distance: number;
+  threat: 'Low' | 'Moderate' | 'High';
+  revealed?: boolean;
+}
+
 export interface ProjectedTile {
   key: string;
   x: number;
@@ -62,6 +70,7 @@ export interface ProjectedTile {
   regionId?: string;
   surface?: string;
   transition?: 'road' | 'bridge' | 'shoreline' | 'frost_creep' | 'ash_border' | null;
+  exitInfo?: ExitPathInfo | null;
   structureId?: string | null;
   structureType?: 'ruined_temple' | 'watch_tower' | 'gatehouse' | null;
   structureRole?: 'interior' | 'entrance' | null;
@@ -101,7 +110,7 @@ export interface ProjectedPlayer {
   unlockProgress: number;
   items: Array<{ instanceId: string; itemId: string; usesRemaining: number | null; usedThisRound: boolean }>;
   handCount: number;
-  hand: Array<{ instanceId: string; cardId: string; kind: 'action' | 'character' | 'spell'; reusable: boolean }>;
+  hand: Array<{ instanceId: string; cardId: string; kind: 'action' | 'character' | 'spell'; reusable: boolean; alwaysInHand?: boolean }>;
   deckCount: number;
   spellCount: number | null;
   isTraitor: boolean;
@@ -110,6 +119,8 @@ export interface ProjectedPlayer {
   traitorAbilityId: string | null;
   usedSignatureThisTurn: boolean;
   usedGeneralThisTurn: boolean;
+  usedCardThisTurn?: boolean;
+  marketOpenThisTurn?: boolean;
   freeMovesUsedThisTurn?: number;
   movesRemaining?: number | null;
   riposteActive: boolean;

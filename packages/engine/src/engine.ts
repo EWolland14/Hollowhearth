@@ -102,34 +102,30 @@ function rarityWeight(rarity: string): number {
   return 1;
 }
 
-function getEffectiveSpeed(player: PlayerState): number {
-  return Math.max(1, player.baseSpeed + player.speedModifier);
+export function getEffectiveSpeed(player: PlayerState, content?: ContentBundle): number {
+  let bonus = 0;
+  if (content) {
+    for (const inst of player.items) {
+      const def = content.items.get(inst.itemId);
+      if (def?.effect?.speedBonus) {
+        bonus += Number(def.effect.speedBonus);
+      }
+    }
+  }
+  return Math.max(1, player.baseSpeed + player.speedModifier + bonus);
 }
 
+/** Priority 0: Market sells Items only. */
 function generateMarketStock(
   content: ContentBundle,
   rng: SeededRng,
   nextIdFn: (prefix: string) => string
 ): MarketStockItem[] {
   const stock: MarketStockItem[] = [];
-  const openCards = rng.shuffle(content.lists.openActionCards);
   const openItems = rng.shuffle(content.lists.openItems);
-  const spells = rng.shuffle(content.lists.spells);
-  const events = rng.shuffle(content.lists.events);
+  const size = Math.min(content.config.market.stockSize, openItems.length);
 
-  // Section 1: Items (always include Arcane Tome + 4 varied open items)
-  const tome = content.items.get('arcane_tome');
-  if (tome) {
-    stock.push({
-      id: nextIdFn('mkt'),
-      kind: 'item',
-      refId: tome.id,
-      price: content.config.market.pricesByRarity[tome.rarity]
-    });
-  }
-  for (const item of openItems) {
-    if (item.id === 'arcane_tome') continue;
-    if (stock.filter((s) => s.kind === 'item').length >= 5) break;
+  for (const item of openItems.slice(0, size)) {
     stock.push({
       id: nextIdFn('mkt'),
       kind: 'item',
@@ -137,37 +133,6 @@ function generateMarketStock(
       price: content.config.market.pricesByRarity[item.rarity]
     });
   }
-
-  // Section 2: Action Cards (4 varied cards)
-  for (const card of openCards.slice(0, 4)) {
-    stock.push({
-      id: nextIdFn('mkt'),
-      kind: 'card',
-      refId: card.id,
-      price: content.config.market.pricesByRarity[card.rarity]
-    });
-  }
-
-  // Section 3: Spells (3 arcane scrolls)
-  for (const sp of spells.slice(0, 3)) {
-    stock.push({
-      id: nextIdFn('mkt'),
-      kind: 'spell',
-      refId: sp.id,
-      price: Math.max(3, sp.cost.arcs + 2)
-    });
-  }
-
-  // Section 4: Events (2 world-boon event scrolls)
-  for (const ev of events.slice(0, 2)) {
-    stock.push({
-      id: nextIdFn('mkt'),
-      kind: 'event',
-      refId: ev.id,
-      price: 2
-    });
-  }
-
   return stock;
 }
 
@@ -236,39 +201,42 @@ export function createGame(options: CreateGameOptions): GameState {
     const charDef = content.characters.get(setup.characterId)!;
     const deck: CardInstance[] = [];
 
-    // 2 exclusive cards (single-use)
-    for (const exId of charDef.exclusiveCards) {
-      const cardDef = content.cards.get(exId);
-      if (cardDef) {
-        deck.push({
-          instanceId: allocId('card'),
-          cardId: cardDef.id,
-          kind: 'character',
-          reusable: cardDef.reusable
-        });
-      }
-    }
+    // Priority 0: Fixed 8-card character deck (no open starter pool)
+    const deckIds =
+      charDef.deckCards && charDef.deckCards.length > 0
+        ? charDef.deckCards
+        : [
+            ...charDef.exclusiveCards,
+            'explore_region',
+            'market_visit',
+            'build_barricade',
+            'build_lookout',
+            'build_hearth_turret'
+          ];
 
-    // Starter & open action cards weighted toward common (including Forage & Quick Strike)
-    const starterPoolIds: string[] = ['forage', 'quick_strike'];
-    for (let i = 0; i < 4; i++) {
-      const picked = rng.weightedPick(openActionCards, (c) => rarityWeight(c.rarity));
-      starterPoolIds.push(picked.id);
-    }
-    for (const cid of starterPoolIds) {
+    for (const cid of deckIds) {
       const cardDef = content.cards.get(cid);
       if (cardDef) {
         deck.push({
           instanceId: allocId('card'),
           cardId: cardDef.id,
-          kind: 'action',
+          kind: cardDef.type === 'character' ? 'character' : 'action',
           reusable: cardDef.reusable
         });
       }
     }
 
     const shuffledDeck = rng.shuffle(deck);
-    const startingHand = shuffledDeck.splice(0, content.config.game.startingHandSize);
+    // Always-available Basic Attack card (0 arcs, pinned in hand, never discarded)
+    const basicAttackCard: CardInstance = {
+      instanceId: allocId('card'),
+      cardId: 'basic_attack',
+      kind: 'action',
+      reusable: true,
+      alwaysInHand: true
+    };
+    const drawAtStart = Math.max(0, content.config.game.startingHandSize - 1);
+    const startingHand = [basicAttackCard, ...shuffledDeck.splice(0, drawAtStart)];
 
     // Starting item
     const items: ItemInstance[] = [];
@@ -326,6 +294,8 @@ export function createGame(options: CreateGameOptions): GameState {
       mirrorVeilTargetMonsterId: null,
       usedSignatureThisTurn: false,
       usedGeneralThisTurn: false,
+      usedCardThisTurn: false,
+      marketOpenThisTurn: false,
       generalActionsUsedThisTurn: [],
       freeMovesUsedThisTurn: 0,
       stats: createInitialStats()
@@ -361,6 +331,7 @@ export function createGame(options: CreateGameOptions): GameState {
     traitorPresent: traitorId !== null,
     traitorAbilityPoolInPlay,
     traitorSharedPowerActive: false,
+    unmaskUsedInGame: false,
     eventDeck,
     eventDiscard: [],
     marketStock,
@@ -392,12 +363,7 @@ export function createGame(options: CreateGameOptions): GameState {
     }
   );
 
-  // Only one small monster type spawns at game start (starting health 3)
-  const starterMonsterDefs = content.lists.monsters.filter((m) => m.starter);
-  if (starterMonsterDefs.length > 0) {
-    const starterDef = withRng(state, (r) => r.pick(starterMonsterDefs));
-    spawnMonster(state, starterDef.id, { x: 1, y: 1 }, content, initEvents);
-  }
+  // Priority 0: Campsite starts safe; first small monster spawns along each exit path on first entry
 
   // Run start-of-turn triggers for first active player
   beginPlayerTurn(state, content, initEvents);
@@ -412,6 +378,8 @@ function beginPlayerTurn(state: GameState, content: ContentBundle, events: GameL
 
   active.usedSignatureThisTurn = false;
   active.usedGeneralThisTurn = false;
+  active.usedCardThisTurn = false;
+  active.marketOpenThisTurn = false;
   active.generalActionsUsedThisTurn = [];
   active.freeMovesUsedThisTurn = 0;
   active.speedModifier = 0;
@@ -419,10 +387,29 @@ function beginPlayerTurn(state: GameState, content: ContentBundle, events: GameL
   state.pendingExplore = null;
   state.timers.turnSecondsElapsed = 0;
 
-  // Turn-start Arc income (keeps card play and building flowing smoothly)
+  // Priority 0: Start of turn automatically draws 1 card (if hand is full at 6, discards & logs "Hand full.")
+  drawCardsForPlayer(state, active, 1, content, events);
+
+  // Turn-start Arc income (rounds > 1)
   const turnArcs = content.config.game.turnStartArcIncome ?? 0;
   if (turnArcs > 0 && state.round > 1) {
     addArcs(state, active, turnArcs, events, 'Turn Income');
+  }
+
+  // Priority 0: Automatic start-of-turn location effects (Healing Shrine & Scriptorium)
+  const curTile = state.tiles[coordKey(active.position)];
+  if (curTile?.locationId === 'healing_shrine') {
+    const contestedByBoss =
+      state.boss.spawned && state.boss.position && sameCoord(state.boss.position, active.position);
+    const contestedByMonster = state.monsters.some((m) => sameCoord(m.position, active.position));
+    if (!contestedByBoss && !contestedByMonster && !curTile.locationVisitedThisRoundBy.includes(active.id)) {
+      curTile.locationVisitedThisRoundBy.push(active.id);
+      const healAmt = Number(content.locations.get('healing_shrine')?.effect.amount ?? 2);
+      healPlayer(state, active, active, healAmt, content, events, 'Healing Shrine');
+    }
+  } else if (curTile?.locationId === 'scriptorium' && !active.visitedScriptorium) {
+    active.visitedScriptorium = true;
+    checkWizardUnlock(state, active, content, events);
   }
 
   // Brenna's active ability: Verdant Mend — at start of turn, restore 1 health to an adjacent ally
@@ -553,12 +540,12 @@ export function canPlaceBuilding(
         reason: 'Only one building type is allowed per tile.'
       };
     }
-    if (tile.building.stage >= 3) {
+    if (tile.building.stage >= 2) {
       return {
         ok: false,
         isUpgrade: true,
         costArcs: bDef.cost.arcs,
-        reason: 'Building is already at max stage (3).'
+        reason: 'Building is already at max stage (2).'
       };
     }
     if (player.arcs < bDef.cost.arcs) {
@@ -591,8 +578,29 @@ function handleTileEntryEffects(
       `${player.name} stepped onto a ${firstReveal ? 'hidden ' : ''}dangerous tile at (${tile.x}, ${tile.y})!`,
       { actorId: player.id, data: { x: tile.x, y: tile.y, firstReveal } }
     );
-    damagePlayer(state, player, dmg, 'blunt', content, events, 'Dangerous Terrain');
+    damagePlayer(state, player, dmg, 'physical', content, events, 'Dangerous Terrain');
     if (player.eliminated || state.phase === 'ended') return;
+  }
+
+  // Priority 0: Passive crystal decor pickup (+2 Arcs automatically on entry)
+  if (tile.explored && tile.hasCrystal && !tile.crystalHarvested) {
+    tile.crystalHarvested = true;
+    addArcs(state, player, content.config.map.crystalHarvestArcs, events, 'Crystal');
+  }
+
+  // Priority 0 Purposeful Opening Moves: first step onto one of the 3 marked exit paths awakens that biome's path
+  if (tile.exitInfo && !tile.exitInfo.revealed) {
+    tile.exitInfo.revealed = true;
+    const roadNeighbors = Object.values(state.tiles).filter(
+      (t) => t.regionId === tile.regionId && t.transition === 'road' && chebyshevDistance(tile, t) <= 2
+    );
+    for (const rt of roadNeighbors) {
+      rt.explored = true;
+    }
+    const spawnSpot = roadNeighbors.find((rt) => !sameCoord(rt, player.position) && !rt.locationId) ?? roadNeighbors[0];
+    if (spawnSpot) {
+      spawnBiomeMonsterOnBlock(state, tile.exitInfo.biome, [{ x: spawnSpot.x, y: spawnSpot.y }], content, events, true);
+    }
   }
 
   // Passive reveal items (e.g., Hollow Lantern)
@@ -615,17 +623,17 @@ function handleTileEntryEffects(
 }
 
 function resolveCardDisposal(state: GameState, player: PlayerState, card: CardInstance, events: GameLogEntry[]): void {
+  // Priority 0: Basic Attack stays pinned in hand forever
+  if (card.alwaysInHand || card.cardId === 'basic_attack') {
+    return;
+  }
   const idx = player.hand.findIndex((c) => c.instanceId === card.instanceId);
   if (idx >= 0) player.hand.splice(idx, 1);
 
   if (card.reusable) {
-    // Reusable cards shuffle back into the deck (Section 9)
-    player.deck.push(card);
-    withRng(state, (rng) => {
-      player.deck = rng.shuffle(player.deck);
-    });
+    // Priority 0: Used cards go to discard pile; reshuffled when deck empties
+    player.discard.push(card);
   } else {
-    // Single-use cards leave the game permanently after use (Section 9)
     pushLog(state, events, 'card_removed', `Single-use card ${card.cardId} was consumed and removed from the game.`, {
       actorId: player.id,
       data: { cardId: card.cardId }
@@ -762,12 +770,12 @@ function handleMove(
   if (player.rootedTurns > 0) {
     return { ok: false, error: 'You are rooted and cannot move this turn.', events };
   }
-  const speedCap = getEffectiveSpeed(player);
+  const speedCap = getEffectiveSpeed(player, content);
   if (player.freeMovesUsedThisTurn >= speedCap) {
-    return { ok: false, error: `Movement limit (Speed ${speedCap}) reached for this turn.`, events };
+    return { ok: false, error: `Out of range. Speed is ${speedCap}.`, events };
   }
   if (!isCardinalAdjacent(player.position, target)) {
-    return { ok: false, error: 'Move along grid edges only (no diagonal movement).', events };
+    return { ok: false, error: `Out of range. Speed is ${speedCap}.`, events };
   }
   const currentTile = state.tiles[coordKey(player.position)];
   const tile = state.tiles[coordKey(target)];
@@ -780,13 +788,20 @@ function handleMove(
   if (!isTilePassableForPlayer(tile, false)) {
     return { ok: false, error: 'Movement blocked by cliff or wall.', events };
   }
-  // Multi-tile walkable structure rule: entering an interior tile from outside requires passing through an entrance
+  // Multi-tile walkable structure rule: crossing a structure boundary (in OR out) requires an entrance doorway
   if (
     tile.structureId &&
     tile.structureRole === 'interior' &&
     currentTile?.structureId !== tile.structureId
   ) {
     return { ok: false, error: `Enter ${tile.structureName ?? 'the structure'} through its doorway.`, events };
+  }
+  if (
+    currentTile?.structureId &&
+    currentTile.structureRole === 'interior' &&
+    tile.structureId !== currentTile.structureId
+  ) {
+    return { ok: false, error: `Exit ${currentTile.structureName ?? 'the structure'} through its doorway.`, events };
   }
   // Ruin Sentry trait blocks its tile
   const blockingSentry = state.monsters.find(
@@ -901,9 +916,9 @@ function handleExplore(
     if (!rerollRes.ok) return rerollRes;
   }
 
-  // Move player onto explored tile if adjacent & passable
+  // Move player onto explored tile if cardinally adjacent & passable (never diagonal!)
   const finalTile = state.tiles[coordKey(target)]!;
-  if (isAdjacent(player.position, target) && isTilePassableForPlayer(finalTile, false)) {
+  if (isCardinalAdjacent(player.position, target) && isTilePassableForPlayer(finalTile, false)) {
     player.position = { ...target };
     handleTileEntryEffects(state, player, finalTile, content, events);
   }
@@ -985,7 +1000,7 @@ function handleBuild(
   consumeGeneralAction(player, 'build');
 
   if (validation.isUpgrade && tile.building) {
-    tile.building.stage = Math.min(3, tile.building.stage + 1) as 1 | 2 | 3;
+    tile.building.stage = Math.min(2, tile.building.stage + 1) as 1 | 2;
     tile.building.health = tile.building.maxHealth;
     pushLog(
       state,
@@ -1219,7 +1234,7 @@ function handleSignature(
     case 'damage_and_knockback': {
       // Dorvan: Stone Strike — Blunt 3 to adjacent monster/boss, knock back monster 1 tile
       const dmg = sig.amount ?? 3;
-      const dmgType = sig.damageType ?? 'blunt';
+      const dmgType = sig.damageType ?? 'physical';
       if (intent.targetBoss) {
         if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > 1) {
           return { ok: false, error: 'Boss must be adjacent for Stone Strike.', events };
@@ -1288,7 +1303,7 @@ function handleSignature(
       // Corin: Aimed Shot — Pierce 3 at range 3, ignores cover
       const range = sig.range ?? 3;
       const dmg = sig.amount ?? 3;
-      const dmgType = sig.damageType ?? 'pierce';
+      const dmgType = sig.damageType ?? 'physical';
       if (intent.targetBoss) {
         if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > range) {
           return { ok: false, error: `Boss is not within range ${range} for Aimed Shot.`, events };
@@ -1327,6 +1342,25 @@ function handlePlayCard(
     return { ok: false, error: 'Card not found in hand.', events };
   }
 
+  // Priority 0: Exactly 1 card play per turn (Seraphine's unlocked Blade Dance grants 1 free attack per round)
+  if (player.usedCardThisTurn) {
+    const charDef = content.characters.get(player.characterId);
+    const cardDefCheck = content.cards.get(cardInst.cardId);
+    const isAttackKind =
+      cardDefCheck &&
+      ['basic_attack', 'damage', 'multi_damage', 'aoe_damage', 'charge_attack', 'damage_and_knockback'].includes(
+        String(cardDefCheck.effect.kind)
+      );
+    const canBladeDance =
+      Boolean(isAttackKind) &&
+      player.unlockedAbility &&
+      charDef?.unlock.effect.kind === 'free_attack_per_round' &&
+      !player.bladeDanceUsedThisRound;
+    if (!canBladeDance) {
+      return { ok: false, error: 'You already played a card this turn.', events };
+    }
+  }
+
   // If it's a spell card, delegate to cast_spell
   if (cardInst.kind === 'spell') {
     const spell = content.lists.spells.find((s) => s.cardId === cardInst.cardId);
@@ -1351,7 +1385,57 @@ function handlePlayCard(
   const cardDef: CardDef | undefined = content.cards.get(cardInst.cardId);
   if (!cardDef) return { ok: false, error: 'Card definition not found.', events };
 
-  const isAttackCard = ['damage', 'multi_damage', 'aoe_damage', 'charge_attack'].includes(
+  // Priority 0: Basic Attack delegates directly to handleAttack (costs 0 arcs, never leaves hand)
+  if (cardDef.effect.kind === 'basic_attack') {
+    const atkRes = handleAttack(
+      state,
+      player,
+      {
+        type: 'attack',
+        playerId: player.id,
+        targetMonsterId: intent.targetMonsterId,
+        targetBoss: intent.targetBoss,
+        targetPlayerId: intent.targetPlayerId
+      },
+      content,
+      events
+    );
+    if (atkRes.ok) {
+      player.usedCardThisTurn = true;
+      player.stats.cardsPlayed += 1;
+    }
+    return atkRes;
+  }
+
+  // Priority 0: Explore card reveals region contents (monsters, items, dangers) within reach
+  if (cardDef.effect.kind === 'explore_region') {
+    if (player.arcs < cardDef.arcCost) {
+      return { ok: false, error: `Not enough arcs (needs ${cardDef.arcCost}).`, events };
+    }
+    const target = intent.target;
+    if (!target) return { ok: false, error: 'Select an unexplored region tile to explore.', events };
+    const expRes = handleExplore(state, player, target, false, content, events);
+    if (!expRes.ok) return expRes;
+    player.arcs = Math.max(0, player.arcs - cardDef.arcCost);
+    player.usedCardThisTurn = true;
+    player.stats.cardsPlayed += 1;
+    resolveCardDisposal(state, player, cardInst, events);
+    return expRes;
+  }
+
+  // Priority 0: Build cards (Barricade, Lookout, Hearth Turret)
+  if (cardDef.effect.kind === 'place_building') {
+    const buildingId = String(cardDef.effect.buildingId ?? '');
+    const target = intent.target ?? player.position;
+    const bldRes = handleBuild(state, player, buildingId, target, content, events);
+    if (!bldRes.ok) return bldRes;
+    player.usedCardThisTurn = true;
+    player.stats.cardsPlayed += 1;
+    resolveCardDisposal(state, player, cardInst, events);
+    return bldRes;
+  }
+
+  const isAttackCard = ['damage', 'multi_damage', 'aoe_damage', 'charge_attack', 'damage_and_knockback'].includes(
     String(cardDef.effect.kind)
   );
   const actionBucket: GeneralActionType = isAttackCard ? 'attack' : 'draw';
@@ -1364,9 +1448,77 @@ function handlePlayCard(
 
   const eff = cardDef.effect;
   switch (eff.kind) {
+    case 'market_visit': {
+      const tile = state.tiles[coordKey(player.position)];
+      if (!tile || tile.locationId !== 'market') {
+        return { ok: false, error: 'Stand on a Market tile to play Market Visit.', events };
+      }
+      player.arcs -= cardDef.arcCost;
+      player.marketOpenThisTurn = true;
+      pushLog(state, events, 'market_opened', `${player.name} visited the Market stalls.`, {
+        actorId: player.id
+      });
+      break;
+    }
+    case 'move_and_reveal': {
+      // Kestrel: Silent Step as a card
+      const target = intent.target;
+      const maxRange = (eff.range as number) ?? 2;
+      if (!target || chebyshevDistance(player.position, target) < 1 || chebyshevDistance(player.position, target) > maxRange) {
+        return { ok: false, error: `Silent Step moves 1 to ${maxRange} tiles.`, events };
+      }
+      const tile = state.tiles[coordKey(target)];
+      if (!tile || tile.isWall || tile.isCliff) {
+        return { ok: false, error: 'Cannot Silent Step onto blocked terrain.', events };
+      }
+      player.arcs -= cardDef.arcCost;
+      if (!tile.explored) {
+        tile.explored = true;
+        player.stats.tilesExplored += 1;
+      }
+      player.position = { ...target };
+      handleTileEntryEffects(state, player, tile, content, events);
+      break;
+    }
+    case 'counter_stance': {
+      player.arcs -= cardDef.arcCost;
+      player.riposteActive = true;
+      break;
+    }
+    case 'damage_and_knockback': {
+      const dmg = (eff.amount as number) ?? 3;
+      const dmgType = (eff.damageType as DamageType) ?? 'physical';
+      if (intent.targetBoss) {
+        if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > 1) {
+          return { ok: false, error: 'Boss must be adjacent for Stone Strike.', events };
+        }
+        player.arcs -= cardDef.arcCost;
+        damageBoss(state, player, dmg, dmgType, content, events, 'Stone Strike');
+      } else {
+        const monster = state.monsters.find((m) => m.id === intent.targetMonsterId);
+        if (!monster || chebyshevDistance(player.position, monster.position) > 1) {
+          return { ok: false, error: 'Stone Strike requires an adjacent monster.', events };
+        }
+        player.arcs -= cardDef.arcCost;
+        damageMonster(state, player, monster, dmg, dmgType, content, events, 'Stone Strike');
+        if (monster.health > 0) {
+          const dx = Math.sign(monster.position.x - player.position.x);
+          const dy = Math.sign(monster.position.y - player.position.y);
+          const pushed = { x: monster.position.x + dx, y: monster.position.y + dy };
+          const pushedTile = state.tiles[coordKey(pushed)];
+          if (pushedTile && pushedTile.explored && !pushedTile.isCliff && !pushedTile.isWall) {
+            monster.position = pushed;
+          }
+        }
+      }
+      break;
+    }
     case 'gain_arcs': {
       player.arcs -= cardDef.arcCost;
       addArcs(state, player, (eff.amount as number) ?? 1, events, cardDef.name);
+      if (eff.bonusItemSlot) {
+        player.bonusItemSlots += Number(eff.bonusItemSlot);
+      }
       break;
     }
     case 'reveal_tile': {
@@ -1390,7 +1542,7 @@ function handlePlayCard(
       const range = (eff.range as number) ?? 1;
       const dmg = (eff.amount as number) ?? 2;
       const hits = eff.kind === 'multi_damage' ? ((eff.hits as number) ?? 3) : 1;
-      const dmgType = (eff.damageType as DamageType) ?? cardDef.damageType ?? 'blade';
+      const dmgType = (eff.damageType as DamageType) ?? cardDef.damageType ?? 'physical';
       if (intent.targetBoss) {
         if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > range) {
           return { ok: false, error: 'Boss is out of range.', events };
@@ -1416,7 +1568,7 @@ function handlePlayCard(
     case 'aoe_damage': {
       const range = (eff.range as number) ?? 1;
       const dmg = (eff.amount as number) ?? 2;
-      const dmgType = (eff.damageType as DamageType) ?? 'blunt';
+      const dmgType = (eff.damageType as DamageType) ?? 'physical';
       player.arcs -= cardDef.arcCost;
       for (const m of [...state.monsters]) {
         if (chebyshevDistance(player.position, m.position) <= range) {
@@ -1440,7 +1592,7 @@ function handlePlayCard(
       handleTileEntryEffects(state, player, destTile, content, events);
       if (!player.eliminated && state.phase === 'active') {
         const dmg = (eff.amount as number) ?? 3;
-        const dmgType = (eff.damageType as DamageType) ?? 'blunt';
+        const dmgType = (eff.damageType as DamageType) ?? 'physical';
         if (intent.targetBoss && state.boss.spawned && state.boss.position && chebyshevDistance(player.position, state.boss.position) <= 1) {
           damageBoss(state, player, dmg, dmgType, content, events, cardDef.name);
         } else {
@@ -1577,6 +1729,13 @@ function handlePlayCard(
     case 'stealth_self': {
       player.arcs -= cardDef.arcCost;
       player.stealthRounds = Math.max(player.stealthRounds, (eff.durationRounds as number) ?? 1);
+      if (eff.speedBonus) {
+        player.speedModifier += Number(eff.speedBonus);
+        pushLog(state, events, 'speed_changed', `${player.name} gained +${eff.speedBonus} Speed.`, {
+          actorId: player.id,
+          data: { delta: Number(eff.speedBonus), reason: cardDef.name, newSpeed: getEffectiveSpeed(player, content), pos: { ...player.position } }
+        });
+      }
       break;
     }
     case 'bonus_item_slot': {
@@ -1607,6 +1766,7 @@ function handlePlayCard(
   }
 
   consumeGeneralAction(player, actionBucket, genCheck.usesBladeDance);
+  player.usedCardThisTurn = true;
   player.stats.cardsPlayed += 1;
   resolveCardDisposal(state, player, cardInst, events);
   pushLog(state, events, 'card_played', `${player.name} played ${cardDef.name}.`, {
@@ -1637,6 +1797,25 @@ function handleUseItem(
   switch (eff.kind) {
     case 'heal_self':
       healPlayer(state, player, player, (eff.amount as number) ?? 1, content, events, def.name);
+      break;
+    case 'gain_arcs_and_speed': {
+      const aGain = Number(eff.arcs ?? 2);
+      const sGain = Number(eff.speed ?? 1);
+      addArcs(state, player, aGain, events, def.name);
+      if (sGain !== 0) {
+        player.speedModifier += sGain;
+        pushLog(state, events, 'speed_changed', `${player.name} used ${def.name} (+${sGain} Speed).`, {
+          actorId: player.id,
+          data: { delta: sGain, reason: def.name, newSpeed: getEffectiveSpeed(player, content), pos: { ...player.position } }
+        });
+      }
+      break;
+    }
+    case 'cleanse_and_heal':
+      player.rootedTurns = 0;
+      player.frozenTurns = 0;
+      player.skipNextTurn = false;
+      healPlayer(state, player, player, (eff.amount as number) ?? 2, content, events, def.name);
       break;
     case 'gain_magic':
       addMagic(player, (eff.amount as number) ?? 1);
@@ -1726,10 +1905,11 @@ function handleCastSpell(
   const genCheck = canUseGeneralAction(player, 'attack', true, content);
   if (!genCheck.ok) return { ok: false, error: genCheck.reason, events };
 
-  if (player.magic < spell.cost.magic || player.arcs < spell.cost.arcs) {
+  // Priority 0: Spells cost Arcs only (Magic removed)
+  if (player.arcs < spell.cost.arcs) {
     return {
       ok: false,
-      error: `${spell.name} requires ${spell.cost.magic} magic and ${spell.cost.arcs} arcs.`,
+      error: `${spell.name} requires ${spell.cost.arcs} arcs.`,
       events
     };
   }
@@ -1829,6 +2009,7 @@ function handleCastSpell(
   }
 
   consumeGeneralAction(player, 'attack', genCheck.usesBladeDance);
+  player.usedCardThisTurn = true;
   player.stats.cardsPlayed += 1;
   resolveCardDisposal(state, player, spellCardInHand, events);
   pushLog(state, events, 'spell_cast', `${player.name} cast ${spell.name}!`, {
@@ -1925,6 +2106,9 @@ function handleVisitLocation(
       return { ok: true, events };
     }
     case 'market': {
+      if (!player.marketOpenThisTurn) {
+        return { ok: false, error: 'Play the Market Visit card to open the Market stalls.', events };
+      }
       if (!marketBuyId) {
         return { ok: false, error: 'Specify a market item id to purchase.', events };
       }
@@ -2363,6 +2547,9 @@ function handleUnmask(
   content: ContentBundle,
   events: GameLogEntry[]
 ): ActionResult {
+  if (state.unmaskUsedInGame) {
+    return { ok: false, error: 'A traitor discovery has already occurred in this game.', events };
+  }
   const target = state.players[targetPlayerId];
   if (!target || target.eliminated || target.id === accuser.id) {
     return { ok: false, error: 'Invalid Unmask target.', events };
@@ -2377,6 +2564,7 @@ function handleUnmask(
 
   accuser.arcs -= cost;
   if (target.isTraitor && !target.traitorRevealed) {
+    state.unmaskUsedInGame = true;
     target.traitorRevealed = true;
     state.traitorSharedPowerActive = true;
     const charDef = content.characters.get(target.characterId);
@@ -2595,7 +2783,7 @@ function runBuildingRoundEndEffects(state: GameState, content: ContentBundle, ev
           const dmg = stageDef.amount ?? 1;
           for (const m of [...state.monsters]) {
             if (chebyshevDistance(tile, m.position) <= 1) {
-              damageMonster(state, null, m, dmg, 'nature', content, events, 'Thornfence');
+              damageMonster(state, null, m, dmg, 'arcane', content, events, 'Thornfence');
             }
           }
         }
@@ -2682,9 +2870,11 @@ function triggerRoundEndEvent(state: GameState, content: ContentBundle, events: 
     case 'heal_campsite_players': {
       if (!state.campsite.destroyed) {
         const amt = (ev.effect.amount as number) ?? 1;
+        const arcAmt = (ev.effect.arcs as number) ?? 0;
         for (const p of getLivingPlayers(state)) {
           if (state.tiles[coordKey(p.position)]?.biome === 'campsite') {
             healPlayer(state, null, p, amt, content, events, 'Hearth Warmth');
+            if (arcAmt > 0) addArcs(state, p, arcAmt, events, 'Hearth Warmth');
           }
         }
       }
@@ -2835,7 +3025,7 @@ export function getPlayerView(
   const canSeeHiddenDanger = viewerChar?.activeAbility.effect === 'see_dangerous_tiles';
 
   const hasLookoutWarning = Object.values(state.tiles).some(
-    (t) => t.building?.buildingId === 'lookout' && t.building.stage >= 3
+    (t) => t.building?.buildingId === 'lookout' && t.building.stage >= 2
   );
   const canPreviewBossMove =
     Boolean(
@@ -2859,6 +3049,7 @@ export function getPlayerView(
         regionId: t.regionId,
         surface: t.surface,
         transition: t.transition,
+        exitInfo: t.exitInfo ?? null,
         structureId: t.structureId,
         structureType: t.structureType,
         structureRole: t.structureRole,
@@ -2887,6 +3078,7 @@ export function getPlayerView(
       regionId: t.regionId,
       surface: t.surface,
       transition: t.transition,
+      exitInfo: t.exitInfo ?? null,
       structureId: t.structureId,
       structureType: t.structureType,
       structureRole: t.structureRole,
@@ -2910,7 +3102,7 @@ export function getPlayerView(
     const isSelf = id === viewerId;
     const showTraitor = p.traitorRevealed || state.phase === 'ended' || (isSelf && p.isTraitor);
     const spellCount = p.hand.filter((c) => c.kind === 'spell').length + p.deck.filter((c) => c.kind === 'spell').length;
-    const effSpeed = getEffectiveSpeed(p);
+    const effSpeed = getEffectiveSpeed(p, content);
     return {
       id: p.id,
       name: p.name,
@@ -2919,8 +3111,8 @@ export function getPlayerView(
       position: p.position,
       health: p.health,
       maxHealth: p.maxHealth,
-      magic: p.magic,
-      maxMagic: p.maxMagic,
+      magic: 0,
+      maxMagic: 0,
       arcs: p.arcs,
       baseSpeed: p.baseSpeed,
       speedModifier: p.speedModifier,
@@ -2935,13 +3127,15 @@ export function getPlayerView(
       handCount: p.hand.length,
       hand: isSelf ? p.hand : [],
       deckCount: p.deck.length,
-      spellCount: isSelf ? spellCount : null, // Section 13: a player sees only their own spell count
+      spellCount: isSelf ? spellCount : null,
       isTraitor: showTraitor ? p.isTraitor : false,
       traitorRevealed: p.traitorRevealed,
       traitorBorderTint: isSelf && p.isTraitor,
       traitorAbilityId: isSelf && p.isTraitor ? p.traitorAbilityId : null,
       usedSignatureThisTurn: p.usedSignatureThisTurn,
       usedGeneralThisTurn: p.usedGeneralThisTurn,
+      usedCardThisTurn: Boolean(p.usedCardThisTurn || p.usedGeneralThisTurn),
+      marketOpenThisTurn: Boolean(p.marketOpenThisTurn),
       freeMovesUsedThisTurn: p.freeMovesUsedThisTurn,
       movesRemaining: Math.max(0, effSpeed - p.freeMovesUsedThisTurn),
       riposteActive: p.riposteActive,

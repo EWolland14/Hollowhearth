@@ -1,12 +1,5 @@
 [
   {
-    "id": "stealth",
-    "name": "Stealth",
-    "arcCost": 2,
-    "description": "The traitor cannot be targeted by monsters for 1 round.",
-    "effect": { "kind": "stealth_self", "durationRounds": 1 }
-  },
-  {
     "id": "sabotage",
     "name": "Sabotage",
     "arcCost": 3,
@@ -17,14 +10,7 @@
     "id": "stealing",
     "name": "Stealing",
     "arcCost": 2,
-    "description": "Take 1 item or 2 arcs from a player on the same tile.",
+    "description": "Take 1 item or 2 arcs from an explorer on the same tile.",
     "effect": { "kind": "steal_same_tile", "arcsAmount": 2 }
-  },
-  {
-    "id": "seeing_a_card",
-    "name": "Seeing a Card",
-    "arcCost": 1,
-    "description": "Look at one card in a target player's hand.",
-    "effect": { "kind": "peek_card" }
   }
 ]

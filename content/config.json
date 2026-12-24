@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "game": {
     "minPlayers": 3,
     "maxPlayers": 4,
@@ -9,27 +9,27 @@
     "tableIdlePauseSeconds": 90,
     "victoryReturnTimerSeconds": 30,
     "bossSpawnRound": 10,
-    "startingHandSize": 2,
+    "startingHandSize": 3,
     "handLimit": 6,
-    "itemCarryLimit": 5,
-    "startingArcs": 2,
-    "maxMagic": 10,
+    "itemCarryLimit": 3,
+    "startingArcs": 3,
+    "maxMagic": 0,
     "defaultBaseHealth": 10,
-    "defaultBaseMagic": 3,
+    "defaultBaseMagic": 0,
     "exploreRerollArcCost": 2,
     "unmaskArcCost": 2,
     "unmaskWrongPenaltyHealth": 2,
     "fallenMonsterHealth": 2,
     "fallenMonsterAttack": 1,
-    "bossBaseHealth": 35,
-    "bossMinHealth": 20,
-    "bossMaxHealth": 50,
-    "bossAbility2Round": 14,
-    "bossSoulDrainHealPerRound": 3,
-    "traitorSharedPowerBonusMaxHealth": 1,
-    "traitorSharedPowerCampsiteHeal": 3,
-    "tbdAllowDuplicateAttackWithCard": true,
-    "tbdFreeMovementLimitPerTurn": 3,
+    "bossBaseHealth": 29,
+    "bossMinHealth": 24,
+    "bossMaxHealth": 36,
+    "bossAbility2Round": 99,
+    "bossSoulDrainHealPerRound": 0,
+    "traitorSharedPowerBonusMaxHealth": 2,
+    "traitorSharedPowerCampsiteHeal": 2,
+    "tbdAllowDuplicateAttackWithCard": false,
+    "tbdFreeMovementLimitPerTurn": null,
     "tbdMonsterArcDrop": 1,
     "turnStartArcIncome": 1,
     "exploreArcReward": 1,
@@ -38,12 +38,12 @@
   "map": {
     "blockSize": 3,
     "initialGridRadius": 1,
-    "maxGridRadius": 4,
+    "maxGridRadius": 5,
     "bossTerritoryMinDistance": 3,
-    "dangerousTileBaseChance": 0.16,
+    "dangerousTileBaseChance": 0.12,
     "dangerousTileDamage": 2,
-    "cliffChance": 0.11,
-    "crystalChance": 0.16,
+    "cliffChance": 0.08,
+    "crystalChance": 0.14,
     "crystalHarvestArcs": 2
   },
   "market": {
@@ -52,6 +52,6 @@
       "rare": 4,
       "legendary": 6
     },
-    "stockSize": 4
+    "stockSize": 6
   }
 }

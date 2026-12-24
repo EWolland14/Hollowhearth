@@ -188,7 +188,7 @@ export function computePlayerAttackDamage(
   if (
     isBossTarget &&
     charDef?.activeAbility.effect === 'bonus_boss_blade_damage' &&
-    effectiveType === 'blade'
+    effectiveType === 'physical'
   ) {
     total += charDef.activeAbility.amount ?? 1;
   }
@@ -253,9 +253,9 @@ export function damageMonster(
   const attackStyle =
     source === 'Stone Strike'
       ? 'stone_strike'
-      : ['fire', 'frost', 'arcane', 'nature'].includes(calc.effectiveType)
+      : ['fire', 'arcane'].includes(calc.effectiveType)
         ? 'magic'
-        : calc.effectiveType === 'pierce' || (attacker && Math.max(Math.abs(attacker.position.x - monster.position.x), Math.abs(attacker.position.y - monster.position.y)) >= 2)
+        : attacker && Math.max(Math.abs(attacker.position.x - monster.position.x), Math.abs(attacker.position.y - monster.position.y)) >= 2
           ? 'ranged'
           : 'melee';
 
@@ -390,7 +390,7 @@ export function damagePlayer(
       actorId: target.id,
       data: { monsterId: attackerMonster.id }
     });
-    damageMonster(state, target, attackerMonster, riposteDmg, 'blade', content, events, 'Riposte');
+    damageMonster(state, target, attackerMonster, riposteDmg, 'physical', content, events, 'Riposte');
   }
 
   return dealt;
@@ -486,7 +486,7 @@ export function eliminatePlayer(
     position: { ...player.position },
     health: content.config.game.fallenMonsterHealth,
     maxHealth: content.config.game.fallenMonsterHealth,
-    damageType: 'blunt',
+    damageType: 'physical',
     weakness: 'fire',
     attack: content.config.game.fallenMonsterAttack,
     range: 1,
@@ -618,7 +618,7 @@ export function checkCharacterUnlock(
   return false;
 }
 
-/** Check Wizard unlock condition: holds Arcane Tome AND visited a Scriptorium. */
+/** Priority 0 Wizard unlock: a single visit to the Scriptorium unlocks the Wizard role (no item combo required). */
 export function checkWizardUnlock(
   state: GameState,
   player: PlayerState,
@@ -626,10 +626,9 @@ export function checkWizardUnlock(
   events: GameLogEntry[]
 ): boolean {
   if (player.isWizard || player.eliminated) return false;
-  const hasArcaneTome = player.items.some((i) => i.itemId === 'arcane_tome');
-  if (hasArcaneTome && player.visitedScriptorium) {
+  if (player.visitedScriptorium) {
     player.isWizard = true;
-    // Grant spell cards into player's deck so they can draw/cast spells
+    // Grant the 3 launch spells (cost Arcs only) into player's deck
     for (const spell of content.lists.spells) {
       player.deck.push({
         instanceId: nextId(state, 'spellcard'),
@@ -645,7 +644,7 @@ export function checkWizardUnlock(
       state,
       events,
       'wizard_unlocked',
-      `${player.name} unlocked the Wizard role after studying the Arcane Tome at a Scriptorium!`,
+      `${player.name} unlocked the Wizard role at the Scriptorium and added 3 spells!`,
       { actorId: player.id, data: { playerId: player.id } }
     );
     return true;
@@ -663,7 +662,6 @@ export function drawCardsForPlayer(
   const drawn: CardInstance[] = [];
   const limit = getPlayerHandLimit(state, player, content);
   for (let i = 0; i < count; i++) {
-    if (player.hand.length >= limit) break;
     if (player.deck.length === 0 && player.discard.length > 0) {
       withRng(state, (rng) => {
         player.deck = rng.shuffle(player.discard);
@@ -672,6 +670,16 @@ export function drawCardsForPlayer(
     }
     if (player.deck.length === 0) break;
     const card = player.deck.shift()!;
+    if (player.hand.length >= limit) {
+      // Priority 0: If hand is full (6), drawn card is discarded and player sees "Hand full."
+      player.discard.push(card);
+      pushLog(state, events, 'hand_full', 'Hand full.', {
+        actorId: player.id,
+        privateToPlayerId: player.id,
+        data: { discardedCardId: card.cardId }
+      });
+      continue;
+    }
     player.hand.push(card);
     drawn.push(card);
   }

@@ -334,6 +334,14 @@ class HollowhearthApp {
           if (victim && dmg) {
             this.boardScene?.triggerMajorEffect('combat', victim.position, `-${dmg}`, '#f06565');
           }
+        } else if (ev.type === 'hand_full') {
+          if (!ev.actorId || ev.actorId === this.gameView.viewerId) {
+            this.showError('Hand full.');
+          }
+        } else if (ev.type === 'market_opened') {
+          if (ev.actorId === this.gameView.viewerId) {
+            this.showMarket = true;
+          }
         } else if (ev.type === 'block_explored') {
           this.audio.playSfx('explore');
         } else if (ev.type === 'building_placed' || ev.type === 'building_upgraded') {
@@ -375,21 +383,10 @@ class HollowhearthApp {
         this.cornerMenuOpen = false;
         this.syncBoard();
         this.render();
-      } else if (k === 'd') {
-        this.sendIntent({ type: 'draw' });
-      } else if (k === 'e') {
-        this.toolMode = { kind: 'explore' };
+      } else if (k === 'm') {
+        this.toolMode = { kind: 'move' };
         this.syncBoard();
         this.render();
-      } else if (k === 'b') {
-        this.drawer = this.drawer === 'build' ? null : 'build';
-        this.render();
-      } else if (k === 'a') {
-        this.toolMode = { kind: 'attack' };
-        this.syncBoard();
-        this.render();
-      } else if (k === 's') {
-        this.activateSignature();
       } else if (k === ' ') {
         e.preventDefault();
         this.sendIntent({ type: 'end_turn' });
@@ -679,7 +676,16 @@ class HollowhearthApp {
         this.gameView.boss.position?.y === y;
       const hasAlly = this.gameView.players.some((p) => !p.eliminated && p.position.x === x && p.position.y === y);
       const def = this.content?.cards.find((c) => c.id === mode.cardId);
-      const needsTile = def && ['place_barrier', 'place_building', 'reveal_tile', 'swap_unexplored_tiles'].includes(String(def.effect.kind));
+      const needsTile =
+        def &&
+        [
+          'explore_region',
+          'place_barrier',
+          'place_building',
+          'move_and_reveal',
+          'reveal_tile',
+          'swap_unexplored_tiles'
+        ].includes(String(def.effect.kind));
       if (!hasMob && !hasBoss && !hasAlly && !needsTile) {
         // Clicking empty space deselects card without spending resources (Addendum B)
         this.toolMode = { kind: 'move' };
@@ -692,22 +698,10 @@ class HollowhearthApp {
       this.sendIntent({ type: 'cast_spell', spellId: mode.spellId, target: { x, y } });
     } else if (mode.kind === 'sabotage') {
       this.sendIntent({ type: 'traitor_ability', target: { x, y } });
-    } else if (mode.kind === 'attack') {
-      const enemyPlayer = this.gameView.players.find(
-        (p) => !p.eliminated && p.id !== this.gameView!.viewerId && p.position.x === x && p.position.y === y
-      );
-      if (enemyPlayer) {
-        this.sendIntent({ type: 'attack', targetPlayerId: enemyPlayer.id, itemInstanceId: mode.itemInstanceId });
-      }
     } else {
-      // Intuitive direct board click:
-      // 1. Clicking your own current tile harvests crystal or opens location/trade drawer
+      // Intuitive direct board click (strictly routes through the Priority 0 Card-Only core!)
       if (self && self.position.x === x && self.position.y === y) {
         const curTile = this.gameView.tiles.find((t) => t.x === x && t.y === y);
-        if (curTile?.hasCrystal) {
-          this.sendIntent({ type: 'harvest_crystal' });
-          return;
-        }
         const sameTileAlly = this.gameView.players.find(
           (p) => !p.eliminated && p.id !== self.id && p.position.x === x && p.position.y === y
         );
@@ -721,17 +715,17 @@ class HollowhearthApp {
           this.render();
           return;
         }
-        if (curTile?.locationId) {
-          this.drawer = 'location';
-          this.render();
-          return;
-        }
       }
-      // 2. Clicking an adjacent unexplored fog tile Explores it directly (1 tile!)
+      // Clicking an adjacent unexplored tile plays the Explore card from hand if held
       if (!tileExplored) {
-        this.sendIntent({ type: 'explore', target: { x, y } });
+        const exploreCard = self?.hand.find((c) => c.cardId === 'explore_region');
+        if (exploreCard) {
+          this.playCardAtTile(exploreCard.instanceId, exploreCard.cardId, x, y);
+        } else {
+          this.showError('Hold and play the Explore card to reveal region contents.');
+        }
       } else {
-        // 3. Clicking an adjacent explored tile Moves directly
+        // Clicking an adjacent explored tile Moves directly (free within Speed)
         this.sendIntent({ type: 'move', target: { x, y } });
       }
     }
@@ -739,36 +733,30 @@ class HollowhearthApp {
 
   private handleBoardMonsterClick(monsterId: string, x: number, y: number): void {
     const mode = this.toolMode;
-    if (mode.kind === 'signature') {
-      this.sendIntent({ type: 'signature', targetMonsterId: monsterId, target: { x, y } });
-    } else if (mode.kind === 'card') {
+    if (mode.kind === 'card') {
       this.playCardAtTile(mode.cardInstanceId, mode.cardId, x, y);
     } else if (mode.kind === 'spell') {
       this.sendIntent({ type: 'cast_spell', spellId: mode.spellId, targetMonsterId: monsterId, target: { x, y } });
     } else {
-      // Clicking a monster directly attacks it immediately!
-      this.sendIntent({
-        type: 'attack',
-        targetMonsterId: monsterId,
-        itemInstanceId: mode.kind === 'attack' ? mode.itemInstanceId : undefined
-      });
+      // Clicking a monster directly plays the always-in-hand Basic Attack card!
+      const basic = this.getSelf()?.hand.find((c) => c.cardId === 'basic_attack');
+      if (basic) {
+        this.sendIntent({ type: 'play_card', cardInstanceId: basic.instanceId, targetMonsterId: monsterId, target: { x, y } });
+      }
     }
   }
 
   private handleBoardBossClick(x: number, y: number): void {
     const mode = this.toolMode;
-    if (mode.kind === 'signature') {
-      this.sendIntent({ type: 'signature', targetBoss: true, target: { x, y } });
-    } else if (mode.kind === 'card') {
+    if (mode.kind === 'card') {
       this.playCardAtTile(mode.cardInstanceId, mode.cardId, x, y);
     } else if (mode.kind === 'spell') {
       this.sendIntent({ type: 'cast_spell', spellId: mode.spellId, targetBoss: true, target: { x, y } });
     } else {
-      this.sendIntent({
-        type: 'attack',
-        targetBoss: true,
-        itemInstanceId: mode.kind === 'attack' ? mode.itemInstanceId : undefined
-      });
+      const basic = this.getSelf()?.hand.find((c) => c.cardId === 'basic_attack');
+      if (basic) {
+        this.sendIntent({ type: 'play_card', cardInstanceId: basic.instanceId, targetBoss: true, target: { x, y } });
+      }
     }
   }
 
@@ -1133,7 +1121,7 @@ class HollowhearthApp {
               ? `<div class="stone-panel dossier-panel">
                   <div class="row" style="justify-content:space-between;align-items:baseline">
                     <h3 style="font-size:16px">${this.esc(selectedChar.name)}, ${this.esc(selectedChar.title)}</h3>
-                    <span class="num" style="font-size:12px;color:var(--gold-bright)">HP ${selectedChar.baseHealth} | MAG ${selectedChar.baseMagic} | ARCS ${selectedChar.startingArcs}</span>
+                    <span class="num" style="font-size:12px;color:var(--gold-bright)">HP ${selectedChar.baseHealth} | SPD ${selectedChar.speed ?? 2} | ARCS ${selectedChar.startingArcs}</span>
                   </div>
                   <div class="flavor-text" style="font-size:14px">${this.esc(selectedChar.backstory)}</div>
                   <div style="font-size:12.5px"><strong style="color:var(--gold-heading)">Active (${this.esc(selectedChar.activeAbility.name)}):</strong> ${this.esc(selectedChar.activeAbility.description)}</div>
@@ -1228,36 +1216,43 @@ class HollowhearthApp {
       })
       .join('');
 
-    // Region 3: Card Hand (up to 5 cards in clean fan)
-    const visibleHand = (self?.hand ?? []).slice(0, 5);
+    // Region 3: Card Hand (up to 6 cards in clean fan; Basic Attack pinned first)
+    const visibleHand = (self?.hand ?? []).slice(0, 6);
     const totalFanCount = visibleHand.length;
     const renderFanTransform = (idx: number) => {
       const mid = (totalFanCount - 1) / 2;
       const offset = idx - mid;
-      const rot = (offset * 2.8).toFixed(1);
-      const y = (Math.abs(offset) * Math.abs(offset) * 2.4).toFixed(1);
+      const rot = (offset * 2.4).toFixed(1);
+      const y = (Math.abs(offset) * Math.abs(offset) * 2.0).toFixed(1);
       return `--fan-rot:${rot}deg;--fan-y:${y}px`;
     };
 
+    const cardAlreadyUsed = Boolean(self?.usedCardThisTurn);
     const handCards = visibleHand
       .map((inst, idx) => {
         const cardDef = this.content?.cards.find((c) => c.id === inst.cardId);
         const spellDef = this.content?.spells.find((s) => s.cardId === inst.cardId);
         const title = cardDef?.name ?? spellDef?.name ?? inst.cardId;
         const desc = cardDef?.description ?? spellDef?.description ?? '';
-        const isSpell = inst.kind === 'spell' || Boolean(spellDef);
-        const costNum = spellDef ? spellDef.cost.magic : (cardDef?.arcCost ?? 0);
+        // Priority 0: All cards (including spells) cost Arcs only!
+        const costNum = spellDef ? (spellDef.cost.arcs ?? 2) : (cardDef?.arcCost ?? 0);
         const isSelected = this.toolMode.kind === 'card' && this.toolMode.cardInstanceId === inst.instanceId;
         const artUrl = this.getCardArtUrl(inst.cardId, self?.characterId);
         const frame = this.getCardFrameStyle(cardDef, spellDef);
+        const tagLabel = inst.alwaysInHand || inst.cardId === 'basic_attack'
+          ? 'Always ready'
+          : inst.reusable
+            ? 'Reusable'
+            : 'Single use';
+        const isDisabled = !isMyTurn || (cardAlreadyUsed && !self?.unlockedAbility);
         return `
-          <div class="ornate-card ${frame.cls} ${isSelected ? 'selected-card' : ''} ${!isMyTurn ? 'disabled-card' : ''}"
-               draggable="true"
+          <div class="ornate-card ${frame.cls} ${isSelected ? 'selected-card' : ''} ${isDisabled ? 'disabled-card' : ''}"
+               draggable="${!isDisabled}"
                data-card-instance="${inst.instanceId}"
                data-card-id="${inst.cardId}"
                style="${renderFanTransform(idx)};${frame.style}">
-            <div class="card-cost-gem ${isSpell ? 'magic-gem' : ''}">
-              ${isSpell ? CRYSTAL_ICON_SVG : COIN_ICON_SVG}
+            <div class="card-cost-gem">
+              ${COIN_ICON_SVG}
               <span>${costNum}</span>
             </div>
             <div class="ornate-card-inner">
@@ -1268,65 +1263,16 @@ class HollowhearthApp {
               <div class="card-stat-bar">${this.getCardStatBadges(cardDef, spellDef, inst.reusable)}</div>
               <div class="card-parchment"><span class="card-parchment-text">${this.esc(desc)}</span></div>
             </div>
-            <div class="card-keyword-tag">${inst.reusable ? 'Reusable' : 'Single use'}</div>
+            <div class="card-keyword-tag">${tagLabel}</div>
           </div>`;
       })
       .join('');
-
-    // Build list of ONLY available actions for the ACT radial menu
-    const availableActButtons: string[] = [];
-    if (isMyTurn && self) {
-      const selfTile = view.tiles.find((t) => t.x === self.position.x && t.y === self.position.y);
-      const canGeneral = !self.usedGeneralThisTurn;
-      const canSig = !self.usedSignatureThisTurn && Boolean(selfChar);
-      const hasAdjacentMonsterOrBoss =
-        view.monsters.some((m) => Math.abs(m.position.x - self.position.x) + Math.abs(m.position.y - self.position.y) <= 2) ||
-        Boolean(
-          view.boss.spawned &&
-            view.boss.position &&
-            Math.abs(view.boss.position.x - self.position.x) + Math.abs(view.boss.position.y - self.position.y) <= 2
-        );
-      const hasSameTileAlly = view.players.some(
-        (p) => !p.eliminated && p.id !== self.id && p.position.x === self.position.x && p.position.y === self.position.y
-      );
-
-      if (canSig) {
-        availableActButtons.push(`<button id="act-sig" class="${this.toolMode.kind === 'signature' ? 'active-tool' : ''}">SIGNATURE</button>`);
-      }
-      if (canGeneral && (self.deckCount ?? 0) > 0) {
-        availableActButtons.push(`<button id="act-draw">DRAW</button>`);
-      }
-      if (canGeneral) {
-        availableActButtons.push(`<button id="act-explore" class="${this.toolMode.kind === 'explore' ? 'active-tool' : ''}">EXPLORE</button>`);
-      }
-      if (canGeneral && self.arcs >= 1) {
-        availableActButtons.push(`<button id="act-build" class="${this.drawer === 'build' ? 'active-tool' : ''}">BUILD</button>`);
-      }
-      if (canGeneral && hasAdjacentMonsterOrBoss) {
-        availableActButtons.push(`<button id="act-attack" class="${this.toolMode.kind === 'attack' ? 'active-tool' : ''}">ATTACK</button>`);
-      }
-      if (self.items.length > 0) {
-        availableActButtons.push(`<button id="toggle-items" class="${this.drawer === 'items' ? 'active-tool' : ''}">ITEMS</button>`);
-      }
-      if (selfTile?.locationId || selfTile?.biome === 'campsite') {
-        availableActButtons.push(`<button id="toggle-location" class="${this.drawer === 'location' ? 'active-tool' : ''}">LOCATION</button>`);
-      }
-      if (selfTile?.hasCrystal) {
-        availableActButtons.push(`<button id="act-crystal">HARVEST</button>`);
-      }
-      if (hasSameTileAlly || view.pendingTrades.length > 0) {
-        availableActButtons.push(`<button id="toggle-trade" class="${this.drawer === 'trade' ? 'active-tool' : ''}">TRADE</button>`);
-      }
-      if (view.pendingExplore && !view.pendingExplore.rerolled && self.arcs >= 2) {
-        availableActButtons.push(`<button id="act-reroll">REROLL</button>`);
-      }
-    }
 
     const movesLeft = self?.movesRemaining ?? self?.speed ?? 2;
     const totalSpeed = self?.speed ?? self?.baseSpeed ?? 2;
     const moveLabel = `MOVE (${movesLeft})`;
 
-    // Selected Card Confirm / Cancel Bar (Addendum B)
+    // Selected Card Confirm / Cancel Bar (Addendum B & Priority 0 Card-Only Core)
     let selectedCardBarHtml = '';
     if (this.toolMode.kind === 'card' && self) {
       const selCardDef = this.content?.cards.find((c) => c.id === (this.toolMode as { cardId: string }).cardId);
@@ -1355,7 +1301,7 @@ class HollowhearthApp {
         <div class="stone-panel round-chip">Round ${view.round}</div>
       </div>
 
-      <!-- LABELED TOP BAR (Health, Arcs, Magic, Speed — every icon has a label + hover tooltip) -->
+      <!-- REGION 2: Labeled Resources Bar (Health, Arcs, Speed ONLY — Magic removed in Priority 0) -->
       <div class="stone-panel hud-stats-bar">
         <span class="hud-stat-pill" title="Health: ${self?.health ?? 0} of ${self?.maxHealth ?? 10}">
           <span class="res-icon">${HEART_ICON_SVG}</span>
@@ -1367,11 +1313,6 @@ class HollowhearthApp {
           <span class="hud-stat-label">Arcs</span>
           <span class="num" style="color:#f2c96b">${self?.arcs ?? 0}</span>
         </span>
-        <span class="hud-stat-pill" title="Magic: ${self?.magic ?? 0} of ${self?.maxMagic ?? 10}">
-          <span class="res-icon">${CRYSTAL_ICON_SVG}</span>
-          <span class="hud-stat-label">Magic</span>
-          <span class="num" style="color:#74c2f7">${self?.magic ?? 0}/${self?.maxMagic ?? 10}</span>
-        </span>
         <span class="hud-stat-pill" title="Speed: ${movesLeft} of ${totalSpeed} steps left this turn">
           <span class="res-icon">${BOOT_ICON_SVG}</span>
           <span class="hud-stat-label">Speed</span>
@@ -1379,7 +1320,7 @@ class HollowhearthApp {
         </span>
       </div>
 
-      <!-- TOP-RIGHT LABELED CONTROLS (+ Conditional Labeled Boss HP Pill ONLY when Boss is spawned) -->
+      <!-- TOP-RIGHT CORNER MENU (+ Conditional Boss HP Pill ONLY when Boss is spawned) -->
       <div class="hud-corner-region">
         ${
           view.boss.spawned
@@ -1390,9 +1331,7 @@ class HollowhearthApp {
             : ''
         }
         <button id="top-btn-items" class="icon-btn ${this.drawer === 'items' ? 'active-tool' : ''}" title="Inventory">🎒</button>
-        <button id="top-btn-build" class="icon-btn ${this.drawer === 'build' ? 'active-tool' : ''}" title="Build">⚒</button>
-        <button id="top-btn-market" class="icon-btn ${this.showMarket ? 'active-tool' : ''}" title="Market">⚖</button>
-        <button id="top-btn-chat" class="icon-btn ${this.drawer === 'chat' ? 'active-tool' : ''}" title="Chat">💬</button>
+        <button id="top-btn-chat" class="icon-btn ${this.drawer === 'chat' ? 'active-tool' : ''}" title="Chat & Log">💬</button>
         <button id="top-btn-settings" class="icon-btn ${this.showSettings ? 'active-tool' : ''}" title="Settings">⚙</button>
         <button id="toggle-corner-menu" class="icon-btn ${this.cornerMenuOpen ? 'active-tool' : ''}" title="Menu">☰</button>
       </div>
@@ -1401,7 +1340,6 @@ class HollowhearthApp {
         this.cornerMenuOpen
           ? `<div class="stone-panel corner-menu-popover">
               <button id="menu-overview"><span>OVERVIEW</span><span>O</span></button>
-              <button id="menu-market"><span>MARKET</span><span>⚖</span></button>
               <button id="menu-chat"><span>CHAT &amp; LOG</span><span>C</span></button>
               <button id="menu-recenter"><span>CENTER VIEW</span><span>◎</span></button>
               <button id="menu-chronicles"><span>CHRONICLES</span><span>✦</span></button>
@@ -1415,7 +1353,7 @@ class HollowhearthApp {
       ${this.renderDrawer(view, self)}
       ${selectedCardBarHtml}
 
-      <!-- REGION 3: Card Hand + 3 Core Action Buttons (Move, Act, End Turn) -->
+      <!-- REGION 3: Card Hand (up to 6 cards) + Move & End Turn ONLY (NO radial ACT menu!) -->
       <div class="hud-bottom">
         ${
           self?.eliminated
@@ -1427,15 +1365,7 @@ class HollowhearthApp {
                 </div>
 
                 <div class="core-actions-col">
-                  ${
-                    this.actRadialOpen && availableActButtons.length > 0
-                      ? `<div class="stone-panel act-radial-menu">
-                          ${availableActButtons.join('')}
-                        </div>`
-                      : ''
-                  }
                   <button id="act-move" class="${this.toolMode.kind === 'move' ? 'active-tool' : ''}" ${!isMyTurn ? 'disabled' : ''}>${moveLabel}</button>
-                  <button id="act-radial-toggle" class="${this.actRadialOpen ? 'active-tool' : ''}" ${!isMyTurn || availableActButtons.length === 0 ? 'disabled' : ''}>ACT</button>
                   <button id="act-end" class="primary" ${!isMyTurn ? 'disabled' : ''}>END TURN</button>
                 </div>
               </div>
@@ -1769,15 +1699,10 @@ class HollowhearthApp {
 
   private renderMarketModal(view: ProjectedGameView, self: ProjectedPlayer | undefined): string {
     const arcs = self?.arcs ?? 0;
-    const selfTile = self ? view.tiles.find((t) => t.x === self.position.x && t.y === self.position.y) : undefined;
-    const atMarket = selfTile?.locationId === 'market';
+    const marketOpen = Boolean(self?.marketOpenThisTurn);
 
-    const groups: Array<{ title: string; kind: 'item' | 'card' | 'spell' | 'event' }> = [
-      { title: 'Items', kind: 'item' },
-      { title: 'Action Cards', kind: 'card' },
-      { title: 'Spells', kind: 'spell' },
-      { title: 'Events', kind: 'event' }
-    ];
+    // Priority 0: Market sells Items ONLY!
+    const groups: Array<{ title: string; kind: 'item' }> = [{ title: 'Items', kind: 'item' }];
 
     const sectionsHtml = groups
       .map((grp) => {
@@ -1787,12 +1712,7 @@ class HollowhearthApp {
           .map((stock) => {
             const info = this.resolveMarketEntry(stock);
             const canAfford = arcs >= stock.price;
-            const frameCls =
-              stock.kind === 'spell'
-                ? 'kind-spell'
-                : stock.kind === 'event'
-                  ? 'kind-event'
-                  : `rarity-${info.rarity}`;
+            const frameCls = `rarity-${info.rarity}`;
             return `
               <div class="market-card ${frameCls} ${canAfford ? '' : 'unaffordable'}"
                    data-market-preview="${stock.id}">
@@ -1807,7 +1727,7 @@ class HollowhearthApp {
                   </div>
                   <div class="market-card-footer">
                     <span class="market-price ${canAfford ? '' : 'too-expensive'}">${COIN_ICON_SVG}<span>${stock.price}</span></span>
-                    <button data-market-buy="${stock.id}" style="padding:4px 10px;font-size:10.5px" ${!canAfford || !atMarket ? 'disabled' : ''}>BUY</button>
+                    <button data-market-buy="${stock.id}" style="padding:4px 10px;font-size:10.5px" ${!canAfford || !marketOpen ? 'disabled' : ''}>BUY</button>
                   </div>
                 </div>
               </div>`;
@@ -1821,8 +1741,8 @@ class HollowhearthApp {
       })
       .join('');
 
-    const previewStock =
-      view.marketStock.find((s) => s.id === this.hoveredMarketId) ?? view.marketStock[0];
+    const itemStock = view.marketStock.filter((s) => s.kind === 'item');
+    const previewStock = itemStock.find((s) => s.id === this.hoveredMarketId) ?? itemStock[0];
     const previewInfo = previewStock ? this.resolveMarketEntry(previewStock) : null;
     const previewCanAfford = previewStock ? arcs >= previewStock.price : false;
 
@@ -1838,7 +1758,7 @@ class HollowhearthApp {
                 <span class="hud-stat-label">Your Arcs</span>
                 <span class="num" style="color:#f2c96b">${arcs}</span>
               </span>
-              ${!atMarket ? `<span style="font-size:12.5px;color:#b5bccf">Stand on a Market tile to purchase</span>` : ''}
+              ${!marketOpen ? `<span style="font-size:12.5px;color:#b5bccf">Play Market Visit on a Market tile to buy items</span>` : ''}
             </div>
             <button id="close-market" class="btn-ornate btn-ornate-secondary btn-ornate-compact">CLOSE</button>
           </div>
@@ -1855,7 +1775,7 @@ class HollowhearthApp {
                     <div class="market-preview-art"><img src="${previewInfo.art}" alt="${this.esc(previewInfo.name)}" /></div>
                     <h3 style="font-size:17px">${this.esc(previewInfo.name)}</h3>
                     <div class="row" style="justify-content:space-between;font-size:12px;color:#b5bccf">
-                      <span style="text-transform:uppercase;letter-spacing:0.08em;color:#f2c96b">${this.esc(previewInfo.rarity)} ${this.esc(previewStock.kind)}</span>
+                      <span style="text-transform:uppercase;letter-spacing:0.08em;color:#f2c96b">${this.esc(previewInfo.rarity)} item</span>
                       <span>${this.esc(previewInfo.tag)}</span>
                     </div>
                     <div class="card-stat-bar" style="border-radius:4px;border:1px solid rgba(212,160,74,0.35)">${previewInfo.statsHtml}</div>
@@ -1863,9 +1783,9 @@ class HollowhearthApp {
                     <div class="spacer"></div>
                     <div class="row" style="justify-content:space-between;padding-top:8px;border-top:1px solid rgba(212,160,74,0.35)">
                       <span class="market-price ${previewCanAfford ? '' : 'too-expensive'}" style="font-size:16px">${COIN_ICON_SVG}<span>${previewStock.price}</span></span>
-                      <button data-market-buy="${previewStock.id}" class="btn-ornate btn-ornate-secondary btn-ornate-compact" ${!previewCanAfford || !atMarket ? 'disabled' : ''}>BUY</button>
+                      <button data-market-buy="${previewStock.id}" class="btn-ornate btn-ornate-secondary btn-ornate-compact" ${!previewCanAfford || !marketOpen ? 'disabled' : ''}>BUY</button>
                     </div>`
-                  : `<div style="color:var(--text-muted)">Hover any card to inspect full details.</div>`
+                  : `<div style="color:var(--text-muted)">Hover any item to inspect full details.</div>`
               }
             </aside>
           </div>
@@ -1887,10 +1807,10 @@ class HollowhearthApp {
           <div class="row" style="align-items:flex-start;gap:14px">
             <img src="/assets/chars/${ch.id}_card.jpg" alt="${this.esc(ch.name)}" style="width:110px;border-radius:8px;border:2px solid ${ch.accentColor}" />
             <div style="flex:1">
-              <div class="num" style="color:var(--gold-bright);margin-bottom:6px">HP ${p.health}/${p.maxHealth} | MAG ${p.magic}/${p.maxMagic} | ARCS ${p.arcs}</div>
+              <div class="num" style="color:var(--gold-bright);margin-bottom:6px">HP ${p.health}/${p.maxHealth} | SPD ${p.speed ?? p.baseSpeed ?? 2} | ARCS ${p.arcs}</div>
               <p class="flavor-text" style="margin:0 0 8px">${this.esc(ch.backstory)}</p>
               <div style="font-size:12.5px"><strong>Active:</strong> ${this.esc(ch.activeAbility.name)}. ${this.esc(ch.activeAbility.description)}</div>
-              <div style="font-size:12.5px;margin-top:4px"><strong>Signature:</strong> ${this.esc(ch.signatureAction.name)}. ${this.esc(ch.signatureAction.description)}</div>
+              <div style="font-size:12.5px;margin-top:4px"><strong>Signature Card:</strong> ${this.esc(ch.signatureAction.name)}. ${this.esc(ch.signatureAction.description)}</div>
             </div>
           </div>
         </div>
@@ -1903,9 +1823,9 @@ class HollowhearthApp {
     const isVictory =
       (sum.outcome === 'explorers_win' && !self?.isTraitor) ||
       (sum.outcome === 'traitor_win' && Boolean(self?.isTraitor));
-    const isDraw = sum.outcome === 'none';
-    const bannerKind = isDraw ? 'draw' : isVictory ? 'victory' : 'defeat';
-    const bannerWord = isDraw ? 'DRAW' : isVictory ? 'VICTORY' : 'DEFEAT';
+    // Priority 0: Remove Draw completely — every completed game is Victory or Defeat
+    const bannerKind = isVictory ? 'victory' : 'defeat';
+    const bannerWord = isVictory ? 'VICTORY' : 'DEFEAT';
     const subtitle =
       sum.outcome === 'explorers_win'
         ? 'The Explorers Prevailed'
@@ -1928,6 +1848,8 @@ class HollowhearthApp {
         </div>`;
     }
 
+    // Priority 0 End Summary: 3 core metrics (Damage Dealt, Damage Taken, Most Valuable Hunter) — zero point totals
+    const mvhPlayer = sum.players.find((p) => p.id === sum.mvpPlayerId);
     const rows = sum.players
       .map((p) => {
         const isMvp = p.id === sum.mvpPlayerId;
@@ -1936,27 +1858,30 @@ class HollowhearthApp {
             <td><strong>${this.esc(p.name)}</strong> ${isMvp ? '★ MVH' : ''} ${p.wasTraitor ? '☠ Traitor' : ''} ${p.wasWizard ? '✦ Wizard' : ''}</td>
             <td class="num">${p.stats.damageDealt}</td>
             <td class="num">${p.stats.damageTaken}</td>
-            <td class="num">${p.stats.buildingsBuilt}</td>
-            <td class="num">${p.stats.arcsEarned}</td>
-            <td class="num">${p.stats.cardsPlayed}</td>
-            <td class="num">${p.stats.itemsUsed}</td>
-            <td class="num">${p.stats.turnsTaken}</td>
           </tr>`;
       })
       .join('');
 
     return `
       <div class="modal-backdrop">
-        <div class="ornate-navy-panel modal-box" style="width:min(780px,95vw)">
+        <div class="ornate-navy-panel modal-box" style="width:min(640px,94vw)">
           ${renderPanelBrackets()}
           <div class="result-banner ${bannerKind}" style="margin-top:4px">
             <span class="result-banner-gem" aria-hidden="true"></span>
             <h2 class="result-banner-title" style="font-size:26px">${bannerWord}</h2>
             <p class="flavor-text" style="margin:6px 0 0">${this.esc(sum.outcomeReason ?? subtitle)} Survived <span class="num">${sum.roundsPlayed}</span> rounds.</p>
           </div>
+          ${
+            mvhPlayer
+              ? `<div style="margin:10px 0 12px;padding:10px 14px;border-radius:6px;background:rgba(212,160,74,0.14);border:1px solid rgba(212,160,74,0.55);text-align:center">
+                  <span style="font-family:var(--font-heading);font-size:12px;letter-spacing:0.1em;color:var(--gold-bright)">MOST VALUABLE HUNTER</span>
+                  <div style="font-size:16px;font-weight:700;color:#efe6d2;margin-top:2px">★ ${this.esc(mvhPlayer.name)} (${mvhPlayer.stats.damageDealt} damage dealt)</div>
+                </div>`
+              : ''
+          }
           <table class="summary-table">
             <thead>
-              <tr><th>Explorer</th><th>Dealt</th><th>Taken</th><th>Built</th><th>Arcs</th><th>Cards</th><th>Items</th><th>Turns</th></tr>
+              <tr><th>Explorer</th><th>Damage Dealt</th><th>Damage Taken</th></tr>
             </thead>
             <tbody>${rows}</tbody>
           </table>
@@ -2229,10 +2154,12 @@ class HollowhearthApp {
             <button id="close-howto">CLOSE</button>
           </div>
           <ul style="line-height:1.7;color:var(--text-body);padding-left:20px">
-            <li><strong style="color:var(--gold-heading)">Goal:</strong> Gather 3 or 4 explorers at the Campfire, push outward tile by tile, build defenses, and slay the Boss Titan.</li>
-            <li><strong style="color:var(--gold-heading)">Your Turn:</strong> Move up to 3 steps across explored tiles, then perform 1 Signature Action and 1 General Action (Draw, Explore, Build, or Attack) within 45 seconds.</li>
-            <li><strong style="color:var(--gold-heading)">Earning Arcs:</strong> Earn +1 Arc at the start of every turn, +1 Arc when exploring new tiles, +2 Arcs from crystals, +1 Arc from defeated monsters, or play Forage.</li>
-            <li><strong style="color:var(--gold-heading)">Three Core Buildings:</strong> Place a Barricade to block foes, a Lookout to boost sight and range, or a Hearth Turret to fire each round.</li>
+            <li><strong style="color:var(--gold-heading)">Goal:</strong> Gather 3 or 4 hunters at the Campfire, choose one of the three exit roads into the Hollow, and defeat the beast.</li>
+            <li><strong style="color:var(--gold-heading)">Your Turn:</strong> Draw 1 card automatically at turn start (hand limit 6), move freely up to your Speed along grid edges, and play 1 card from your hand.</li>
+            <li><strong style="color:var(--gold-heading)">Cards Only:</strong> Basic Attack costs 0 Arcs and stays in your hand forever. Explore, Build, Market Visit, and your Signature are all cards in your 8-card deck.</li>
+            <li><strong style="color:var(--gold-heading)">Three Opening Roads:</strong> West leads to the Frozen Span Healing Shrine (close, Low threat), East leads to the Sunken Ruins Market (medium, Moderate threat), and South leads to the Lava Depths Scriptorium (far, High threat, unlocks Wizard spells).</li>
+            <li><strong style="color:var(--gold-heading)">Earning Arcs:</strong> Gain +1 Arc each turn, +1 Arc when exploring, +2 Arcs on crystal veins, and +1 Arc when slaying monsters.</li>
+            <li><strong style="color:var(--gold-heading)">Three Damage Types:</strong> Physical, Fire, and Arcane. Strike monster and boss weaknesses for bonus damage.</li>
             <li><strong style="color:var(--gold-heading)">Drag Cards:</strong> Hover to inspect a card, click to select, or drag directly onto tiles or monsters on the board.</li>
             <li><strong style="color:var(--gold-heading)">Boss Awakening:</strong> The Boss awakens on Round 10 or when any explorer enters Boss Territory. At half health it transforms and shifts weakness.</li>
             <li><strong style="color:var(--gold-heading)">Hidden Traitor:</strong> In 4-player games, one explorer may secretly be a Traitor. Stand on the same tile and use Trade / Unmask if you suspect betrayal.</li>
@@ -2628,14 +2555,13 @@ class HollowhearthApp {
             const info = this.resolveMarketEntry(stock);
             const self = this.getSelf();
             const arcs = self?.arcs ?? 0;
-            const selfTile = self ? this.gameView.tiles.find((t) => t.x === self.position.x && t.y === self.position.y) : undefined;
-            const atMarket = selfTile?.locationId === 'market';
+            const marketOpen = Boolean(self?.marketOpenThisTurn);
             const canAfford = arcs >= stock.price;
             pane.innerHTML = `
               <div class="market-preview-art"><img src="${info.art}" alt="${this.esc(info.name)}" /></div>
               <h3 style="font-size:17px">${this.esc(info.name)}</h3>
               <div class="row" style="justify-content:space-between;font-size:12px;color:#b5bccf">
-                <span style="text-transform:uppercase;letter-spacing:0.08em;color:#f2c96b">${this.esc(info.rarity)} ${this.esc(stock.kind)}</span>
+                <span style="text-transform:uppercase;letter-spacing:0.08em;color:#f2c96b">${this.esc(info.rarity)} item</span>
                 <span>${this.esc(info.tag)}</span>
               </div>
               <div class="card-stat-bar" style="border-radius:4px;border:1px solid rgba(212,160,74,0.35)">${info.statsHtml}</div>
@@ -2643,7 +2569,7 @@ class HollowhearthApp {
               <div class="spacer"></div>
               <div class="row" style="justify-content:space-between;padding-top:8px;border-top:1px solid rgba(212,160,74,0.35)">
                 <span class="market-price ${canAfford ? '' : 'too-expensive'}" style="font-size:16px">${COIN_ICON_SVG}<span>${stock.price}</span></span>
-                <button data-market-buy="${stock.id}" class="btn-ornate btn-ornate-secondary btn-ornate-compact" ${!canAfford || !atMarket ? 'disabled' : ''}>BUY</button>
+                <button data-market-buy="${stock.id}" class="btn-ornate btn-ornate-secondary btn-ornate-compact" ${!canAfford || !marketOpen ? 'disabled' : ''}>BUY</button>
               </div>`;
             pane.querySelector<HTMLElement>('[data-market-buy]')?.addEventListener('click', () => {
               this.sendIntent({ type: 'visit_location', marketBuyId: stock.id });
@@ -2676,10 +2602,36 @@ class HollowhearthApp {
       if (!self || !this.gameView) return;
       const def = this.content?.cards.find((c) => c.id === cardId);
       const kind = String(def?.effect?.kind ?? '');
-      // Non-targeted or self-targeted cards play immediately on the active character;
-      // targeted damage cards auto-target the closest valid monster/boss in range if user hits Confirm!
-      if (['damage', 'multi_damage', 'stun_monster', 'root_monster', 'charge_attack'].includes(kind)) {
-        const range = Number(def?.effect?.range ?? def?.effect?.moveRange ?? 2);
+      const ch = this.content?.characters.find((c) => c.id === self.characterId);
+      // Explore card: auto-pick nearest cardinally adjacent unexplored tile if user presses Confirm
+      if (kind === 'explore_region') {
+        const exploredSet = new Set(this.gameView.tiles.filter((t) => t.explored).map((t) => t.key));
+        const candidate = this.gameView.tiles
+          .filter(
+            (t) =>
+              !t.explored &&
+              (exploredSet.has(`${t.x + 1},${t.y}`) ||
+                exploredSet.has(`${t.x - 1},${t.y}`) ||
+                exploredSet.has(`${t.x},${t.y + 1}`) ||
+                exploredSet.has(`${t.x},${t.y - 1}`))
+          )
+          .sort(
+            (a, b) =>
+              Math.abs(a.x - self.position.x) +
+              Math.abs(a.y - self.position.y) -
+              (Math.abs(b.x - self.position.x) + Math.abs(b.y - self.position.y))
+          )[0];
+        if (candidate) {
+          this.playCardAtTile(cardInstanceId, cardId, candidate.x, candidate.y);
+          return;
+        }
+      }
+      // Targeted damage / Basic Attack cards auto-target the closest valid monster or boss in range if user presses Confirm
+      if (['basic_attack', 'damage', 'multi_damage', 'damage_and_knockback', 'stun_monster', 'root_monster', 'charge_attack'].includes(kind)) {
+        const range =
+          kind === 'basic_attack'
+            ? (ch?.basicAttackRange ?? 1)
+            : Number(def?.effect?.range ?? def?.effect?.moveRange ?? 1);
         const mob = this.gameView.monsters.find(
           (m) => Math.max(Math.abs(m.position.x - self.position.x), Math.abs(m.position.y - self.position.y)) <= range
         );

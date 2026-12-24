@@ -704,8 +704,11 @@ export class HollowhearthBoardScene extends Phaser.Scene {
         if (visited.has(nk)) continue;
         const nt = tileMap.get(nk);
         if (!nt || !nt.explored || nt.isCliff || nt.isWall) continue;
-        // Structure entrance rule
+        // Structure entrance rule (symmetric: cannot enter OR exit through non-entrance interior wall)
         if (nt.structureId && nt.structureRole === 'interior' && curTile?.structureId !== nt.structureId) {
+          continue;
+        }
+        if (curTile?.structureId && curTile.structureRole === 'interior' && nt.structureId !== curTile.structureId) {
           continue;
         }
         // Ruin Sentry block
@@ -931,6 +934,39 @@ export class HollowhearthBoardScene extends Phaser.Scene {
         ctx.strokeStyle = 'rgba(138, 114, 178, 0.36)';
         ctx.lineWidth = 1.4;
         ctx.stroke();
+      }
+
+      // Priority 0 Purposeful Opening Moves: Crisp golden waystone & threat gem on the 3 marked Campsite exit roads
+      if (tile.exitInfo) {
+        diamondPath(cx, cy - elev, -4);
+        ctx.strokeStyle = 'rgba(242, 201, 107, 0.85)';
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+
+        // Threat color gem (Teal Low, Gold Moderate, Ember High)
+        const threatColor =
+          tile.exitInfo.threat === 'Low'
+            ? '#4fd1c5'
+            : tile.exitInfo.threat === 'Moderate'
+              ? '#f2c96b'
+              : '#e05542';
+        ctx.save();
+        ctx.fillStyle = 'rgba(12, 16, 32, 0.88)';
+        ctx.strokeStyle = '#f2c96b';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy - elev + 12, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = threatColor;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - elev + 5);
+        ctx.lineTo(cx + 6, cy - elev + 12);
+        ctx.lineTo(cx, cy - elev + 19);
+        ctx.lineTo(cx - 6, cy - elev + 12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
       }
 
       // Color-blind biome pattern glyph (discreet corner)
@@ -1609,8 +1645,33 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
     }
 
-    // Valid Target highlights when a card, spell, attack, or signature is selected
-    if (isMyTurn && (this.toolMode.kind === 'attack' || this.toolMode.kind === 'card' || this.toolMode.kind === 'spell' || this.toolMode.kind === 'signature')) {
+    // Inspect selected card definition for Priority 0 card-only targeting highlights
+    const selCardDef =
+      this.toolMode.kind === 'card'
+        ? this.content?.cards.find((c) => c.id === (this.toolMode as { cardId: string }).cardId)
+        : undefined;
+    const selCardKind = String(selCardDef?.effect?.kind ?? '');
+    const isExploreCard = this.toolMode.kind === 'explore' || selCardKind === 'explore_region';
+    const isBuildCard = this.toolMode.kind === 'build' || selCardKind === 'place_building';
+    const buildCardBuildingId =
+      this.toolMode.kind === 'build'
+        ? this.toolMode.buildingId
+        : selCardKind === 'place_building'
+          ? String(selCardDef?.effect?.buildingId ?? 'barricade')
+          : null;
+    const isBarrierCard = selCardKind === 'place_barrier';
+    const isEnemyTargetCard =
+      this.toolMode.kind === 'attack' ||
+      this.toolMode.kind === 'spell' ||
+      this.toolMode.kind === 'signature' ||
+      (this.toolMode.kind === 'card' &&
+        !isExploreCard &&
+        !isBuildCard &&
+        !isBarrierCard &&
+        !['market_visit', 'heal_self', 'heal', 'heal_tile_allies', 'counter_stance', 'gain_arcs'].includes(selCardKind));
+
+    // Valid Target highlights when an attack/damage card or spell is selected
+    if (isMyTurn && isEnemyTargetCard) {
       const targetRange = this.getActiveToolRange();
       for (const m of this.view.monsters) {
         const d = Math.max(Math.abs(self.position.x - m.position.x), Math.abs(self.position.y - m.position.y));
@@ -1628,23 +1689,31 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       }
     }
 
-    // Explore mode: highlight adjacent unexplored region tiles in gold-teal
-    if (isMyTurn && this.toolMode.kind === 'explore') {
+    // Explore card: highlight cardinally adjacent unexplored region tiles in gold-teal
+    if (isMyTurn && isExploreCard) {
       for (const tile of this.view.tiles) {
         if (tile.explored) continue;
         const hasExploredNeighbor = [
           tileMap.get(`${tile.x + 1},${tile.y}`),
           tileMap.get(`${tile.x - 1},${tile.y}`),
           tileMap.get(`${tile.x},${tile.y + 1}`),
-          tileMap.get(`${tile.x},${tile.y - 1}`),
-          tileMap.get(`${tile.x + 1},${tile.y + 1}`),
-          tileMap.get(`${tile.x - 1},${tile.y - 1}`),
-          tileMap.get(`${tile.x + 1},${tile.y - 1}`),
-          tileMap.get(`${tile.x - 1},${tile.y + 1}`)
+          tileMap.get(`${tile.x},${tile.y - 1}`)
         ].some((n) => n?.explored);
         if (hasExploredNeighbor) {
           const iso = this.gridToIso(tile.x, tile.y);
-          strokeDiamond(iso.x, iso.y, 0xf2c96b, 0.65, 2, 0.08);
+          strokeDiamond(iso.x, iso.y, 0xf2c96b, 0.72, 2.2, 0.12);
+        }
+      }
+    }
+
+    // Build / Barrier card: highlight valid adjacent/current buildable tiles in teal
+    if (isMyTurn && (isBuildCard || isBarrierCard)) {
+      for (const tile of this.view.tiles) {
+        if (!tile.explored || tile.isCliff || tile.isWall) continue;
+        const d = Math.max(Math.abs(self.position.x - tile.x), Math.abs(self.position.y - tile.y));
+        if (d <= 1 && (!isBarrierCard || d === 1)) {
+          const iso = this.gridToIso(tile.x, tile.y);
+          strokeDiamond(iso.x, iso.y, 0x4fd1c5, 0.78, 2.4, 0.14);
         }
       }
     }
@@ -1688,9 +1757,9 @@ export class HollowhearthBoardScene extends Phaser.Scene {
           this.overlayGfx.fillCircle(end.x, end.y, 6);
         }
 
-        // Build ghost preview
-        if (this.toolMode.kind === 'build') {
-          const texKey = buildingTextureKey(this.toolMode.buildingId);
+        // Build ghost preview (works for both legacy build mode and Priority 0 Build Cards!)
+        if (isBuildCard && buildCardBuildingId) {
+          const texKey = buildingTextureKey(buildCardBuildingId);
           if (!this.ghostSprite) {
             this.ghostSprite = this.add.image(hiso.x, hiso.y, texKey).setOrigin(0.5, 0.9).setDepth(9);
           } else {
@@ -1743,9 +1812,13 @@ export class HollowhearthBoardScene extends Phaser.Scene {
       return ch?.signatureAction.range ?? 2;
     }
     if (this.toolMode.kind === 'card') {
-      const c = this.content.cards.find((x) => x.id === (this.toolMode as { cardId: string }).cardId);
-      const sp = this.content.spells.find((x) => x.cardId === (this.toolMode as { cardId: string }).cardId);
-      return Number(c?.effect?.range ?? sp?.range ?? 2);
+      const cid = (this.toolMode as { cardId: string }).cardId;
+      if (cid === 'basic_attack') {
+        return ch?.basicAttackRange ?? 1;
+      }
+      const c = this.content.cards.find((x) => x.id === cid);
+      const sp = this.content.spells.find((x) => x.cardId === cid);
+      return Number(c?.effect?.range ?? sp?.range ?? 1);
     }
     if (this.toolMode.kind === 'spell') {
       const sp = this.content.spells.find((x) => x.id === (this.toolMode as { spellId: string }).spellId);
@@ -1820,6 +1893,25 @@ export class HollowhearthBoardScene extends Phaser.Scene {
     const tile = this.view.tiles.find((t) => t.x === grid.x && t.y === grid.y);
     if (!tile) {
       this.callbacks.onHoverInfo(null);
+      return;
+    }
+
+    // Priority 0 Purposeful Opening Moves: Exit path hover shows Biome, Location, Distance & Threat (never monster/boss names)
+    if (tile.exitInfo) {
+      const exitBiomeName = titleCase(tile.exitInfo.biome);
+      const exitLocName = titleCase(tile.exitInfo.locationId);
+      const rect = this.game.canvas.getBoundingClientRect();
+      this.callbacks.onHoverInfo({
+        title: `Exit Road: ${exitBiomeName}`,
+        lines: [
+          `Biome: ${exitBiomeName}`,
+          `Destination: ${exitLocName}`,
+          `Distance: ${tile.exitInfo.distance} tiles`,
+          `Threat: ${tile.exitInfo.threat}`
+        ],
+        clientX: rect.left + pointer.x,
+        clientY: rect.top + pointer.y
+      });
       return;
     }
 

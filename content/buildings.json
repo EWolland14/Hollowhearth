@@ -8,8 +8,7 @@
     "maxHealth": 3,
     "stages": [
       { "stage": 1, "effect": "block_monster_movement", "description": "Blocks monster movement onto the tile." },
-      { "stage": 2, "effect": "block_attacks", "description": "Also blocks attacks." },
-      { "stage": 3, "effect": "damage_adjacent_monsters", "amount": 1, "description": "Also deals 1 damage to monsters that touch it." }
+      { "stage": 2, "effect": "block_attacks", "description": "Blocks monster movement and line of sight." }
     ]
   },
   {
@@ -20,9 +19,8 @@
     "cost": { "arcs": 2 },
     "maxHealth": 3,
     "stages": [
-      { "stage": 1, "effect": "reveal_adjacent_tiles", "count": 1, "description": "Reveals 1 adjacent tile each round." },
-      { "stage": 2, "effect": "reveal_adjacent_tiles", "count": 2, "description": "Reveals 2 tiles each round." },
-      { "stage": 3, "effect": "reveal_and_warn_boss", "count": 2, "description": "Reveals 2 tiles and warns of boss movement." }
+      { "stage": 1, "effect": "reveal_adjacent_tiles", "count": 1, "description": "Reveals 1 adjacent region tile each round." },
+      { "stage": 2, "effect": "reveal_and_warn_boss", "count": 2, "description": "Reveals 2 adjacent tiles each round and warns of boss movement." }
     ]
   },
   {
@@ -33,74 +31,8 @@
     "cost": { "arcs": 3 },
     "maxHealth": 3,
     "stages": [
-      { "stage": 1, "effect": "damage_single_adjacent_monster", "amount": 1, "description": "Deals 1 damage to an adjacent monster each round." },
-      { "stage": 2, "effect": "damage_single_adjacent_monster", "amount": 2, "description": "Deals 2 damage to an adjacent monster each round." },
-      { "stage": 3, "effect": "damage_all_adjacent_monsters", "amount": 2, "description": "Deals 2 damage to all monsters within 1 tile." }
-    ]
-  },
-  {
-    "id": "ice_wall",
-    "name": "Ice Wall",
-    "active": false,
-    "biome": "frozen_span",
-    "cost": { "arcs": 2 },
-    "maxHealth": 3,
-    "stages": [
-      { "stage": 1, "effect": "block_monster_movement", "description": "Blocks monster movement." },
-      { "stage": 2, "effect": "freeze_adjacent_monsters", "durationRounds": 1, "description": "Freezes adjacent monsters for 1 round." },
-      { "stage": 3, "effect": "freeze_area_monsters", "range": 1, "durationRounds": 1, "description": "Freezes all monsters within 1 tile." }
-    ]
-  },
-  {
-    "id": "thornfence",
-    "name": "Thornfence",
-    "active": false,
-    "biome": "overgrown_terraces",
-    "cost": { "arcs": 2 },
-    "maxHealth": 3,
-    "stages": [
-      { "stage": 1, "effect": "block_monster_movement", "description": "Blocks movement." },
-      { "stage": 2, "effect": "damage_adjacent_monsters", "amount": 1, "description": "Deals 1 damage to adjacent monsters." },
-      { "stage": 3, "effect": "damage_adjacent_monsters", "amount": 2, "description": "Deals 2 damage to adjacent monsters." }
-    ]
-  },
-  {
-    "id": "forge_pit",
-    "name": "Forge Pit",
-    "active": false,
-    "biome": "lava_depths",
-    "cost": { "arcs": 3 },
-    "maxHealth": 4,
-    "stages": [
-      { "stage": 1, "effect": "bonus_adjacent_fire", "amount": 1, "description": "Adds Fire 1 to adjacent attacks." },
-      { "stage": 2, "effect": "bonus_adjacent_fire", "amount": 2, "description": "Adds Fire 2 to adjacent attacks." },
-      { "stage": 3, "effect": "bonus_adjacent_fire_and_magic", "amount": 2, "magicAmount": 1, "description": "Fire 2, and restores 1 magic per round." }
-    ]
-  },
-  {
-    "id": "sun_shade",
-    "name": "Sun Shade",
-    "active": false,
-    "biome": "desert_sands",
-    "cost": { "arcs": 2 },
-    "maxHealth": 3,
-    "stages": [
-      { "stage": 1, "effect": "heal_adjacent_players", "amount": 1, "description": "Restores 1 health to adjacent characters each round." },
-      { "stage": 2, "effect": "heal_adjacent_players", "amount": 2, "description": "Restores 2 health to adjacent characters each round." },
-      { "stage": 3, "effect": "heal_adjacent_and_cancel_heat", "amount": 2, "description": "Restores 2 health and cancels heat effects on adjacent tiles." }
-    ]
-  },
-  {
-    "id": "stilt_hut",
-    "name": "Stilt Hut",
-    "active": false,
-    "biome": "sunken_ruins",
-    "cost": { "arcs": 3 },
-    "maxHealth": 3,
-    "stages": [
-      { "stage": 1, "effect": "bonus_hand_slots", "amount": 1, "description": "Gives 1 extra card slot to a character standing on it." },
-      { "stage": 2, "effect": "bonus_hand_slots", "amount": 2, "description": "Gives 2 extra card slots to a character standing on it." },
-      { "stage": 3, "effect": "bonus_hand_slots_and_draw", "amount": 2, "drawAmount": 1, "description": "2 extra slots and draws 1 card each round." }
+      { "stage": 1, "effect": "damage_single_adjacent_monster", "amount": 1, "description": "Deals 1 Fire damage to an adjacent monster each round." },
+      { "stage": 2, "effect": "damage_single_adjacent_monster", "amount": 2, "description": "Deals 2 Fire damage to an adjacent monster each round." }
     ]
   }
 ]

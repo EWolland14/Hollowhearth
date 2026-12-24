@@ -72,11 +72,11 @@ describe('M8 Multiplayer Authoritative Server', () => {
     expect(joined2.ok).toBe(true);
     expect(joined3.ok).toBe(true);
 
-    // 2. Character select enforces no duplicates
+    // 2. Character select enforces no duplicates (4 launch explorers)
     expect((await emitAck(s1, 'lobby:select_character', { characterId: 'aldric_goldvane' })).ok).toBe(true);
     expect((await emitAck(s2, 'lobby:select_character', { characterId: 'aldric_goldvane' })).ok).toBe(false);
-    expect((await emitAck(s2, 'lobby:select_character', { characterId: 'brenna_emberleaf' })).ok).toBe(true);
-    expect((await emitAck(s3, 'lobby:select_character', { characterId: 'corin_thornwood' })).ok).toBe(true);
+    expect((await emitAck(s2, 'lobby:select_character', { characterId: 'kestrel_ravenshade' })).ok).toBe(true);
+    expect((await emitAck(s3, 'lobby:select_character', { characterId: 'seraphine_bladewind' })).ok).toBe(true);
 
     // 3. Lobby chat works
     const chatP = waitForEvent(s2, 'chat:message', (m) => m.text === 'Ready by the fire!');
@@ -171,7 +171,7 @@ describe('M8 Multiplayer Authoritative Server', () => {
       players: [
         { id: 'p1', name: 'Emmett', characterId: 'aldric_goldvane' },
         { id: 'p2', name: 'KestrelBot', characterId: 'kestrel_ravenshade' },
-        { id: 'p3', name: 'BrennaBot', characterId: 'brenna_emberleaf' }
+        { id: 'p3', name: 'SeraphineBot', characterId: 'seraphine_bladewind' }
       ],
       content
     });

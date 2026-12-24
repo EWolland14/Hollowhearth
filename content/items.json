@@ -6,28 +6,28 @@
     "reusable": true,
     "uses": null,
     "inOpenPool": true,
-    "description": "Ranged, Blunt 2, range 2.",
-    "effect": { "kind": "weapon", "damageType": "blunt", "amount": 2, "range": 2, "ranged": true }
+    "description": "Ranged weapon: Physical 2 at range 2. Reusable.",
+    "effect": { "kind": "weapon", "damageType": "physical", "amount": 2, "range": 2, "ranged": true }
   },
   {
     "id": "glow_vial",
-    "name": "Glow Vial",
+    "name": "Spark Vial",
     "rarity": "common",
     "reusable": false,
     "uses": 1,
     "inOpenPool": true,
-    "description": "Restore 1 magic. Single-use.",
-    "effect": { "kind": "gain_magic", "amount": 1 }
+    "description": "Gain 2 arcs and +1 Speed this turn. Single-use.",
+    "effect": { "kind": "gain_arcs_and_speed", "arcs": 2, "speed": 1 }
   },
   {
     "id": "frost_charm",
-    "name": "Frost Charm",
+    "name": "Arcane Charm",
     "rarity": "rare",
     "reusable": true,
     "uses": null,
     "inOpenPool": true,
-    "description": "Frost damage +1 to any attack. Reusable.",
-    "effect": { "kind": "passive_bonus_damage", "damageType": "frost", "amount": 1 }
+    "description": "Arcane damage +1 to any attack. Reusable.",
+    "effect": { "kind": "passive_bonus_damage", "damageType": "arcane", "amount": 1 }
   },
   {
     "id": "ember_brand",
@@ -36,8 +36,8 @@
     "reusable": false,
     "uses": 1,
     "inOpenPool": true,
-    "description": "Fire 2 damage, adds fire to next attack. Single-use.",
-    "effect": { "kind": "attack_and_buff", "damageType": "fire", "amount": 2, "range": 1, "nextAttackType": "fire" }
+    "description": "Fire 3 damage to an adjacent enemy. Single-use.",
+    "effect": { "kind": "attack_and_buff", "damageType": "fire", "amount": 3, "range": 1, "nextAttackType": "fire" }
   },
   {
     "id": "warding_salve",
@@ -46,18 +46,18 @@
     "reusable": false,
     "uses": 1,
     "inOpenPool": true,
-    "description": "Cancel one negative effect on yourself. Single-use.",
-    "effect": { "kind": "cleanse_self" }
+    "description": "Restore 2 health and clear negative effects. Single-use.",
+    "effect": { "kind": "cleanse_and_heal", "amount": 2 }
   },
   {
     "id": "thornbow_arrow",
-    "name": "Thornbow Arrow",
+    "name": "Seeker Bolt",
     "rarity": "rare",
     "reusable": false,
     "uses": 1,
     "inOpenPool": true,
-    "description": "Pierce 3 damage, range 2. Single-use.",
-    "effect": { "kind": "weapon", "damageType": "pierce", "amount": 3, "range": 2, "ranged": true }
+    "description": "Physical 3 damage at range 2. Single-use.",
+    "effect": { "kind": "weapon", "damageType": "physical", "amount": 3, "range": 2, "ranged": true }
   },
   {
     "id": "hollow_lantern",
@@ -66,8 +66,8 @@
     "reusable": true,
     "uses": null,
     "inOpenPool": true,
-    "description": "Reveal all dangerous tiles within 3 tiles. Reusable.",
-    "effect": { "kind": "passive_reveal_dangerous", "range": 3 }
+    "description": "Reveal all dangerous tiles within 3 tiles and grant +1 Speed. Reusable.",
+    "effect": { "kind": "passive_reveal_dangerous", "range": 3, "speedBonus": 1 }
   },
   {
     "id": "arcane_tome",
@@ -76,8 +76,8 @@
     "reusable": true,
     "uses": null,
     "inOpenPool": true,
-    "description": "Required alongside a Scriptorium visit to unlock the Wizard role.",
-    "effect": { "kind": "wizard_unlock_item" }
+    "description": "Passive: +1 Arcane damage on spells and attacks. Reusable.",
+    "effect": { "kind": "passive_bonus_damage", "damageType": "arcane", "amount": 1 }
   },
   {
     "id": "sunforged_gem",
@@ -97,7 +97,7 @@
     "reusable": false,
     "uses": 1,
     "inOpenPool": false,
-    "description": "Monsters cannot target Kestrel for one player turn. Single-use.",
+    "description": "Hide from monster targeting for 1 round. Single-use.",
     "effect": { "kind": "stealth_self", "durationRounds": 1 }
   },
   {
@@ -107,8 +107,8 @@
     "reusable": true,
     "uses": null,
     "inOpenPool": false,
-    "description": "+1 Blade damage. Reusable.",
-    "effect": { "kind": "passive_bonus_damage", "damageType": "blade", "amount": 1, "matchTypeOnly": true }
+    "description": "+1 Physical damage. Reusable.",
+    "effect": { "kind": "passive_bonus_damage", "damageType": "physical", "amount": 1, "matchTypeOnly": true }
   },
   {
     "id": "prayer_wraps",
@@ -117,27 +117,7 @@
     "reusable": true,
     "uses": null,
     "inOpenPool": false,
-    "description": "+1 Blunt damage. Reusable.",
-    "effect": { "kind": "passive_bonus_damage", "damageType": "blunt", "amount": 1, "matchTypeOnly": true }
-  },
-  {
-    "id": "healing_herb_pouch",
-    "name": "Healing Herb Pouch",
-    "rarity": "common",
-    "reusable": false,
-    "uses": 3,
-    "inOpenPool": false,
-    "description": "Restore 3 health. 3 uses.",
-    "effect": { "kind": "heal_self", "amount": 3 }
-  },
-  {
-    "id": "longbow",
-    "name": "Longbow",
-    "rarity": "common",
-    "reusable": true,
-    "uses": null,
-    "inOpenPool": false,
-    "description": "Pierce 2 ranged. Reusable.",
-    "effect": { "kind": "weapon", "damageType": "pierce", "amount": 2, "range": 2, "ranged": true }
+    "description": "+1 Physical damage. Reusable.",
+    "effect": { "kind": "passive_bonus_damage", "damageType": "physical", "amount": 1, "matchTypeOnly": true }
   }
 ]

@@ -1,15 +1,9 @@
 // Pure TypeScript types for Hollowhearth rules engine (no rendering or networking imports).
 
-export type DamageType = 'blade' | 'blunt' | 'pierce' | 'fire' | 'frost' | 'arcane' | 'nature';
+export type DamageType = 'physical' | 'fire' | 'arcane';
 export type Rarity = 'common' | 'rare' | 'legendary';
 export type GeneralActionType = 'draw' | 'explore' | 'build' | 'attack';
-export type BiomeId =
-  | 'campsite'
-  | 'frozen_span'
-  | 'overgrown_terraces'
-  | 'lava_depths'
-  | 'desert_sands'
-  | 'sunken_ruins';
+export type BiomeId = 'campsite' | 'frozen_span' | 'sunken_ruins' | 'lava_depths';
 
 export interface Coord {
   x: number;
@@ -113,7 +107,9 @@ export interface CharacterDef {
     range?: number;
   };
   startingItem: string;
+  signatureCardId?: string;
   exclusiveCards: string[];
+  deckCards?: string[];
   unlock: {
     id: string;
     name: string;
@@ -133,6 +129,7 @@ export interface CardDef {
   rarity: Rarity;
   arcCost: number;
   reusable: boolean;
+  alwaysInHand?: boolean;
   damageType?: DamageType;
   description: string;
   effect: Record<string, unknown>;
@@ -341,6 +338,14 @@ export type GroundSurface =
 export type BiomeTransitionKind = 'road' | 'bridge' | 'shoreline' | 'frost_creep' | 'ash_border';
 export type StructureType = 'ruined_temple' | 'watch_tower' | 'gatehouse';
 
+export interface ExitPathInfo {
+  biome: BiomeId;
+  locationId: string;
+  distance: number;
+  threat: 'Low' | 'Moderate' | 'High';
+  revealed?: boolean;
+}
+
 export interface Tile {
   key: string;
   x: number;
@@ -351,6 +356,7 @@ export interface Tile {
   regionId: string;
   surface: GroundSurface;
   transition: BiomeTransitionKind | null;
+  exitInfo?: ExitPathInfo | null;
   structureId: string | null;
   structureType: StructureType | null;
   structureRole: 'interior' | 'entrance' | null;
@@ -377,6 +383,7 @@ export interface CardInstance {
   cardId: string;
   kind: 'action' | 'character' | 'spell';
   reusable: boolean;
+  alwaysInHand?: boolean;
 }
 
 export interface ItemInstance {
@@ -444,6 +451,8 @@ export interface PlayerState {
   // Turn action tracking
   usedSignatureThisTurn: boolean;
   usedGeneralThisTurn: boolean;
+  usedCardThisTurn?: boolean;
+  marketOpenThisTurn?: boolean;
   generalActionsUsedThisTurn: GeneralActionType[];
   freeMovesUsedThisTurn: number;
   stats: PlayerStats;
@@ -569,6 +578,7 @@ export interface GameState {
   traitorPresent: boolean;
   traitorAbilityPoolInPlay: string[];
   traitorSharedPowerActive: boolean;
+  unmaskUsedInGame?: boolean;
   eventDeck: string[];
   eventDiscard: string[];
   marketStock: MarketStockItem[];

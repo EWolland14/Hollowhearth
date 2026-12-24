@@ -21,70 +21,87 @@ import type {
   PlayerState
 } from './types.js';
 
-const ALL_DAMAGE_TYPES: DamageType[] = ['blade', 'blunt', 'pierce', 'fire', 'frost', 'arcane', 'nature'];
+interface FixedBossTemplate {
+  id: string;
+  name: string;
+  healthMod: number;
+  weakness: DamageType;
+  shiftedWeakness: DamageType;
+  abilityIds: [string, string];
+  bio: string;
+  journalHints: string[];
+}
+
+const FIXED_BOSS_TEMPLATES: FixedBossTemplate[] = [
+  {
+    id: 'cindermaw',
+    name: 'Cindermaw, the Ash Tyrant',
+    healthMod: 0,
+    weakness: 'arcane',
+    shiftedWeakness: 'fire',
+    abilityIds: ['ember_rain', 'tremor_slam'],
+    bio: 'An ancient magma-crowned beast lurking deep in the Hollow, wreathed in falling embers and shattered basalt.',
+    journalHints: [
+      'Explorer Note I: "Ash falls wherever Cindermaw walks; arcane strikes pierce its slag hide."',
+      'Explorer Note II: "When bloodied to half health, its molten core fractures and its weakness shifts."'
+    ]
+  },
+  {
+    id: 'glacierhorn',
+    name: 'Glacierhorn, the Pale Colossus',
+    healthMod: 2,
+    weakness: 'fire',
+    shiftedWeakness: 'physical',
+    abilityIds: ['frost_shroud', 'tremor_slam'],
+    bio: 'A colossal frost-plated predator from the Frozen Span whose icy gale freezes careless hunters solid.',
+    journalHints: [
+      'Explorer Note I: "Fire melts Glacierhorn\'s rime armor faster than steel."',
+      'Explorer Note II: "At half strength its icy shell shatters, leaving it vulnerable to heavy physical blows."'
+    ]
+  },
+  {
+    id: 'hollowbound',
+    name: 'Hollowbound, the Ruin Warden',
+    healthMod: -2,
+    weakness: 'physical',
+    shiftedWeakness: 'arcane',
+    abilityIds: ['hollow_roar', 'ember_rain'],
+    bio: 'A towering sentinel bound to the Sunken Ruins whose resonant roar stuns intruders across the chasm.',
+    journalHints: [
+      'Explorer Note I: "Heavy physical strikes crack the Hollowbound Warden\'s ancient stonework."',
+      'Explorer Note II: "Once half shattered, only arcane power unravels the sigils holding it together."'
+    ]
+  }
+];
 
 export function buildBoss(content: ContentBundle, rng: SeededRng): BossState {
-  const heads = content.lists.bossParts.filter((p) => p.slot === 'head');
-  const bodies = content.lists.bossParts.filter((p) => p.slot === 'body');
-  const weapons = content.lists.bossParts.filter((p) => p.slot === 'weapon');
-
-  const head = rng.pick(heads);
-  const body = rng.pick(bodies);
-  const weapon = rng.pick(weapons);
-
-  const rawHealth =
-    content.config.game.bossBaseHealth +
-    head.healthModifier +
-    body.healthModifier +
-    weapon.healthModifier;
+  const tpl = rng.pick(FIXED_BOSS_TEMPLATES);
+  const rawHealth = content.config.game.bossBaseHealth + tpl.healthMod;
   const maxHealth = Math.max(
     content.config.game.bossMinHealth,
     Math.min(content.config.game.bossMaxHealth, rawHealth)
   );
-
-  // Assemble 3 distinct abilities drawn from the 3 parts' ability pools (fallback to full pool)
-  const poolSet = new Set<string>([...head.abilityPool, ...body.abilityPool, ...weapon.abilityPool]);
-  const poolArr = rng.shuffle(Array.from(poolSet));
-  for (const ab of rng.shuffle(content.lists.bossAbilities.map((a) => a.id))) {
-    if (poolArr.length >= 3) break;
-    if (!poolArr.includes(ab)) poolArr.push(ab);
-  }
-  const abilityIds = poolArr.slice(0, 3);
-
-  const initialWeakness = head.weakness;
-  const shiftedCandidates = [body.weakness, weapon.weakness, ...ALL_DAMAGE_TYPES].filter(
-    (w) => w !== initialWeakness
-  );
-  const shiftedWeakness = shiftedCandidates[0] ?? 'arcane';
-
-  const name = `The ${head.name.split(' ')[0]} ${body.name.split(' ')[1] ?? 'Titan'}`;
-  const bio = `A towering horror forged of ${head.name}, ${body.name}, and wielding the ${weapon.name}.`;
-  const journalHints = [
-    `Explorer's Note I: "${head.bioHint}"`,
-    `Explorer's Note II: "${body.bioHint}"`,
-    `Explorer's Note III: "When bloodied to half strength, its shell cracks and its vulnerability shifts..."`
-  ];
 
   return {
     spawned: false,
     spawnedOnRound: null,
     defeated: false,
     position: null,
-    headPartId: head.id,
-    bodyPartId: body.id,
-    weaponPartId: weapon.id,
-    name,
+    headPartId: tpl.id,
+    bodyPartId: tpl.id,
+    weaponPartId: tpl.id,
+    name: tpl.name,
     health: maxHealth,
     maxHealth,
-    weakness: initialWeakness,
-    shiftedWeakness,
+    weakness: tpl.weakness,
+    shiftedWeakness: tpl.shiftedWeakness,
     halfHealthTransformed: false,
-    abilityIds,
+    abilityIds: [...tpl.abilityIds],
     unlockedAbilityCount: 0,
     nextAbilityIndex: 0,
     soulDrainUnlocked: false,
-    bio,
-    journalHints,
+    bio: tpl.bio,
+    journalHints: [...tpl.journalHints],
     plannedNextMove: null
   };
 }
@@ -227,9 +244,9 @@ export function damageBoss(
   const attackStyle =
     source === 'Stone Strike'
       ? 'stone_strike'
-      : ['fire', 'frost', 'arcane', 'nature'].includes(calc.effectiveType)
+      : ['fire', 'arcane'].includes(calc.effectiveType)
         ? 'magic'
-        : calc.effectiveType === 'pierce' || (attacker && state.boss.position && Math.max(Math.abs(attacker.position.x - state.boss.position.x), Math.abs(attacker.position.y - state.boss.position.y)) >= 2)
+        : attacker && state.boss.position && Math.max(Math.abs(attacker.position.x - state.boss.position.x), Math.abs(attacker.position.y - state.boss.position.y)) >= 2
           ? 'ranged'
           : 'melee';
 
@@ -315,10 +332,10 @@ export function runBossRoundEnd(
       `${state.boss.name} stomped to (${moveTarget.x}, ${moveTarget.y}).`,
       { data: { position: moveTarget } }
     );
-    // Crushing stomp: any explorer standing directly under the Boss takes 2 Blunt damage
+    // Crushing stomp: any explorer standing directly under the Boss takes 2 Physical damage
     for (const p of getLivingPlayers(state)) {
       if (p.position.x === moveTarget.x && p.position.y === moveTarget.y) {
-        damagePlayer(state, p, 2, 'blunt', content, events, `${state.boss.name} (Crushing Stomp)`);
+        damagePlayer(state, p, 2, 'physical', content, events, `${state.boss.name} (Crushing Stomp)`);
       }
     }
   }
@@ -336,25 +353,8 @@ export function runBossRoundEnd(
 
   if (isGameEnded(state)) return;
 
-  // Between-round healing once Soul Drain is unlocked (Section 15)
-  if (state.boss.soulDrainUnlocked && state.boss.health < state.boss.maxHealth) {
-    const heal = Math.min(
-      content.config.game.bossSoulDrainHealPerRound,
-      state.boss.maxHealth - state.boss.health
-    );
-    if (heal > 0) {
-      state.boss.health += heal;
-      pushLog(
-        state,
-        events,
-        'boss_healed',
-        `${state.boss.name} drained ambient souls and restored ${heal} health (${state.boss.health}/${state.boss.maxHealth} HP).`,
-        { data: { heal, health: state.boss.health } }
-      );
-    }
-  }
-
-  // Compute next planned move (visible only to Corin with Eagle Sight or Lookout stage 3)
+  // Priority 0: Boss healing mechanic removed (preserved in DESIGN_LATER.md).
+  // Compute next planned move (visible with Lookout stage 2)
   computeBossPlannedMove(state);
 }
 
