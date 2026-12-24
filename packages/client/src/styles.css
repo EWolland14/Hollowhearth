@@ -1280,6 +1280,7 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  margin-bottom: 18px;
   background: rgba(18, 20, 26, 0.96);
   border: 1.5px solid var(--gold-main);
   border-radius: 6px;

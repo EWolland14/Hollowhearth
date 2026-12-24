@@ -3,6 +3,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { loadContent } from '@hollowhearth/engine';
@@ -94,9 +95,21 @@ const server = http.createServer((req, res) => {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME[ext] || 'application/octet-stream';
   const cacheControl = ext === '.html' ? 'no-cache, no-store, must-revalidate' : 'public, max-age=3600';
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  const compressible = ext === '.js' || ext === '.css' || ext === '.html' || ext === '.json' || ext === '.svg';
 
-  res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': cacheControl });
-  fs.createReadStream(filePath).pipe(res);
+  if (compressible && acceptEncoding.includes('gzip')) {
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Cache-Control': cacheControl,
+      'Content-Encoding': 'gzip',
+      Vary: 'Accept-Encoding'
+    });
+    fs.createReadStream(filePath).pipe(zlib.createGzip()).pipe(res);
+  } else {
+    res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': cacheControl });
+    fs.createReadStream(filePath).pipe(res);
+  }
 });
 
 const wss = new WebSocketServer({ server, path: '/ws' });
