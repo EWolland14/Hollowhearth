@@ -50,7 +50,7 @@
     "maxHealth": 13,
     "speed": 2,
     "startingArcs": 4,
-    "reusableCardIds": ["mend", "natures_grace"],
+    "reusableCardIds": ["mend", "natures_grace", "thornbark_strike"],
     "passiveId": null,
     "accentColor": "#2d6a4f",
     "flavorText": "Guided by roots and moss, Brenna mends battered allies where stone yields to wild growth."

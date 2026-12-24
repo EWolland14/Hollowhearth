@@ -56,7 +56,7 @@
     "effect": {
       "nextBowShotBonusDamage": 2
     },
-    "description": "Your next Bow Shot this turn deals +2 damage."
+    "description": "Your next Bow Shot or Basic Attack this turn deals +2 damage."
   },
   {
     "id": "twin_strike",
@@ -97,13 +97,13 @@
     "reusable": true,
     "ownerId": "brenna",
     "arcCost": 2,
-    "targeting": "adjacent_ally",
+    "targeting": "self_or_adjacent_ally",
     "range": 1,
     "effect": {
       "heal": 3,
       "canRevive": true
     },
-    "description": "Heal an adjacent explorer for 3 Health, or revive a knocked-out adjacent explorer to 3 Health."
+    "description": "Heal an adjacent explorer or pet for 3 Health (or yourself for 3 if no ally is adjacent). Revives a knocked-out ally to 3 Health."
   },
   {
     "id": "natures_grace",
@@ -115,9 +115,25 @@
     "targeting": "self",
     "range": 0,
     "effect": {
-      "heal": 2
+      "heal": 2,
+      "bonusAdjacentDamage": 1
     },
-    "description": "Heal yourself for 2 Health."
+    "description": "Heal yourself for 2 Health, and deal 1 damage to an adjacent enemy."
+  },
+  {
+    "id": "thornbark_strike",
+    "name": "Thornbark Strike",
+    "category": "reusable",
+    "reusable": true,
+    "ownerId": "brenna",
+    "arcCost": 1,
+    "targeting": "adjacent_enemy",
+    "range": 1,
+    "effect": {
+      "damage": 2,
+      "hits": 1
+    },
+    "description": "Deal 2 damage to an adjacent target."
   },
   {
     "id": "stone_strike",

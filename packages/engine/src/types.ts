@@ -103,6 +103,48 @@ export interface UnlockDef {
   description: string;
 }
 
+export interface MarketItemEffectDef {
+  heal?: number;
+  shield?: number;
+  grantEarnedCard?: boolean;
+  speedBonus?: number;
+  grantPet?: boolean;
+}
+
+export interface MarketItemDef {
+  id: string;
+  name: string;
+  arcCost: number;
+  effect: MarketItemEffectDef;
+  description: string;
+}
+
+export interface ShrineChoiceEffectDef {
+  permanentSpeed?: number;
+  maxHealth?: number;
+  grantEarnedCard?: boolean;
+}
+
+export interface ShrineChoiceDef {
+  id: string;
+  name: string;
+  effect: ShrineChoiceEffectDef;
+  description: string;
+}
+
+export interface MarketStockItem {
+  itemId: string;
+  name: string;
+  arcCost: number;
+  description: string;
+  bought: boolean;
+}
+
+export interface PendingRelicChoice {
+  explorerId: string;
+  cardIds: string[];
+}
+
 export interface ExplorerDef {
   id: string;
   name: string;
@@ -112,7 +154,7 @@ export interface ExplorerDef {
   maxHealth: number;
   speed: number;
   startingArcs: number;
-  reusableCardIds: [string, string];
+  reusableCardIds: string[];
   passiveId: string | null;
   passiveName?: string;
   passiveDescription?: string;
@@ -149,6 +191,7 @@ export type CardTargeting =
 
 export interface CardEffectDef {
   damage?: number;
+  bonusAdjacentDamage?: number;
   hits?: number;
   aoeAdjacent?: boolean;
   isBowShot?: boolean;
@@ -235,6 +278,7 @@ export interface GameConfig {
   earnedOverflowArcs: number;
   startingMonstersCount: number;
   startingMonsterMaxDistanceFromCamp: number;
+  maxMonstersOnMap: number;
   hiddenMonstersCount: number;
   monsterArcDropChance: number;
   monsterArcDropAmount: number;
@@ -242,6 +286,16 @@ export interface GameConfig {
   formationBonusDamage: number;
   crackedTileMoveCost: number;
   highGroundRevealBonus: number;
+  restArcCost: number;
+  restHealAmount: number;
+  campHealAmount: number;
+  marketMinDistanceFromCamp: number;
+  marketStockSize: number;
+  marketRefreshInterval: number;
+  shrinesCount: number;
+  relicChoiceCount: number;
+  emberTideInterval: number;
+  emberTideDamage: number;
   basicStrikeDamage: number;
   basicStrikeRange: number;
   reviveHealth: number;
@@ -272,6 +326,8 @@ export interface ContentBundle {
   mapTemplates: ReadonlyMap<BiomeId, readonly MapTemplateDef[]>;
   objectives: ReadonlyMap<ObjectiveId, ObjectiveDef>;
   unlocks: ReadonlyMap<string, UnlockDef>;
+  marketItems: ReadonlyMap<string, MarketItemDef>;
+  shrineChoices: ReadonlyMap<string, ShrineChoiceDef>;
   lists: {
     biomes: readonly BiomeDef[];
     obstacles: readonly ObstacleDef[];
@@ -284,6 +340,8 @@ export interface ContentBundle {
     earnedCards: readonly CardDef[];
     objectives: readonly ObjectiveDef[];
     unlocks: readonly UnlockDef[];
+    marketItems: readonly MarketItemDef[];
+    shrineChoices: readonly ShrineChoiceDef[];
   };
 }
 
@@ -319,6 +377,8 @@ export interface TileState {
   revealed: boolean;
   entered: boolean;
   cracked: boolean;
+  shrineUsed: boolean;
+  isEmberTideLava: boolean;
   cliffSides: Array<'n' | 's' | 'e' | 'w'>;
   herbConsumed: boolean;
   discoveryOutcome: DiscoveryId | 'beast_lair' | null;
@@ -348,6 +408,8 @@ export interface ExplorerState {
   poisonRounds: number;
   knockedOut: boolean;
   usedBasicStrikeThisTurn: boolean;
+  usedRestThisTurn: boolean;
+  usedMarketThisTurn: boolean;
   earnedCardIds: string[];
   relics: string[];
   deck: CardInstance[];
@@ -425,6 +487,15 @@ export interface GameEvent {
     | 'game_started'
     | 'turn_started'
     | 'arcs_full'
+    | 'explorer_rested'
+    | 'camp_heal'
+    | 'market_purchase'
+    | 'market_refreshed'
+    | 'shrine_used'
+    | 'relic_choice_offered'
+    | 'relic_choice_picked'
+    | 'ember_tide_warning'
+    | 'ember_tide_strike'
     | 'terrain_effect'
     | 'monument_income'
     | 'poison_damage'
@@ -474,11 +545,16 @@ export interface GameState {
   status: GameStatus;
   activeExplorerIndex: number;
   campPosition: Coord;
+  marketPosition: Coord;
   beastLairPosition: Coord;
   tiles: Record<string, TileState>;
   explorers: ExplorerState[];
   monsters: MonsterState[];
   beast: BeastState;
+  marketStock: MarketStockItem[];
+  marketLastRefreshRound: number;
+  pendingRelicChoice: PendingRelicChoice | null;
+  emberTideWarningCoord: Coord | null;
   currentObjective: RoundObjectiveState | null;
   lastObjectiveId: ObjectiveId | null;
   unlockedIds: string[];
@@ -492,6 +568,11 @@ export interface GameState {
     objectivesCompleted: number;
     cardsPlayed: number;
     monumentsBuilt: number;
+    restCount: number;
+    marketPurchases: number;
+    shrinesUsed: number;
+    damageTurns: number;
+    healTurns: number;
     arcsEarnedTotal: number;
     arcsEarnedFromMonuments: number;
     arcsEarnedFromDrops: number;

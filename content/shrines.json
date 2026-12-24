@@ -1,0 +1,26 @@
+[
+  {
+    "id": "swift_blessing",
+    "name": "Stride of the Wind",
+    "effect": {
+      "permanentSpeed": 2
+    },
+    "description": "Gain +2 Speed permanently."
+  },
+  {
+    "id": "vitality_blessing",
+    "name": "Heart of the Hearth",
+    "effect": {
+      "maxHealth": 3
+    },
+    "description": "Gain +3 max Health (and heal 3)."
+  },
+  {
+    "id": "arcane_blessing",
+    "name": "Relic Offering",
+    "effect": {
+      "grantEarnedCard": true
+    },
+    "description": "Gain 1 card from the earned pool."
+  }
+]

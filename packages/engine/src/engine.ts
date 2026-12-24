@@ -28,6 +28,7 @@ import type {
   ExplorerState,
   GameEvent,
   GameState,
+  MarketStockItem,
   MonsterIntent,
   MonsterState,
   MonumentState,
@@ -50,6 +51,7 @@ function cloneState(state: GameState): GameState {
   return {
     ...state,
     campPosition: { ...state.campPosition },
+    marketPosition: { ...state.marketPosition },
     beastLairPosition: { ...state.beastLairPosition },
     tiles,
     explorers: state.explorers.map((e) => ({
@@ -72,6 +74,11 @@ function cloneState(state: GameState): GameState {
       position: { ...state.beast.position },
       attackedByThisRound: (state.beast.attackedByThisRound ?? []).slice()
     },
+    marketStock: (state.marketStock ?? []).map((s) => ({ ...s })),
+    pendingRelicChoice: state.pendingRelicChoice
+      ? { explorerId: state.pendingRelicChoice.explorerId, cardIds: state.pendingRelicChoice.cardIds.slice() }
+      : null,
+    emberTideWarningCoord: state.emberTideWarningCoord ? { ...state.emberTideWarningCoord } : null,
     currentObjective: state.currentObjective ? { ...state.currentObjective } : null,
     unlockedIds: state.unlockedIds.slice(),
     events: state.events.slice(-180),
@@ -557,16 +564,114 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
     });
   }
 
-  // 6. Compute turn Speed
+  // 6. Compute turn Speed & reset per-turn action flags
   explorer.tempSpeedBonusThisTurn = 0;
   const trailNow = isRangersTrailActive(state, explorer);
   explorer.rangersTrailAppliedThisTurn = trailNow;
   explorer.speedRemaining = getExplorerEffectiveSpeed(state, explorer, content, true);
   explorer.speedPenaltyNextTurn = 0;
   explorer.usedBasicStrikeThisTurn = false;
+  explorer.usedRestThisTurn = false;
+  explorer.usedMarketThisTurn = false;
 
   // 7. Draw 2 earned cards (hand limit 6; extra cards discarded)
   drawCardsInternal(state, explorer, content.config.drawPerTurn, content, events);
+}
+
+function rollMarketStock(state: GameState, content: ContentBundle): MarketStockItem[] {
+  const pool = content.lists.marketItems;
+  if (pool.length === 0) return [];
+  const shuffled = withRng(state, (r) => r.shuffle([...pool]));
+  return shuffled.slice(0, content.config.marketStockSize).map((item) => ({
+    itemId: item.id,
+    name: item.name,
+    arcCost: item.arcCost,
+    description: item.description,
+    bought: false
+  }));
+}
+
+function grantEarnedCardToExplorer(
+  state: GameState,
+  explorer: ExplorerState,
+  cardId: string,
+  content: ContentBundle,
+  events: GameEvent[],
+  sourceLabel: string
+): boolean {
+  const earnedDef = content.cards.get(cardId);
+  if (!earnedDef) return false;
+  if (explorer.earnedCardIds.length >= content.config.maxEarnedCards || explorer.earnedCardIds.includes(cardId)) {
+    const added = addArcs(state, explorer, content.config.earnedOverflowArcs, content, false);
+    emitEvent(
+      state,
+      events,
+      'discovery',
+      `${explorer.name} already holds ${content.config.maxEarnedCards} earned cards; ${sourceLabel} converted to +${added} Arcs.`,
+      { actorId: explorer.id, data: { convertedToArcs: added } }
+    );
+    return false;
+  }
+
+  const earnedInst: CardInstance = {
+    instanceId: allocId(state, 'earned'),
+    cardId: earnedDef.id
+  };
+  explorer.earnedCardIds.push(earnedDef.id);
+  explorer.deck.push(earnedInst);
+  explorer.deck = withRng(state, (r) => r.shuffle(explorer.deck));
+  if (earnedDef.effect.passive) {
+    explorer.relics.push(earnedDef.id);
+    if (earnedDef.effect.passive === 'permanent_speed') {
+      explorer.speedRemaining += earnedDef.effect.amount ?? 1;
+    }
+  }
+  emitEvent(state, events, 'discovery', `${explorer.name} gained "${earnedDef.name}" (${sourceLabel})!`, {
+    actorId: explorer.id,
+    data: { outcome: 'relic', cardId: earnedDef.id }
+  });
+  return true;
+}
+
+function spawnReplacementMonster(state: GameState, avoidCoord: Coord, content: ContentBundle): void {
+  if (state.monsters.length >= content.config.maxMonstersOnMap) return;
+  const candidates = withRng(state, (r) =>
+    r.shuffle(
+      Object.values(state.tiles).filter(
+        (t) =>
+          !t.isCamp &&
+          !t.isBeastLair &&
+          t.feature !== 'market' &&
+          t.biome !== 'camp' &&
+          !t.monument &&
+          !isObstacleBlockingMovement(t, content) &&
+          manhattanDistance(t, avoidCoord) >= 3 &&
+          !isTileOccupiedByEnemy(state, t) &&
+          !isTileOccupiedByExplorer(state, t) &&
+          !state.monsters.some((m) => sameCoord(m.position, t))
+      )
+    )
+  );
+  const spawnTile = candidates[0];
+  if (!spawnTile) return;
+  const biomeMonsters = content.lists.monsters.filter((m) => m.biomeId === spawnTile.biome);
+  if (biomeMonsters.length === 0) return;
+  const monDef = withRng(state, (r) => r.pick(biomeMonsters));
+  state.monsters.push({
+    id: allocId(state, 'mon'),
+    defId: monDef.id,
+    name: monDef.name,
+    biomeId: monDef.biomeId,
+    position: { x: spawnTile.x, y: spawnTile.y },
+    health: monDef.maxHealth,
+    maxHealth: monDef.maxHealth,
+    attack: monDef.attack,
+    damageTag: monDef.damageTag,
+    slowedNextTurn: 0,
+    hidden: !spawnTile.revealed,
+    noiseTarget: null,
+    attackedByThisRound: []
+  });
 }
 
 /** Creates a brand-new seeded Hollowhearth game for 1 to 6 explorers and begins Round 1 Turn 1. */
@@ -591,7 +696,7 @@ export function createGame(options: {
   }
 
   const rng = new SeededRng(options.seed);
-  const { tiles, campPosition, beastLairPosition } = generateMap(content, rng);
+  const { tiles, campPosition, marketPosition, beastLairPosition } = generateMap(content, rng);
   let nextEntityId = 0;
   const makeId = (prefix: string) => {
     nextEntityId += 1;
@@ -628,6 +733,8 @@ export function createGame(options: {
       poisonRounds: 0,
       knockedOut: false,
       usedBasicStrikeThisTurn: false,
+      usedRestThisTurn: false,
+      usedMarketThisTurn: false,
       earnedCardIds: [],
       relics: [],
       deck: [],
@@ -647,6 +754,7 @@ export function createGame(options: {
     status: 'active',
     activeExplorerIndex: 0,
     campPosition,
+    marketPosition,
     beastLairPosition,
     tiles,
     explorers,
@@ -666,6 +774,10 @@ export function createGame(options: {
       phase30Triggered: false,
       attackedByThisRound: []
     },
+    marketStock: [],
+    marketLastRefreshRound: 1,
+    pendingRelicChoice: null,
+    emberTideWarningCoord: null,
     currentObjective: null,
     lastObjectiveId: null,
     unlockedIds: options.unlockedIds ? options.unlockedIds.slice() : [],
@@ -679,6 +791,11 @@ export function createGame(options: {
       objectivesCompleted: 0,
       cardsPlayed: 0,
       monumentsBuilt: 0,
+      restCount: 0,
+      marketPurchases: 0,
+      shrinesUsed: 0,
+      damageTurns: 0,
+      healTurns: 0,
       arcsEarnedTotal: 0,
       arcsEarnedFromMonuments: 0,
       arcsEarnedFromDrops: 0,
@@ -688,13 +805,16 @@ export function createGame(options: {
     }
   };
 
-  // Spawn starting monsters: 2 revealed small monsters within 4 tiles of Camp, in DIFFERENT biomes (not a discovery)
-  const targetStartCount = content.config.startingMonstersCount;
+  state.marketStock = rollMarketStock(state, content);
+
+  // Spawn starting monsters: 2 revealed small monsters within 4 tiles of Camp, in DIFFERENT biomes (never on Market or Lair)
+  const targetStartCount = Math.min(content.config.startingMonstersCount, content.config.maxMonstersOnMap);
   const maxDist = content.config.startingMonsterMaxDistanceFromCamp;
   const nearWalkable = Object.values(state.tiles).filter(
     (t) =>
       !t.isCamp &&
       !t.isBeastLair &&
+      t.feature !== 'market' &&
       t.biome !== 'camp' &&
       !isObstacleBlockingMovement(t, content) &&
       manhattanDistance(t, campPosition) >= 1 &&
@@ -733,13 +853,16 @@ export function createGame(options: {
     });
   }
 
-  // Spawn dormant hidden monsters across unentered tiles (can wake from Noise within 3 tiles or tile entry)
+  // Spawn dormant hidden monsters up to maxMonstersOnMap (2 starting + 2 hidden = 4 cap max!)
+  const remainingMonsterSlots = Math.max(0, content.config.maxMonstersOnMap - state.monsters.length);
+  const hiddenCount = Math.min(content.config.hiddenMonstersCount, remainingMonsterSlots);
   const hiddenCandidates = withRng(state, (r) =>
     r.shuffle(
       Object.values(state.tiles).filter(
         (t) =>
           !t.isCamp &&
           !t.isBeastLair &&
+          t.feature !== 'market' &&
           !t.entered &&
           t.biome !== 'camp' &&
           !isObstacleBlockingMovement(t, content) &&
@@ -748,7 +871,7 @@ export function createGame(options: {
       )
     )
   );
-  for (let i = 0; i < Math.min(content.config.hiddenMonstersCount, hiddenCandidates.length); i++) {
+  for (let i = 0; i < Math.min(hiddenCount, hiddenCandidates.length); i++) {
     const tile = hiddenCandidates[i];
     const biomeMonsters = content.lists.monsters.filter((m) => m.biomeId === tile.biome);
     if (biomeMonsters.length === 0) continue;
@@ -834,6 +957,15 @@ export function resolveDiscovery(
       break;
     }
     case 'monster': {
+      // Phase 3.5: Enforce monster cap (at most 4 monsters on the map at once)
+      if (state.monsters.length >= content.config.maxMonstersOnMap) {
+        tile.discoveryOutcome = 'empty';
+        emitEvent(state, events, 'discovery', `${explorer.name} found abandoned tracks.`, {
+          actorId: explorer.id,
+          data: { outcome: 'empty', coord: { x: tile.x, y: tile.y } }
+        });
+        break;
+      }
       const biomeMonsters = content.lists.monsters.filter((m) => m.biomeId === tile.biome);
       const monDef = withRng(state, (r) => r.pick(biomeMonsters));
       const monster: MonsterState = {
@@ -892,25 +1024,21 @@ export function resolveDiscovery(
         break;
       }
 
-      const earnedDef = withRng(state, (r) => r.pick(availablePool));
-      const earnedInst: CardInstance = {
-        instanceId: allocId(state, 'earned'),
-        cardId: earnedDef.id
+      // Phase 3.3: Relic discovery offers 2 earned cards; explorer picks 1, the other returns to the pool
+      const offered = withRng(state, (r) => r.shuffle([...availablePool]))
+        .slice(0, content.config.relicChoiceCount)
+        .map((c) => c.id);
+      state.pendingRelicChoice = {
+        explorerId: explorer.id,
+        cardIds: offered
       };
-      explorer.earnedCardIds.push(earnedDef.id);
-      explorer.deck.push(earnedInst);
-      explorer.deck = withRng(state, (r) => r.shuffle(explorer.deck));
-
-      if (earnedDef.effect.passive) {
-        explorer.relics.push(earnedDef.id);
-        if (earnedDef.effect.passive === 'permanent_speed') {
-          explorer.speedRemaining += earnedDef.effect.amount ?? 1;
-        }
-      }
-      emitEvent(state, events, 'discovery', `${explorer.name} earned "${earnedDef.name}" from discovery!`, {
-        actorId: explorer.id,
-        data: { outcome: 'relic', cardId: earnedDef.id }
-      });
+      emitEvent(
+        state,
+        events,
+        'relic_choice_offered',
+        `${explorer.name} uncovered a Relic! Choose 1 of ${offered.length} earned cards.`,
+        { actorId: explorer.id, data: { outcome: 'relic', cardIds: offered } }
+      );
       break;
     }
     case 'trap': {
@@ -965,22 +1093,16 @@ export function moveExplorer(
     return { ok: false, state: next, events, error: stepCheck.reason };
   }
 
-  if (toTile.revealed) {
-    if (active.speedRemaining < stepCheck.moveCost) {
-      return {
-        ok: false,
-        state: next,
-        events,
-        error: `Not enough Speed (needs ${stepCheck.moveCost}, have ${active.speedRemaining}).`
-      };
-    }
-    active.speedRemaining -= stepCheck.moveCost;
-  } else {
-    if (active.speedRemaining < 1) {
-      return { ok: false, state: next, events, error: 'No Speed remaining this turn.' };
-    }
-    active.speedRemaining = Math.max(0, active.speedRemaining - stepCheck.moveCost);
+  // Phase 1.1: Strictly enforce Speed on EVERY move (never allow moving more than Speed)
+  if (active.speedRemaining < stepCheck.moveCost) {
+    return {
+      ok: false,
+      state: next,
+      events,
+      error: `Not enough Speed (needs ${stepCheck.moveCost}, have ${active.speedRemaining}).`
+    };
   }
+  active.speedRemaining -= stepCheck.moveCost;
 
   active.position = { ...target };
   emitEvent(next, events, 'explorer_moved', `${active.name} moved.`, {
@@ -1236,7 +1358,10 @@ function checkBeastPhases(state: GameState, content: ContentBundle, events: Game
     const summonedIds: string[] = [];
     let summonedName = '';
     let summonedCoord: Coord | null = null;
-    const spawnTiles = withRng(state, (r) => r.shuffle(emptyNear)).slice(0, content.beast.phase30SummonCount);
+    const spawnTiles = withRng(state, (r) => r.shuffle(emptyNear)).slice(
+      0,
+      Math.max(0, Math.min(content.beast.phase30SummonCount, content.config.maxMonstersOnMap - state.monsters.length))
+    );
     for (const st of spawnTiles) {
       if (biomeMonsters.length === 0) break;
       const monDef = withRng(state, (r) => r.pick(biomeMonsters));
@@ -1377,6 +1502,8 @@ function dealDamageToEnemyTarget(
         data: { monsterId: monster.id, monsterDefId: monster.defId, arcDrop: droppedArcs, coord: { ...monster.position } }
       });
       tryCompleteObjective(state, 'defeat_small_monster', attacker, content, events);
+      // Phase 3.5: A new monster appears only when one is defeated (never exceeding maxMonstersOnMap = 4)
+      spawnReplacementMonster(state, attacker.position, content);
     }
   }
 }
@@ -1649,6 +1776,22 @@ export function playCard(
     }
   }
 
+  // Phase 1.6: Nature's Grace also deals 1 damage to an adjacent visible enemy (if one is adjacent)
+  if (eff.bonusAdjacentDamage && next.status === 'active') {
+    const adjMonster = next.monsters
+      .filter((m) => !m.hidden && manhattanDistance(active.position, m.position) <= 1)
+      .sort((a, b) => a.health - b.health)[0];
+    if (adjMonster) {
+      dealDamageToEnemyTarget(next, active, { monsterId: adjMonster.id }, eff.bonusAdjacentDamage, cardDef.name, content, events, true);
+    } else if (
+      next.beast.awakened &&
+      next.beast.health > 0 &&
+      manhattanDistance(active.position, next.beast.position) <= 1
+    ) {
+      dealDamageToEnemyTarget(next, active, { targetBeast: true }, eff.bonusAdjacentDamage, cardDef.name, content, events, true);
+    }
+  }
+
   if (eff.speedBonus) {
     active.tempSpeedBonusThisTurn += eff.speedBonus;
     active.speedRemaining += eff.speedBonus;
@@ -1716,9 +1859,227 @@ export function basicStrike(
   if (!check.ok) return { ok: false, state: next, events, error: check.error };
 
   active.usedBasicStrikeThisTurn = true;
+  // Phase 1.7: Hunter's Mark (+2 damage) works on Basic Attack too so Kestrel always has a solo damage option
+  const markBonus = active.nextBowShotBonusDamage > 0 ? active.nextBowShotBonusDamage : 0;
+  if (markBonus > 0) active.nextBowShotBonusDamage = 0;
   emitEvent(next, events, 'basic_strike', `${active.name} used Basic Attack.`, { actorId: active.id });
-  dealDamageToEnemyTarget(next, active, target, content.config.basicStrikeDamage, 'Basic Attack', content, events, true);
+  dealDamageToEnemyTarget(
+    next,
+    active,
+    target,
+    content.config.basicStrikeDamage + markBonus,
+    'Basic Attack',
+    content,
+    events,
+    true
+  );
 
+  return { ok: true, state: next, events };
+}
+
+/** Phase 2.1: Rest — spend 2 Arcs to heal 2 Health once per turn, blocked when an enemy is adjacent. */
+export function restExplorer(
+  state: GameState,
+  explorerId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
+  }
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) {
+    return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  }
+  if (active.knockedOut) {
+    return { ok: false, state: next, events, error: 'Knocked-out explorers cannot rest.' };
+  }
+  if (active.usedRestThisTurn) {
+    return { ok: false, state: next, events, error: 'Already rested this turn.' };
+  }
+  const enemyAdjacent =
+    next.monsters.some((m) => !m.hidden && manhattanDistance(active.position, m.position) <= 1) ||
+    (next.beast.awakened && next.beast.health > 0 && manhattanDistance(active.position, next.beast.position) <= 1);
+  if (enemyAdjacent) {
+    return { ok: false, state: next, events, error: 'Cannot rest while an enemy is adjacent.' };
+  }
+  if (active.arcs < content.config.restArcCost) {
+    return { ok: false, state: next, events, error: 'Not enough Arcs.' };
+  }
+
+  active.arcs -= content.config.restArcCost;
+  active.usedRestThisTurn = true;
+  const healed = healExplorerHealth(active, content.config.restHealAmount);
+  next.stats.restCount += 1;
+  emitEvent(next, events, 'explorer_rested', `${active.name} rested (-${content.config.restArcCost} Arcs, +${healed} Health).`, {
+    actorId: active.id,
+    data: { arcCost: content.config.restArcCost, healed }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Phase 3.1: Buy one item per turn while standing on the Market tile. */
+export function buyMarketItem(
+  state: GameState,
+  explorerId: string,
+  itemId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
+  }
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) {
+    return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  }
+  if (active.knockedOut) {
+    return { ok: false, state: next, events, error: 'Knocked-out explorers cannot visit the Market.' };
+  }
+  if (!sameCoord(active.position, next.marketPosition)) {
+    return { ok: false, state: next, events, error: 'Stand on the Market tile to buy items.' };
+  }
+  if (active.usedMarketThisTurn) {
+    return { ok: false, state: next, events, error: 'Already bought an item at the Market this turn.' };
+  }
+  const stockEntry = next.marketStock.find((s) => s.itemId === itemId);
+  if (!stockEntry) {
+    return { ok: false, state: next, events, error: 'Item is not currently in Market stock.' };
+  }
+  if (stockEntry.bought) {
+    return { ok: false, state: next, events, error: 'That item has already been bought.' };
+  }
+  if (active.arcs < stockEntry.arcCost) {
+    return { ok: false, state: next, events, error: 'Not enough Arcs.' };
+  }
+  const itemDef = content.marketItems.get(itemId);
+  if (!itemDef) {
+    return { ok: false, state: next, events, error: `Unknown market item: ${itemId}` };
+  }
+
+  active.arcs -= stockEntry.arcCost;
+  stockEntry.bought = true;
+  active.usedMarketThisTurn = true;
+  next.stats.marketPurchases += 1;
+
+  const eff = itemDef.effect;
+  if (eff.heal) {
+    healExplorerHealth(active, eff.heal);
+  }
+  if (eff.shield) {
+    active.shield = Math.max(active.shield, eff.shield);
+  }
+  if (eff.speedBonus) {
+    active.tempSpeedBonusThisTurn += eff.speedBonus;
+    active.speedRemaining += eff.speedBonus;
+  }
+  if (eff.grantEarnedCard) {
+    const pool = getAvailableEarnedCardsForExplorer(next, active, content);
+    if (pool.length > 0 && active.earnedCardIds.length < content.config.maxEarnedCards) {
+      const picked = withRng(next, (r) => r.pick(pool));
+      grantEarnedCardToExplorer(next, active, picked.id, content, events, 'Market');
+    } else {
+      addArcs(next, active, content.config.earnedOverflowArcs, content, false);
+    }
+  }
+
+  emitEvent(next, events, 'market_purchase', `${active.name} bought ${stockEntry.name} (${stockEntry.arcCost} Arcs).`, {
+    actorId: active.id,
+    data: { itemId, arcCost: stockEntry.arcCost }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Phase 3.2: Activate an unused Shrine once per game to pick one of the 3 shrine blessings. */
+export function useShrine(
+  state: GameState,
+  explorerId: string,
+  choiceId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
+  }
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) {
+    return { ok: false, state: next, events, error: "It is not this explorer's turn." };
+  }
+  if (active.knockedOut) {
+    return { ok: false, state: next, events, error: 'Knocked-out explorers cannot use a Shrine.' };
+  }
+  const tile = next.tiles[coordKey(active.position)];
+  if (!tile || tile.feature !== 'shrine') {
+    return { ok: false, state: next, events, error: 'Stand on a Shrine tile to claim a blessing.' };
+  }
+  if (tile.shrineUsed) {
+    return { ok: false, state: next, events, error: 'This Shrine has already been used.' };
+  }
+  const choice = content.shrineChoices.get(choiceId);
+  if (!choice) {
+    return { ok: false, state: next, events, error: `Unknown shrine blessing: ${choiceId}` };
+  }
+
+  tile.shrineUsed = true;
+  next.stats.shrinesUsed += 1;
+
+  if (choice.effect.permanentSpeed) {
+    active.baseSpeed += choice.effect.permanentSpeed;
+    active.speedRemaining += choice.effect.permanentSpeed;
+  }
+  if (choice.effect.maxHealth) {
+    active.maxHealth += choice.effect.maxHealth;
+    active.health = Math.min(active.maxHealth, active.health + choice.effect.maxHealth);
+  }
+  if (choice.effect.grantEarnedCard) {
+    const pool = getAvailableEarnedCardsForExplorer(next, active, content);
+    if (pool.length > 0 && active.earnedCardIds.length < content.config.maxEarnedCards) {
+      const picked = withRng(next, (r) => r.pick(pool));
+      grantEarnedCardToExplorer(next, active, picked.id, content, events, 'Shrine');
+    } else {
+      addArcs(next, active, content.config.earnedOverflowArcs, content, false);
+    }
+  }
+
+  emitEvent(next, events, 'shrine_used', `${active.name} claimed Shrine blessing: ${choice.name}.`, {
+    actorId: active.id,
+    data: { choiceId, coord: { ...active.position } }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Phase 3.3: Resolve a pending Relic discovery choice by keeping 1 offered card (the other stays in the pool). */
+export function chooseRelicCard(
+  state: GameState,
+  explorerId: string,
+  chosenCardId: string,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (!next.pendingRelicChoice) {
+    return { ok: false, state: next, events, error: 'No pending Relic choice.' };
+  }
+  if (next.pendingRelicChoice.explorerId !== explorerId) {
+    return { ok: false, state: next, events, error: 'Another explorer must make this Relic choice.' };
+  }
+  if (!next.pendingRelicChoice.cardIds.includes(chosenCardId)) {
+    return { ok: false, state: next, events, error: 'Selected card was not offered.' };
+  }
+  const explorer = next.explorers.find((e) => e.id === explorerId);
+  if (!explorer) {
+    return { ok: false, state: next, events, error: 'Explorer not found.' };
+  }
+
+  next.pendingRelicChoice = null;
+  grantEarnedCardToExplorer(next, explorer, chosenCardId, content, events, 'Relic');
+  emitEvent(next, events, 'relic_choice_picked', `${explorer.name} chose ${content.cards.get(chosenCardId)?.name ?? chosenCardId}.`, {
+    actorId: explorer.id,
+    data: { cardId: chosenCardId }
+  });
   return { ok: true, state: next, events };
 }
 
@@ -1997,6 +2358,24 @@ export function runMonstersTurn(state: GameState, content: ContentBundle = loadC
 function runMonstersTurnInternal(state: GameState, content: ContentBundle, events: GameEvent[]): void {
   if (state.status !== 'active') return;
 
+  for (let i = state.monsters.length - 1; i >= 0; i--) {
+    const monster = state.monsters[i];
+    if (monster.hidden) continue;
+    // Phase 3.4: A creature standing on lava / Ember Tide takes 1 damage at the start of its turn
+    const standTile = state.tiles[coordKey(monster.position)];
+    if (standTile?.feature === 'lava') {
+      monster.health = Math.max(0, monster.health - content.config.emberTideDamage);
+      emitEvent(state, events, 'terrain_effect', `${monster.name} took ${content.config.emberTideDamage} lava damage.`, {
+        actorId: monster.id,
+        data: { damage: content.config.emberTideDamage }
+      });
+      if (monster.health === 0) {
+        state.monsters.splice(i, 1);
+        spawnReplacementMonster(state, monster.position, content);
+      }
+    }
+  }
+
   for (const monster of state.monsters) {
     if (monster.hidden) continue;
     const living = getLivingExplorers(state);
@@ -2172,6 +2551,16 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
 
   const finishing = getActiveExplorer(next);
   if (finishing) {
+    // Phase 2.2: Camp heals any explorer standing on it for 2 Health at the end of their turn (always free)
+    if (!finishing.knockedOut && sameCoord(finishing.position, next.campPosition)) {
+      const campHealed = healExplorerHealth(finishing, content.config.campHealAmount);
+      if (campHealed > 0) {
+        emitEvent(next, events, 'camp_heal', `${finishing.name} recovered +${campHealed} Health by the Campfire.`, {
+          actorId: finishing.id,
+          data: { healed: campHealed }
+        });
+      }
+    }
     finishing.tempSpeedBonusThisTurn = 0;
     finishing.nextBowShotBonusDamage = 0;
   }
@@ -2216,6 +2605,49 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
 
   emitEvent(next, events, 'round_ended', `Round ${next.round} ended.`);
   next.round += 1;
+
+  // Phase 3.1: Refresh Market stock every 3 rounds (Rounds 4, 7, 10, ...)
+  if (next.round - next.marketLastRefreshRound >= content.config.marketRefreshInterval) {
+    next.marketStock = rollMarketStock(next, content);
+    next.marketLastRefreshRound = next.round;
+    emitEvent(next, events, 'market_refreshed', 'The Hollow Market refreshed its stock!', {
+      data: { round: next.round }
+    });
+  }
+
+  // Phase 3.4: Ember Tide — turns warned edge tile to lava every 3 rounds, warns 1 round ahead!
+  const tideInterval = content.config.emberTideInterval;
+  if (next.emberTideWarningCoord && next.round % tideInterval === 0) {
+    const t = next.tiles[coordKey(next.emberTideWarningCoord)];
+    if (t) {
+      t.feature = 'lava';
+      t.surface = 'magma_seam';
+      t.isEmberTideLava = true;
+      t.revealed = true;
+      emitEvent(next, events, 'ember_tide_strike', 'The Ember Tide struck an edge tile, turning it to lava!', {
+        data: { coord: { ...next.emberTideWarningCoord } }
+      });
+    }
+    next.emberTideWarningCoord = null;
+  }
+  if ((next.round + 1) % tideInterval === 0) {
+    const edgeCandidates = Object.values(next.tiles).filter(
+      (t) =>
+        (t.x === 0 || t.x === next.width - 1 || t.y === 0 || t.y === next.height - 1) &&
+        !t.isCamp &&
+        !t.isBeastLair &&
+        t.feature !== 'market' &&
+        t.feature !== 'lava'
+    );
+    if (edgeCandidates.length > 0) {
+      const picked = withRng(next, (r) => r.pick(edgeCandidates));
+      next.emberTideWarningCoord = { x: picked.x, y: picked.y };
+      picked.revealed = true;
+      emitEvent(next, events, 'ember_tide_warning', 'Ember Tide warning: an edge tile will turn to lava next round!', {
+        data: { coord: { x: picked.x, y: picked.y } }
+      });
+    }
+  }
 
   const firstLiving = next.explorers.findIndex((e) => !e.knockedOut);
   if (firstLiving < 0) {

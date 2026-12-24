@@ -1,4 +1,4 @@
-// Loads and validates all /content/*.json files (including map templates, objectives, and unlocks).
+// Loads and validates all /content/*.json files (including map templates, objectives, unlocks, market, shrines).
 
 import configJson from '../../../content/config.json' with { type: 'json' };
 import biomesJson from '../../../content/biomes.json' with { type: 'json' };
@@ -11,6 +11,8 @@ import beastJson from '../../../content/beast.json' with { type: 'json' };
 import mapTemplatesJson from '../../../content/maps/templates.json' with { type: 'json' };
 import objectivesJson from '../../../content/objectives.json' with { type: 'json' };
 import unlocksJson from '../../../content/unlocks.json' with { type: 'json' };
+import marketJson from '../../../content/market.json' with { type: 'json' };
+import shrinesJson from '../../../content/shrines.json' with { type: 'json' };
 import { validateAndBuildContent } from './schema.js';
 import type { ContentBundle } from './types.js';
 
@@ -29,7 +31,9 @@ export function loadContent(): ContentBundle {
       beast: beastJson,
       mapTemplates: mapTemplatesJson,
       objectives: objectivesJson,
-      unlocks: unlocksJson
+      unlocks: unlocksJson,
+      market: marketJson,
+      shrines: shrinesJson
     });
   }
   return cachedBundle;

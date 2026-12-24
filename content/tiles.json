@@ -97,6 +97,14 @@
     {
       "id": "relic_site",
       "name": "Spiral Relic Site"
+    },
+    {
+      "id": "market",
+      "name": "Hollow Market"
+    },
+    {
+      "id": "shrine",
+      "name": "Ancient Shrine"
     }
   ],
   "crossings": [

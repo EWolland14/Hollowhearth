@@ -1516,6 +1516,187 @@ body,
   border: 1.5px solid #efd087;
 }
 
+.action-btn.rest-btn {
+  background: linear-gradient(180deg, #254032 0%, #16291f 100%);
+  color: #dff7e6;
+  border: 1.5px solid #5ea874;
+}
+
+.action-btn.rest-btn.is-disabled {
+  opacity: 0.48;
+  filter: saturate(0.45);
+}
+
+.action-btn.market-btn {
+  background: linear-gradient(180deg, #4b321d 0%, #2b1b10 100%);
+  color: var(--gold-bright);
+  border: 1.5px solid var(--gold-main);
+}
+
+.action-btn.shrine-btn {
+  background: linear-gradient(180deg, #1d3e44 0%, #12272c 100%);
+  color: #aef7ee;
+  border: 1.5px solid var(--teal-accent);
+}
+
+.tide-warning-pill {
+  pointer-events: auto;
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(72, 24, 14, 0.96) 0%, rgba(42, 13, 8, 0.97) 100%);
+  border: 1.5px solid #ff6b2b;
+  color: #ffd8c2;
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+}
+
+.feature-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(10, 8, 7, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.feature-modal-panel {
+  width: min(640px, 94vw);
+  background: linear-gradient(180deg, #1e222d 0%, #13161e 100%);
+  border: 2px solid var(--gold-main);
+  border-radius: 10px;
+  padding: 20px 24px;
+  box-shadow: 0 22px 50px rgba(0, 0, 0, 0.8);
+}
+
+.feature-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.feature-modal-title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  letter-spacing: 0.06em;
+}
+
+.feature-modal-sub {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  margin-top: 3px;
+}
+
+.market-grid,
+.shrine-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.market-item-card,
+.shrine-choice-card {
+  background: linear-gradient(180deg, #272c38 0%, #191c25 100%);
+  border: 1.5px solid var(--bronze-border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  color: var(--ink-light);
+}
+
+.market-item-card.is-bought {
+  opacity: 0.56;
+  border-color: #555b66;
+}
+
+.market-item-card.is-unaffordable .market-item-price {
+  color: #f0826c;
+}
+
+.market-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.market-item-name,
+.shrine-choice-name {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.market-item-price {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--arcs-color);
+}
+
+.market-item-desc,
+.shrine-choice-desc {
+  font-size: 12px;
+  color: var(--ink-light);
+  line-height: 1.38;
+}
+
+.market-bought-badge {
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  padding: 5px;
+  border-radius: 4px;
+  background: rgba(15, 17, 22, 0.72);
+  border: 1px solid rgba(141, 107, 56, 0.35);
+}
+
+.shrine-choice-card {
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.shrine-choice-card:hover {
+  border-color: var(--teal-accent);
+  transform: translateY(-3px);
+}
+
+.relic-modal-panel {
+  width: min(480px, 94vw);
+}
+
+.relic-choice-row {
+  display: flex;
+  justify-content: center;
+  gap: 20px;
+  padding: 8px 0 4px;
+}
+
+.relic-pick-card {
+  margin-left: 0 !important;
+  width: 176px !important;
+  min-height: 230px !important;
+}
+
 /* ===========================
    LOG DRAWER, TOOLTIP, TOAST & END MODAL
    =========================== */

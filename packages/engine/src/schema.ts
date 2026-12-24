@@ -12,10 +12,12 @@ import type {
   GameConfig,
   HeightLevel,
   MapTemplateDef,
+  MarketItemDef,
   MonsterDef,
   ObjectiveDef,
   ObjectiveId,
   ObstacleDef,
+  ShrineChoiceDef,
   TileFeatureDef,
   UnlockDef
 } from './types.js';
@@ -98,6 +100,8 @@ export interface RawContentInput {
   mapTemplates: unknown;
   objectives: unknown;
   unlocks: unknown;
+  market?: unknown;
+  shrines?: unknown;
 }
 
 export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
@@ -126,6 +130,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
   const earnedOverflowArcs = assertInt(cfg, 'earnedOverflowArcs', 'config.json', 1);
   const startingMonstersCount = assertInt(cfg, 'startingMonstersCount', 'config.json', 0);
   const startingMonsterMaxDistanceFromCamp = assertInt(cfg, 'startingMonsterMaxDistanceFromCamp', 'config.json', 1);
+  const maxMonstersOnMap = typeof cfg.maxMonstersOnMap === 'number' ? assertInt(cfg, 'maxMonstersOnMap', 'config.json', 1) : 4;
   const hiddenMonstersCount = assertInt(cfg, 'hiddenMonstersCount', 'config.json', 0);
   const monsterArcDropChance = cfg.monsterArcDropChance;
   if (typeof monsterArcDropChance !== 'number' || Number.isNaN(monsterArcDropChance) || monsterArcDropChance < 0 || monsterArcDropChance > 1) {
@@ -136,6 +141,16 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
   const formationBonusDamage = assertInt(cfg, 'formationBonusDamage', 'config.json', 1);
   const crackedTileMoveCost = assertInt(cfg, 'crackedTileMoveCost', 'config.json', 1);
   const highGroundRevealBonus = assertInt(cfg, 'highGroundRevealBonus', 'config.json', 0);
+  const restArcCost = typeof cfg.restArcCost === 'number' ? assertInt(cfg, 'restArcCost', 'config.json', 1) : 2;
+  const restHealAmount = typeof cfg.restHealAmount === 'number' ? assertInt(cfg, 'restHealAmount', 'config.json', 1) : 2;
+  const campHealAmount = typeof cfg.campHealAmount === 'number' ? assertInt(cfg, 'campHealAmount', 'config.json', 1) : 2;
+  const marketMinDistanceFromCamp = typeof cfg.marketMinDistanceFromCamp === 'number' ? assertInt(cfg, 'marketMinDistanceFromCamp', 'config.json', 1) : 3;
+  const marketStockSize = typeof cfg.marketStockSize === 'number' ? assertInt(cfg, 'marketStockSize', 'config.json', 1) : 3;
+  const marketRefreshInterval = typeof cfg.marketRefreshInterval === 'number' ? assertInt(cfg, 'marketRefreshInterval', 'config.json', 1) : 3;
+  const shrinesCount = typeof cfg.shrinesCount === 'number' ? assertInt(cfg, 'shrinesCount', 'config.json', 1) : 2;
+  const relicChoiceCount = typeof cfg.relicChoiceCount === 'number' ? assertInt(cfg, 'relicChoiceCount', 'config.json', 1) : 2;
+  const emberTideInterval = typeof cfg.emberTideInterval === 'number' ? assertInt(cfg, 'emberTideInterval', 'config.json', 1) : 3;
+  const emberTideDamage = typeof cfg.emberTideDamage === 'number' ? assertInt(cfg, 'emberTideDamage', 'config.json', 1) : 1;
   const basicStrikeDamage = assertInt(cfg, 'basicStrikeDamage', 'config.json', 1);
   const basicStrikeRange = assertInt(cfg, 'basicStrikeRange', 'config.json', 1);
   const reviveHealth = assertInt(cfg, 'reviveHealth', 'config.json', 1);
@@ -167,6 +182,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     earnedOverflowArcs,
     startingMonstersCount,
     startingMonsterMaxDistanceFromCamp,
+    maxMonstersOnMap,
     hiddenMonstersCount,
     monsterArcDropChance,
     monsterArcDropAmount,
@@ -174,6 +190,16 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     formationBonusDamage,
     crackedTileMoveCost,
     highGroundRevealBonus,
+    restArcCost,
+    restHealAmount,
+    campHealAmount,
+    marketMinDistanceFromCamp,
+    marketStockSize,
+    marketRefreshInterval,
+    shrinesCount,
+    relicChoiceCount,
+    emberTideInterval,
+    emberTideDamage,
     basicStrikeDamage,
     basicStrikeRange,
     reviveHealth,
@@ -362,8 +388,8 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
 
   const reusableCards = cardList.filter((c) => c.category === 'reusable');
   const earnedCards = cardList.filter((c) => c.category === 'earned');
-  if (reusableCards.length !== 12) {
-    throw new Error(`cards.json: requires exactly 12 reusable explorer cards (got ${reusableCards.length})`);
+  if (reusableCards.length < 12) {
+    throw new Error(`cards.json: requires at least 12 reusable explorer cards (got ${reusableCards.length})`);
   }
   if (earnedCards.length < 13) {
     throw new Error(`cards.json: requires at least 13 earned pool cards (got ${earnedCards.length})`);
@@ -382,8 +408,8 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     const id = assertNonEmptyString(item, 'id', ctx);
     if (explorers.has(id)) throw new Error(`${ctx}: duplicate explorer id "${id}"`);
     const reusableCardIds = assertStringArray(item, 'reusableCardIds', ctx, reusableCardsPerExplorer);
-    if (reusableCardIds.length !== reusableCardsPerExplorer) {
-      throw new Error(`${ctx}: must have exactly ${reusableCardsPerExplorer} reusableCardIds`);
+    if (reusableCardIds.length < reusableCardsPerExplorer || reusableCardIds.length > 3) {
+      throw new Error(`${ctx}: must have between ${reusableCardsPerExplorer} and 3 reusableCardIds`);
     }
     for (const cid of reusableCardIds) {
       const cDef = cards.get(cid);
@@ -400,7 +426,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       maxHealth: assertInt(item, 'maxHealth', ctx, 1),
       speed: assertInt(item, 'speed', ctx, 1),
       startingArcs: assertInt(item, 'startingArcs', ctx, 0),
-      reusableCardIds: [reusableCardIds[0], reusableCardIds[1]],
+      reusableCardIds: reusableCardIds.slice(),
       passiveId: typeof item.passiveId === 'string' ? item.passiveId : null,
       passiveName: typeof item.passiveName === 'string' ? item.passiveName : undefined,
       passiveDescription: typeof item.passiveDescription === 'string' ? item.passiveDescription : undefined,
@@ -606,6 +632,49 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     unlockList.push(def);
   }
 
+  // 12. Validate market.json
+  const marketItems = new Map<string, MarketItemDef>();
+  const marketItemList: MarketItemDef[] = [];
+  const rawMarket = Array.isArray(raw.market) ? raw.market : [];
+  for (let i = 0; i < rawMarket.length; i++) {
+    const item = rawMarket[i];
+    const ctx = `market.json[${i}]`;
+    if (!isRecord(item)) throw new Error(`${ctx}: must be an object`);
+    const id = assertNonEmptyString(item, 'id', ctx);
+    if (marketItems.has(id)) throw new Error(`${ctx}: duplicate market item "${id}"`);
+    if (!isRecord(item.effect)) throw new Error(`${ctx}: effect must be an object`);
+    const def: MarketItemDef = {
+      id,
+      name: assertNonEmptyString(item, 'name', ctx),
+      arcCost: assertInt(item, 'arcCost', ctx, 0),
+      effect: item.effect as MarketItemDef['effect'],
+      description: assertNonEmptyString(item, 'description', ctx)
+    };
+    marketItems.set(id, def);
+    marketItemList.push(def);
+  }
+
+  // 13. Validate shrines.json
+  const shrineChoices = new Map<string, ShrineChoiceDef>();
+  const shrineChoiceList: ShrineChoiceDef[] = [];
+  const rawShrines = Array.isArray(raw.shrines) ? raw.shrines : [];
+  for (let i = 0; i < rawShrines.length; i++) {
+    const item = rawShrines[i];
+    const ctx = `shrines.json[${i}]`;
+    if (!isRecord(item)) throw new Error(`${ctx}: must be an object`);
+    const id = assertNonEmptyString(item, 'id', ctx);
+    if (shrineChoices.has(id)) throw new Error(`${ctx}: duplicate shrine choice "${id}"`);
+    if (!isRecord(item.effect)) throw new Error(`${ctx}: effect must be an object`);
+    const def: ShrineChoiceDef = {
+      id,
+      name: assertNonEmptyString(item, 'name', ctx),
+      effect: item.effect as ShrineChoiceDef['effect'],
+      description: assertNonEmptyString(item, 'description', ctx)
+    };
+    shrineChoices.set(id, def);
+    shrineChoiceList.push(def);
+  }
+
   return {
     config,
     biomes,
@@ -620,6 +689,8 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     mapTemplates,
     objectives,
     unlocks,
+    marketItems,
+    shrineChoices,
     lists: {
       biomes: biomeList,
       obstacles: obstacleList,
@@ -631,7 +702,9 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       reusableCards,
       earnedCards,
       objectives: objectiveList,
-      unlocks: unlockList
+      unlocks: unlockList,
+      marketItems: marketItemList,
+      shrineChoices: shrineChoiceList
     }
   };
 }

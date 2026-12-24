@@ -3,12 +3,16 @@
 
 import {
   basicStrike,
+  buyMarketItem,
+  chooseRelicCard,
   createGame,
   endTurn,
   getActiveExplorer,
   loadContent,
   moveExplorerAlongPath,
   playCard,
+  restExplorer,
+  useShrine,
   type ActionResult,
   type ActionTarget,
   type ContentBundle,
@@ -299,6 +303,10 @@ export class RoomManager {
       | { kind: 'move'; coord: Coord }
       | { kind: 'play_card'; cardInstanceId: string; target?: ActionTarget }
       | { kind: 'basic_attack'; target: ActionTarget }
+      | { kind: 'rest' }
+      | { kind: 'buy_market'; itemId: string }
+      | { kind: 'use_shrine'; choiceId: string }
+      | { kind: 'choose_relic'; cardId: string }
       | { kind: 'end_turn' }
   ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
     const room = this.rooms.get(code.trim().toUpperCase());
@@ -317,6 +325,18 @@ export class RoomManager {
         break;
       case 'basic_attack':
         res = basicStrike(auth.state, auth.explorerId, action.target, this.content);
+        break;
+      case 'rest':
+        res = restExplorer(auth.state, auth.explorerId, this.content);
+        break;
+      case 'buy_market':
+        res = buyMarketItem(auth.state, auth.explorerId, action.itemId, this.content);
+        break;
+      case 'use_shrine':
+        res = useShrine(auth.state, auth.explorerId, action.choiceId, this.content);
+        break;
+      case 'choose_relic':
+        res = chooseRelicCard(auth.state, auth.explorerId, action.cardId, this.content);
         break;
       case 'end_turn':
         res = endTurn(auth.state, this.content);

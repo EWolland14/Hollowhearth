@@ -8,6 +8,8 @@
 import Phaser from 'phaser';
 import {
   basicStrike,
+  buyMarketItem,
+  chooseRelicCard,
   computeRunScore,
   computeWinUnlock,
   coordKey,
@@ -17,8 +19,11 @@ import {
   getReachableTiles,
   getValidCardTargets,
   loadContent,
+  manhattanDistance,
   moveExplorerAlongPath,
   playCard,
+  restExplorer,
+  useShrine,
   type ActionTarget,
   type CardDef,
   type ContentBundle,
@@ -298,6 +303,15 @@ function renderCardArtSvg(cardId: string): string {
         <path d="M70 16 V56 M70 30 L56 38 M70 38 L84 46" stroke="#dffad8" stroke-width="2" stroke-linecap="round"/>
         <circle cx="52" cy="22" r="2.5" fill="#f3dc92"/><circle cx="92" cy="24" r="2.5" fill="#f3dc92"/>
       </svg>`;
+    case 'thornbark_strike':
+      return `<svg viewBox="0 0 140 72" xmlns="http://www.w3.org/2000/svg">
+        <defs><radialGradient id="bg-tbs" cx="52%" cy="48%" r="62%"><stop offset="0%" stop-color="#2d4c24"/><stop offset="100%" stop-color="#101a0e"/></radialGradient></defs>
+        <rect width="140" height="72" fill="url(#bg-tbs)"/>
+        <path d="M20 52 Q68 8 120 34" stroke="#8ad96c" stroke-width="5" fill="none" stroke-linecap="round" opacity="0.42"/>
+        <path d="M26 60 L92 16 L108 14 L100 28 L38 64 Z" fill="#6b4a2b" stroke="#22170d" stroke-width="2"/>
+        <path d="M46 46 L52 34 M64 34 L72 22 M80 24 L92 16 M62 46 L76 44 M80 34 L94 34" stroke="#9be874" stroke-width="2.6" stroke-linecap="round"/>
+        <circle cx="104" cy="18" r="4" fill="#f2d884"/>
+      </svg>`;
     case 'stone_strike':
       return `<svg viewBox="0 0 140 72" xmlns="http://www.w3.org/2000/svg">
         <defs><radialGradient id="bg-sts" cx="50%" cy="48%" r="60%"><stop offset="0%" stop-color="#4e4434"/><stop offset="100%" stop-color="#171410"/></radialGradient></defs>
@@ -395,6 +409,8 @@ function buildCardStats(card: CardDef): DisplayCardItem['stats'] {
   if (card.effect.damage) {
     const hits = card.effect.hits && card.effect.hits > 1 ? `x${card.effect.hits}` : '';
     stats.push({ icon: 'sword', label: `${card.effect.damage}${hits}` });
+  } else if (card.effect.bonusAdjacentDamage) {
+    stats.push({ icon: 'sword', label: `${card.effect.bonusAdjacentDamage}` });
   }
   if (card.range > 0) {
     stats.push({ icon: 'range', label: `${card.range}` });
@@ -444,6 +460,8 @@ class HollowhearthApp {
   private mode: BoardInteractionMode = { kind: 'move' };
   private inspectedExplorerId: string | null = null;
   private logOpen = false;
+  private marketOpen = false;
+  private shrineOpen = false;
   private reducedMotion = false;
   private seed: string;
   private seedWasSpecified = false;
@@ -732,6 +750,14 @@ class HollowhearthApp {
         if (coord) this.boardScene.playNoiseRing(coord);
       } else if (ev.type === 'arcs_full') {
         this.showToast('Arcs full', 'info');
+      } else if (ev.type === 'explorer_rested' || ev.type === 'camp_heal') {
+        this.showToast(ev.message, 'success');
+      } else if (ev.type === 'market_purchase' || ev.type === 'shrine_used' || ev.type === 'relic_choice_picked') {
+        this.showToast(ev.message, 'success');
+      } else if (ev.type === 'ember_tide_warning') {
+        this.showToast('Ember Tide warning: an edge tile turns to lava next round!', 'info');
+      } else if (ev.type === 'ember_tide_strike') {
+        this.showToast('Ember Tide struck an edge tile!', 'error');
       } else if (ev.type === 'objective_completed') {
         this.showToast('Objective complete (+1 Arc)', 'success');
       } else if (ev.type === 'beast_awakened') {
@@ -805,6 +831,10 @@ class HollowhearthApp {
       | { kind: 'move'; coord: Coord }
       | { kind: 'play_card'; cardInstanceId: string; target?: ActionTarget }
       | { kind: 'basic_attack'; target: ActionTarget }
+      | { kind: 'rest' }
+      | { kind: 'buy_market'; itemId: string }
+      | { kind: 'use_shrine'; choiceId: string }
+      | { kind: 'choose_relic'; cardId: string }
       | { kind: 'end_turn' }
   ): void {
     if (!this.isSinglePlayer && this.room && this.wsConnected) {
@@ -828,9 +858,46 @@ class HollowhearthApp {
 
     if (action.kind === 'move') {
       const res = moveExplorerAlongPath(this.state, active.id, action.coord, this.content);
-      if (!res.ok) return this.showToast(res.error ?? 'Cannot move there.');
+      if (!res.ok) return this.showToast(res.error ?? 'Not enough Speed.');
       this.state = res.state;
+      const movedExp = getActiveExplorer(this.state);
+      const stoodTile = this.state.tiles[coordKey(movedExp.position)];
+      if (stoodTile?.feature === 'market') this.marketOpen = true;
+      if (stoodTile?.feature === 'shrine' && !stoodTile.shrineUsed) this.shrineOpen = true;
       this.handleRunEndIfNeeded();
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'rest') {
+      const res = restExplorer(this.state, active.id, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Cannot rest right now.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'buy_market') {
+      const res = buyMarketItem(this.state, active.id, action.itemId, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Purchase failed.');
+      this.state = res.state;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'use_shrine') {
+      const res = useShrine(this.state, active.id, action.choiceId, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Shrine failed.');
+      this.state = res.state;
+      this.shrineOpen = false;
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
+    if (action.kind === 'choose_relic') {
+      const res = chooseRelicCard(this.state, active.id, action.cardId, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Relic choice failed.');
+      this.state = res.state;
       this.syncAll();
       this.processEventFeedback(prevState, res.events);
       return;
@@ -944,7 +1011,25 @@ class HollowhearthApp {
 
     const reachable = getReachableTiles(this.state, active.id, this.content);
     const info = reachable.get(coordKey(coord));
-    if (!info || info.path.length === 0) return;
+    if (!info || info.path.length === 0) {
+      // Phase 1.3: Show clear rejection toast on unreachable move click
+      if (coord.x !== active.position.x || coord.y !== active.position.y) {
+        const clickedTile = this.state.tiles[coordKey(coord)];
+        if (clickedTile?.feature === 'market' && coord.x === active.position.x && coord.y === active.position.y) {
+          this.marketOpen = true;
+          this.renderGameHud();
+          return;
+        }
+        if (active.speedRemaining <= 0) {
+          this.showToast('Not enough Speed.');
+        } else if (clickedTile?.obstacle && !clickedTile.crossing) {
+          this.showToast('That tile is blocked by an obstacle.');
+        } else {
+          this.showToast('Not enough Speed to reach that tile.');
+        }
+      }
+      return;
+    }
 
     this.dispatchAction({ kind: 'move', coord });
   }
@@ -1533,6 +1618,11 @@ class HollowhearthApp {
       `
       : '';
 
+    // Phase 3.4: Ember Tide Warning pill beside/under Round Objective
+    const tideBannerHtml = this.state.emberTideWarningCoord
+      ? `<div class="tide-warning-pill" role="alert">EMBER TIDE WARNING: Highlighted edge tile turns to lava next round!</div>`
+      : '';
+
     const beastBannerHtml = this.beastBanner
       ? `
         <div class="beast-banner" id="beast-banner" role="alert">
@@ -1644,6 +1734,24 @@ class HollowhearthApp {
       </div>
     `;
 
+    // Phase 2.1: Rest button next to Move & End Turn (shows Arc cost, dimmed with clear reason when unusable)
+    const enemyAdjForRest =
+      this.state.monsters.some((m) => !m.hidden && manhattanDistance(active.position, m.position) <= 1) ||
+      (this.state.beast.awakened && this.state.beast.health > 0 && manhattanDistance(active.position, this.state.beast.position) <= 1);
+    const restCost = this.content.config.restArcCost;
+    const restDisabledReason = active.usedRestThisTurn
+      ? 'Already rested this turn.'
+      : enemyAdjForRest
+        ? 'Cannot rest while an enemy is adjacent.'
+        : active.arcs < restCost
+          ? 'Not enough Arcs.'
+          : null;
+
+    const onMarket =
+      active.position.x === this.state.marketPosition.x && active.position.y === this.state.marketPosition.y;
+    const activeTile = this.state.tiles[coordKey(active.position)];
+    const onUnusedShrine = activeTile?.feature === 'shrine' && !activeTile.shrineUsed;
+
     const bottomHudHtml = `
       <footer class="bottom-hud">
         <div class="bottom-hud-main">
@@ -1654,13 +1762,139 @@ class HollowhearthApp {
             </div>
           </div>
           <div class="action-buttons">
+            ${onMarket ? `<button type="button" class="action-btn market-btn" id="btn-open-market">MARKET</button>` : ''}
+            ${onUnusedShrine ? `<button type="button" class="action-btn shrine-btn" id="btn-open-shrine">SHRINE</button>` : ''}
             <button type="button" class="action-btn move-btn${this.mode.kind === 'move' ? ' is-active' : ''}" id="btn-move">MOVE (${active.speedRemaining} left)</button>
+            <button
+              type="button"
+              class="action-btn rest-btn${restDisabledReason ? ' is-disabled' : ''}"
+              id="btn-rest"
+              ${restDisabledReason ? `title="${escapeHtml(restDisabledReason)}"` : `title="Spend ${restCost} Arcs to heal ${this.content.config.restHealAmount} Health"`}
+            >REST (${restCost} ARCS)</button>
             <button type="button" class="action-btn end-turn-btn" id="btn-end-turn">END TURN</button>
           </div>
         </div>
         ${legendHtml}
       </footer>
     `;
+
+    // Phase 3.1: Market Modal/Panel
+    const roundsUntilRefresh = Math.max(
+      1,
+      this.content.config.marketRefreshInterval - (this.state.round - this.state.marketLastRefreshRound)
+    );
+    const marketPanelHtml =
+      this.marketOpen && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="market-modal">
+            <div class="feature-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">HOLLOW MARKET</h3>
+                  <div class="feature-modal-sub">Buy 1 item per turn while standing on the Market. Stock refreshes in ${roundsUntilRefresh} round(s).</div>
+                </div>
+                <button type="button" class="log-close-btn" id="btn-close-market">Close</button>
+              </div>
+              <div class="market-grid">
+                ${this.state.marketStock
+                  .map((item) => {
+                    const unaffordable = active.arcs < item.arcCost;
+                    const cantBuy = !onMarket || active.usedMarketThisTurn || item.bought || unaffordable;
+                    return `
+                      <div class="market-item-card ${item.bought ? 'is-bought' : ''} ${unaffordable && !item.bought ? 'is-unaffordable' : ''}">
+                        <div class="market-item-top">
+                          <span class="market-item-name">${escapeHtml(item.name)}</span>
+                          <span class="market-item-price">${iconArcCoin('stat-icon arcs')}<span>${item.arcCost}</span></span>
+                        </div>
+                        <div class="market-item-desc">${escapeHtml(item.description)}</div>
+                        ${
+                          item.bought
+                            ? `<div class="market-bought-badge">BOUGHT</div>`
+                            : `<button type="button" class="sel-btn confirm market-buy-btn" data-buy-item="${escapeHtml(item.itemId)}" ${cantBuy ? 'data-blocked="1"' : ''}>BUY</button>`
+                        }
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    // Phase 3.2: Shrine Blessing Choice Modal
+    const shrineModalHtml =
+      this.shrineOpen && onUnusedShrine && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="shrine-modal">
+            <div class="feature-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">ANCIENT SHRINE</h3>
+                  <div class="feature-modal-sub">Choose one blessing. This Shrine can only be used once per game.</div>
+                </div>
+                <button type="button" class="log-close-btn" id="btn-close-shrine">Later</button>
+              </div>
+              <div class="shrine-grid">
+                ${this.content.lists.shrineChoices
+                  .map(
+                    (ch) => `
+                    <button type="button" class="shrine-choice-card" data-shrine-choice="${escapeHtml(ch.id)}">
+                      <div class="shrine-choice-name">${escapeHtml(ch.name)}</div>
+                      <div class="shrine-choice-desc">${escapeHtml(ch.description)}</div>
+                    </button>
+                  `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    // Phase 3.3: Relic Choice Modal (2 earned cards offered; pick 1, other returns to pool)
+    const relicChoice = this.state.pendingRelicChoice;
+    const relicModalHtml =
+      relicChoice && relicChoice.explorerId === active.id && this.state.status === 'active'
+        ? `
+          <div class="feature-modal-backdrop" id="relic-modal">
+            <div class="feature-modal-panel relic-modal-panel">
+              <div class="feature-modal-header">
+                <div>
+                  <h3 class="feature-modal-title">RELIC DISCOVERY</h3>
+                  <div class="feature-modal-sub">Choose 1 earned card to add to your deck. The other returns to the pool.</div>
+                </div>
+              </div>
+              <div class="relic-choice-row">
+                ${relicChoice.cardIds
+                  .map((cid) => {
+                    const def = this.content.cards.get(cid);
+                    if (!def) return '';
+                    const statsHtml = buildCardStats(def)
+                      .map((s) => `<span class="card-stat-pill">${iconStatMini(s.icon)}<span>${escapeHtml(s.label)}</span></span>`)
+                      .join('');
+                    return `
+                      <button type="button" class="game-card type-earned relic-pick-card" data-pick-relic="${escapeHtml(def.id)}">
+                        <div class="card-cost-gem ${def.arcCost === 0 ? 'is-free' : ''}">
+                          ${iconArcCoin('stat-icon arcs')}
+                          <span class="card-cost-num">${def.arcCost}</span>
+                        </div>
+                        <div class="card-art">${renderCardArtSvg(def.id)}</div>
+                        <div class="card-banner"><div class="card-title">${escapeHtml(def.name)}</div></div>
+                        <div class="card-stats">${statsHtml}</div>
+                        <div class="card-parchment">
+                          <div class="card-desc">${escapeHtml(def.description)}</div>
+                          <div class="card-tag">CHOOSE CARD</div>
+                        </div>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          </div>
+        `
+        : '';
 
     const logDrawerHtml = this.logOpen
       ? `
@@ -1753,12 +1987,16 @@ class HollowhearthApp {
       <div class="top-stack">
         ${topHudHtml}
         ${objectiveBarHtml}
+        ${tideBannerHtml}
         ${beastBannerHtml}
         ${pauseBannerHtml}
       </div>
       ${rotateButtonsHtml}
       ${bottomHudHtml}
       ${logDrawerHtml}
+      ${marketPanelHtml}
+      ${shrineModalHtml}
+      ${relicModalHtml}
       ${endScreenHtml}
     `;
 
@@ -1793,6 +2031,51 @@ class HollowhearthApp {
     this.hudOverlay.querySelector('#btn-move')?.addEventListener('click', () => {
       this.mode = { kind: 'move' };
       this.syncAll();
+    });
+
+    this.hudOverlay.querySelector('#btn-rest')?.addEventListener('click', () => {
+      this.dispatchAction({ kind: 'rest' });
+    });
+
+    this.hudOverlay.querySelector('#btn-open-market')?.addEventListener('click', () => {
+      this.marketOpen = true;
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelector('#btn-close-market')?.addEventListener('click', () => {
+      this.marketOpen = false;
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelectorAll<HTMLElement>('[data-buy-item]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const itemId = el.dataset.buyItem;
+        if (itemId) this.dispatchAction({ kind: 'buy_market', itemId });
+      });
+    });
+
+    this.hudOverlay.querySelector('#btn-open-shrine')?.addEventListener('click', () => {
+      this.shrineOpen = true;
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelector('#btn-close-shrine')?.addEventListener('click', () => {
+      this.shrineOpen = false;
+      this.renderGameHud();
+    });
+
+    this.hudOverlay.querySelectorAll<HTMLElement>('[data-shrine-choice]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const choiceId = el.dataset.shrineChoice;
+        if (choiceId) this.dispatchAction({ kind: 'use_shrine', choiceId });
+      });
+    });
+
+    this.hudOverlay.querySelectorAll<HTMLElement>('[data-pick-relic]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const cardId = el.dataset.pickRelic;
+        if (cardId) this.dispatchAction({ kind: 'choose_relic', cardId });
+      });
     });
 
     this.hudOverlay.querySelector('#btn-end-turn')?.addEventListener('click', () => {

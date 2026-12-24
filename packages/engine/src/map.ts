@@ -553,7 +553,7 @@ function transformTemplateCoord(x: number, y: number, flipX: boolean, flipY: boo
 function buildMapOnce(
   content: ContentBundle,
   rng: SeededRng
-): { tiles: Record<string, TileState>; campPosition: Coord; beastLairPosition: Coord } {
+): { tiles: Record<string, TileState>; campPosition: Coord; marketPosition: Coord; beastLairPosition: Coord } {
   const width = content.config.gridWidth;
   const height = content.config.gridHeight;
   const campPosition: Coord = { ...content.config.campPosition };
@@ -650,6 +650,8 @@ function buildMapOnce(
         revealed: isCamp,
         entered: isCamp,
         cracked: false,
+        shrineUsed: false,
+        isEmberTideLava: false,
         cliffSides: [],
         herbConsumed: false,
         discoveryOutcome: null,
@@ -1020,9 +1022,61 @@ function buildMapOnce(
   lairTile.feature = null;
   lairTile.obstacle = null;
 
+  // Place 1 revealed Market tile between Camp and center of map, at least marketMinDistanceFromCamp (3) from Camp
+  let marketCandidates = Object.values(tiles).filter(
+    (t) =>
+      !t.isCamp &&
+      !t.isBeastLair &&
+      !t.obstacle &&
+      !t.structureId &&
+      !t.crossing &&
+      reachable.has(t.key) &&
+      manhattanDistance(t, campPosition) >= content.config.marketMinDistanceFromCamp &&
+      t.y >= 4 &&
+      t.y <= 8 &&
+      t.x >= 2 &&
+      t.x <= 9
+  );
+  if (marketCandidates.length === 0) {
+    marketCandidates = Object.values(tiles).filter(
+      (t) =>
+        !t.isCamp &&
+        !t.isBeastLair &&
+        !t.obstacle &&
+        reachable.has(t.key) &&
+        manhattanDistance(t, campPosition) >= content.config.marketMinDistanceFromCamp
+    );
+  }
+  const marketTile = rng.pick(marketCandidates);
+  marketTile.feature = 'market';
+  marketTile.revealed = true;
+  marketTile.entered = true;
+  marketTile.discoveryOutcome = null;
+
+  // Place Shrines (2 per map by default, one use each per game)
+  const shrineCandidates = rng.shuffle(
+    Object.values(tiles).filter(
+      (t) =>
+        !t.isCamp &&
+        !t.isBeastLair &&
+        t.key !== marketTile.key &&
+        !t.obstacle &&
+        !t.structureId &&
+        !t.crossing &&
+        !t.feature &&
+        reachable.has(t.key) &&
+        manhattanDistance(t, campPosition) >= 2
+    )
+  );
+  for (const st of shrineCandidates.slice(0, content.config.shrinesCount)) {
+    st.feature = 'shrine';
+    st.shrineUsed = false;
+  }
+
   return {
     tiles,
     campPosition,
+    marketPosition: { x: marketTile.x, y: marketTile.y },
     beastLairPosition: { x: lairTile.x, y: lairTile.y }
   };
 }
@@ -1034,10 +1088,10 @@ function buildMapOnce(
 export function generateMap(
   content: ContentBundle,
   rng: SeededRng
-): { tiles: Record<string, TileState>; campPosition: Coord; beastLairPosition: Coord } {
+): { tiles: Record<string, TileState>; campPosition: Coord; marketPosition: Coord; beastLairPosition: Coord } {
   const width = content.config.gridWidth;
   const height = content.config.gridHeight;
-  let lastAttempt: { tiles: Record<string, TileState>; campPosition: Coord; beastLairPosition: Coord } | null = null;
+  let lastAttempt: { tiles: Record<string, TileState>; campPosition: Coord; marketPosition: Coord; beastLairPosition: Coord } | null = null;
   let lastErrors: string[] = [];
 
   for (let attempt = 0; attempt < 25; attempt++) {

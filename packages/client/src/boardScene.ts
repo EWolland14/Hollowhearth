@@ -177,24 +177,8 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     this.fitCameraToBoard();
 
-    // Pointer interaction (click to move/select/target, drag to pan, wheel to zoom slightly)
-    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      this.isDragging = false;
-      this.dragStart = { x: pointer.x, y: pointer.y };
-      this.camStart = { x: this.cameras.main.scrollX, y: this.cameras.main.scrollY };
-    });
-
+    // Pointer interaction: clicks NEVER move the camera (map stays locked centered on the mat)
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      if (pointer.isDown && Phaser.Math.Distance.Between(pointer.x, pointer.y, this.dragStart.x, this.dragStart.y) > 8) {
-        this.isDragging = true;
-      }
-      if (this.isDragging && pointer.isDown) {
-        const dx = (pointer.x - this.dragStart.x) / this.cameras.main.zoom;
-        const dy = (pointer.y - this.dragStart.y) / this.cameras.main.zoom;
-        this.cameras.main.scrollX = Phaser.Math.Clamp(this.camStart.x - dx, -360, 360);
-        this.cameras.main.scrollY = Phaser.Math.Clamp(this.camStart.y - dy, -220, 260);
-        return;
-      }
       this.handleHover(pointer);
     });
 
@@ -207,17 +191,9 @@ export class IsometricBoardScene extends Phaser.Scene {
     });
 
     this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
-      const wasDrag = this.isDragging;
-      this.isDragging = false;
-      if (!wasDrag && pointer.button === 0) {
+      if (pointer.button === 0) {
         this.handleClick(pointer);
       }
-    });
-
-    this.input.on('wheel', (_p: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => {
-      const nextZoom = Phaser.Math.Clamp(this.cameras.main.zoom - dy * 0.0006, 0.72, 1.45);
-      this.cameras.main.setZoom(nextZoom);
-      this.syncTableBackdropToViewport();
     });
 
     this.scale.on('resize', (gameSize: Phaser.Structs.Size) => {
@@ -1341,6 +1317,77 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.arc(cx - 12, cy + 1, 1.8, 0, Math.PI * 2);
       ctx.arc(cx + 10, cy - 4, 1.8, 0, Math.PI * 2);
       ctx.fill();
+    } else if (tile.feature === 'market') {
+      // Phase 3.1: Golden-canopy Hollow Market stall with glowing lantern
+      const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 26);
+      glow.addColorStop(0, 'rgba(245, 206, 108, 0.48)');
+      glow.addColorStop(1, 'rgba(245, 206, 108, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 2, 26, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Timber counter & posts
+      ctx.fillStyle = '#6c4927';
+      ctx.strokeStyle = '#26180d';
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(cx - 17, cy - 8, 34, 10);
+      ctx.strokeRect(cx - 17, cy - 8, 34, 10);
+      ctx.fillRect(cx - 16, cy - 26, 3, 18);
+      ctx.fillRect(cx + 13, cy - 26, 3, 18);
+
+      // Striped crimson & gold awning roof
+      ctx.fillStyle = '#b4442b';
+      ctx.beginPath();
+      ctx.moveTo(cx - 21, cy - 22);
+      ctx.lineTo(cx, cy - 33);
+      ctx.lineTo(cx + 21, cy - 22);
+      ctx.lineTo(cx + 18, cy - 17);
+      ctx.lineTo(cx - 18, cy - 17);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#f2cc74';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Gold coin emblem on awning peak
+      ctx.fillStyle = '#f6d87e';
+      ctx.beginPath();
+      ctx.arc(cx, cy - 24, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (tile.feature === 'shrine') {
+      // Phase 3.2: Ancient carved Shrine pedestal with teal-gold glow (dims once used)
+      const activeGlow = !tile.shrineUsed;
+      if (activeGlow) {
+        const glow = ctx.createRadialGradient(cx, cy - 8, 2, cx, cy - 8, 26);
+        glow.addColorStop(0, 'rgba(92, 224, 212, 0.52)');
+        glow.addColorStop(1, 'rgba(79, 209, 197, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, 24, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = activeGlow ? '#9aa4aa' : '#575c63';
+      ctx.strokeStyle = '#24282e';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 2, 13, 6.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillRect(cx - 6, cy - 20, 12, 22);
+      ctx.strokeRect(cx - 6, cy - 20, 12, 22);
+      // Glowing crystal crown when unused
+      ctx.fillStyle = activeGlow ? '#6ef0e2' : '#4a525c';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 32);
+      ctx.lineTo(cx + 6, cy - 22);
+      ctx.lineTo(cx, cy - 16);
+      ctx.lineTo(cx - 6, cy - 22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = activeGlow ? '#f5d98a' : '#2c3138';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -1830,6 +1877,11 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
     }
 
+    // Phase 3.4: Ember Tide warning rim on the warned edge tile 1 round before it turns to lava
+    if (state.emberTideWarningCoord) {
+      drawHighlight(state.emberTideWarningCoord, 0xff6b2b, 0.98, 3.4, 0.28);
+    }
+
     if (this.selectedCoord) {
       drawHighlight(this.selectedCoord, 0xe6b95c, 0.95, 2.8, 0.08);
     } else if (this.hoveredCoord) {
@@ -2112,7 +2164,22 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (tile.crossing === 'bridge') lines.push('Bridge: crosses water or chasm.');
       if (tile.feature) {
         const fDef = this.content.features.get(tile.feature);
-        if (fDef) lines.push(`Feature: ${fDef.name}`);
+        if (fDef) {
+          if (tile.feature === 'shrine') {
+            lines.push(`Feature: ${fDef.name} (${tile.shrineUsed ? 'Used' : 'Stand here to choose a blessing'})`);
+          } else if (tile.feature === 'market') {
+            lines.push(`Feature: ${fDef.name} (Stand here to buy 1 item per turn)`);
+          } else {
+            lines.push(`Feature: ${fDef.name}`);
+          }
+        }
+      }
+      if (
+        this.state.emberTideWarningCoord &&
+        this.state.emberTideWarningCoord.x === tile.x &&
+        this.state.emberTideWarningCoord.y === tile.y
+      ) {
+        lines.push('Ember Tide Warning: turns to lava next round!');
       }
       if (tile.obstacle && tile.crossing !== 'bridge') {
         const oDef = this.content.obstacles.get(tile.obstacle);

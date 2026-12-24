@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   basicStrike,
+  buyMarketItem,
   canStepBetweenTiles,
+  chooseRelicCard,
   computeRunScore,
   computeWinUnlock,
   coordKey,
@@ -16,9 +18,11 @@ import {
   moveExplorer,
   playCard,
   resolveDiscovery,
+  restExplorer,
   runBeastTurn,
   runMonstersTurn,
   startTurn,
+  useShrine,
   validateAndBuildContent
 } from './index.js';
 import type { DiscoveryId } from './types.js';
@@ -30,10 +34,12 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(content.lists.biomes.length).toBe(4);
     expect(content.lists.explorers.length).toBe(6);
     expect(content.lists.monsters.length).toBe(8);
-    expect(content.lists.reusableCards.length).toBe(12);
+    expect(content.lists.reusableCards.length).toBe(13);
     expect(content.lists.earnedCards.length).toBe(14);
     expect(content.lists.objectives.length).toBe(5);
     expect(content.lists.unlocks.length).toBe(1);
+    expect(content.lists.marketItems.length).toBe(4);
+    expect(content.lists.shrineChoices.length).toBe(3);
     expect(content.beast.maxHealth).toBe(40);
 
     // Fails when discovery weights do not sum to 100
@@ -215,7 +221,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     };
     const throughMonument = playCard(state, 'aldric', 'b2', { monsterId: 'm1' }, content);
     expect(throughMonument.ok).toBe(true);
-    expect(throughMonument.state.monsters.length).toBe(0); // killed!
+    expect(throughMonument.state.monsters.some((m) => m.id === 'm1')).toBe(false); // killed!
   });
 
   it('Terrain effects: Frost Shield, Lava with/without Shield, Vent Arc gain, Herb heal, Thicket cost, Water/Wall blocking & Bridge crossing', () => {
@@ -399,7 +405,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       ];
       const kill = basicStrike(ds, 'dorvan', { monsterId: 'm_drop' }, content);
       expect(kill.ok).toBe(true);
-      expect(kill.state.monsters.length).toBe(0);
+      expect(kill.state.monsters.some((m) => m.id === 'm_drop')).toBe(false);
       expect(kill.state.explorers[1].arcs).toBe(2); // Ally NEVER gets killer's drop!
       if (kill.state.explorers[0].arcs === 3) dropCount += 1;
       else expect(kill.state.explorers[0].arcs).toBe(2);
@@ -730,20 +736,27 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     let relicsFound = 0;
     let fifthConverted = false;
     for (let i = 0; i < 400 && !fifthConverted; i++) {
-      exp.health = 12;
-      exp.arcs = 2;
+      dState.explorers[0].health = 12;
+      dState.explorers[0].arcs = 2;
       dState.monsters = [];
       const evs: import('./types.js').GameEvent[] = [];
-      resolveDiscovery(dState, exp, tk, content, evs);
+      const curExp = dState.explorers[0];
+      resolveDiscovery(dState, curExp, tk, content, evs);
       if (dState.tiles[tk].discoveryOutcome === 'relic') {
         relicsFound += 1;
         if (relicsFound <= 4) {
-          expect(exp.earnedCardIds.length).toBe(relicsFound);
-          expect(new Set(exp.earnedCardIds).size).toBe(relicsFound); // zero duplicates
-          expect(exp.deck.length).toBe(relicsFound); // earned cards enter draw pile
+          expect(dState.pendingRelicChoice).not.toBeNull();
+          expect(dState.pendingRelicChoice!.cardIds.length).toBe(2);
+          const pickedRes = chooseRelicCard(dState, curExp.id, dState.pendingRelicChoice!.cardIds[0], content);
+          expect(pickedRes.ok).toBe(true);
+          dState.explorers[0] = pickedRes.state.explorers[0];
+          dState.pendingRelicChoice = null;
+          expect(dState.explorers[0].earnedCardIds.length).toBe(relicsFound);
+          expect(new Set(dState.explorers[0].earnedCardIds).size).toBe(relicsFound); // zero duplicates
+          expect(dState.explorers[0].deck.length).toBe(relicsFound); // earned cards enter draw pile
         } else {
-          expect(exp.earnedCardIds.length).toBe(4);
-          expect(exp.arcs).toBe(4); // 2 + 2 overflow Arcs!
+          expect(dState.explorers[0].earnedCardIds.length).toBe(4);
+          expect(dState.explorers[0].arcs).toBe(4); // 2 + 2 overflow Arcs!
           fifthConverted = true;
         }
       }
@@ -1108,5 +1121,130 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     // Single-player targeting always targets the sole explorer
     const spIntents = getMonsterIntents(hit.state, content);
     expect(spIntents[0].targetExplorerId).toBe('dorvan');
+  });
+
+  it('Overhaul Phases 1-3: Brenna solo kit, Kestrel Hunter Mark solo, Rest & Camp, Market, Shrines, Relic Choice, Ember Tide, and Monster Cap <= 4', () => {
+    // 1. Brenna solo kit: Mend self-heals 3, Nature's Grace heals 2 + deals 1 adj dmg, Thornbark Strike deals 2 adj dmg
+    let bState = createGame({ seed: 'oh-brenna-1', explorerIds: ['brenna'], singlePlayer: true, content });
+    expect(bState.explorers[0].hand.map((c) => c.cardId).sort()).toEqual(['mend', 'natures_grace', 'thornbark_strike']);
+    bState.explorers[0].position = { x: 5, y: 5 };
+    bState.explorers[0].health = 7;
+    bState.explorers[0].arcs = 10;
+    bState.monsters = [
+      { id: 'bm1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 4 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const mendId = bState.explorers[0].hand.find((c) => c.cardId === 'mend')!.instanceId;
+    bState = playCard(bState, 'brenna', mendId, { explorerId: 'brenna' }, content).state;
+    expect(bState.explorers[0].health).toBe(10); // self-healed +3 with no ally!
+
+    const ngId = bState.explorers[0].hand.find((c) => c.cardId === 'natures_grace')!.instanceId;
+    bState = playCard(bState, 'brenna', ngId, undefined, content).state;
+    expect(bState.explorers[0].health).toBe(12); // healed +2
+    expect(bState.monsters[0].health).toBe(5); // AND dealt 1 adj damage!
+
+    const tbId = bState.explorers[0].hand.find((c) => c.cardId === 'thornbark_strike')!.instanceId;
+    bState = playCard(bState, 'brenna', tbId, { monsterId: 'bm1' }, content).state;
+    expect(bState.monsters[0].health).toBe(3); // Thornbark Strike dealt 2!
+
+    // Kestrel solo: Hunter's Mark boosts Basic Attack by +2 (total 3 dmg!)
+    let kState = createGame({ seed: 'oh-kestrel-1', explorerIds: ['kestrel'], singlePlayer: true, content });
+    kState.explorers[0].position = { x: 5, y: 5 };
+    kState.explorers[0].arcs = 5;
+    kState.monsters = [
+      { id: 'km1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 4 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const hmId = kState.explorers[0].hand.find((c) => c.cardId === 'hunters_mark')!.instanceId;
+    kState = playCard(kState, 'kestrel', hmId, undefined, content).state;
+    kState = basicStrike(kState, 'kestrel', { monsterId: 'km1' }, content).state;
+    expect(kState.monsters[0].health).toBe(3); // 1 + 2 = 3 dmg!
+
+    // 2. Rest (2 Arcs -> +2 HP, blocked next to enemy, once per turn) & Camp (+2 HP free at end of turn)
+    let hState = createGame({ seed: 'oh-heal-1', explorerIds: ['aldric'], singlePlayer: true, content });
+    hState.explorers[0].health = 6;
+    hState.explorers[0].arcs = 5;
+    hState.monsters = [
+      { id: 'hm1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 10 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const blockedRest = restExplorer(hState, 'aldric', content);
+    expect(blockedRest.ok).toBe(false);
+    expect(blockedRest.error).toContain('enemy is adjacent');
+
+    hState.monsters = [];
+    const okRest = restExplorer(hState, 'aldric', content);
+    expect(okRest.ok).toBe(true);
+    expect(okRest.state.explorers[0].arcs).toBe(3);
+    expect(okRest.state.explorers[0].health).toBe(8);
+    expect(restExplorer(okRest.state, 'aldric', content).ok).toBe(false); // once per turn!
+
+    // End turn on Camp heals +2 for free -> 10 HP
+    const afterCampEnd = endTurn(okRest.state, content);
+    expect(afterCampEnd.state.explorers[0].health).toBe(10);
+
+    // 3. Market: revealed from start, >= 3 from Camp, purchase deducts Arcs & marks bought, refreshes every 3 rounds
+    let mState = createGame({ seed: 'oh-market-1', explorerIds: ['aldric'], singlePlayer: true, content });
+    const mTile = mState.tiles[coordKey(mState.marketPosition)];
+    expect(mTile.feature).toBe('market');
+    expect(mTile.revealed).toBe(true);
+    expect(mTile.isBeastLair).toBe(false);
+    expect(manhattanDistance(mState.marketPosition, mState.campPosition)).toBeGreaterThanOrEqual(3);
+    expect(mState.monsters.some((m) => m.position.x === mTile.x && m.position.y === mTile.y)).toBe(false);
+    expect(mState.marketStock.length).toBe(3);
+
+    mState.explorers[0].position = { ...mState.marketPosition };
+    mState.explorers[0].arcs = 10;
+    const buyItem = mState.marketStock[0];
+    const bought = buyMarketItem(mState, 'aldric', buyItem.itemId, content);
+    expect(bought.ok).toBe(true);
+    expect(bought.state.explorers[0].arcs).toBe(10 - buyItem.arcCost);
+    expect(bought.state.marketStock[0].bought).toBe(true);
+    expect(buyMarketItem(bought.state, 'aldric', mState.marketStock[1].itemId, content).ok).toBe(false); // once per turn!
+
+    // Advance to Round 4 -> Market refreshes!
+    let rState = bought.state;
+    rState.monsters = [];
+    rState = endTurn(rState, content).state; // R2
+    rState = endTurn(rState, content).state; // R3
+    rState = endTurn(rState, content).state; // R4 -> market refreshed!
+    expect(rState.round).toBe(4);
+    expect(rState.marketLastRefreshRound).toBe(4);
+    expect(rState.marketStock.every((s) => !s.bought)).toBe(true);
+
+    // 4. Shrine: one use per game, applies blessing (+2 perm Speed)
+    const shrineTile = Object.values(rState.tiles).find((t) => t.feature === 'shrine' && !t.shrineUsed)!;
+    expect(shrineTile).toBeDefined();
+    rState.explorers[0].position = { x: shrineTile.x, y: shrineTile.y };
+    const prevSpeed = rState.explorers[0].baseSpeed;
+    const shr = useShrine(rState, 'aldric', 'swift_blessing', content);
+    expect(shr.ok).toBe(true);
+    expect(shr.state.explorers[0].baseSpeed).toBe(prevSpeed + 2);
+    expect(shr.state.tiles[shrineTile.key].shrineUsed).toBe(true);
+    expect(useShrine(shr.state, 'aldric', 'vitality_blessing', content).ok).toBe(false); // once per game!
+
+    // 5. Relic Choice: 2 cards offered, 1 kept, 1 stays in pool
+    let rcState = createGame({ seed: 'oh-relic-1', explorerIds: ['aldric'], singlePlayer: true, content });
+    rcState.pendingRelicChoice = { explorerId: 'aldric', cardIds: ['heavy_strike', 'bow_shot'] };
+    const picked = chooseRelicCard(rcState, 'aldric', 'heavy_strike', content);
+    expect(picked.ok).toBe(true);
+    expect(picked.state.pendingRelicChoice).toBeNull();
+    expect(picked.state.explorers[0].earnedCardIds).toEqual(['heavy_strike']);
+    expect(picked.state.explorers[0].earnedCardIds).not.toContain('bow_shot');
+
+    // 6. Ember Tide: warns on Round 2, turns warned edge tile to lava on Round 3, deals 1 dmg to standing monster
+    let tideState = createGame({ seed: 'oh-tide-1', explorerIds: ['aldric'], singlePlayer: true, content });
+    tideState.monsters = [];
+    expect(tideState.emberTideWarningCoord).toBeNull();
+    tideState = endTurn(tideState, content).state; // Round 2 -> warns!
+    expect(tideState.round).toBe(2);
+    expect(tideState.emberTideWarningCoord).not.toBeNull();
+    const warned = { ...tideState.emberTideWarningCoord! };
+    tideState = endTurn(tideState, content).state; // Round 3 -> turns to lava!
+    expect(tideState.round).toBe(3);
+    expect(tideState.tiles[coordKey(warned)].feature).toBe('lava');
+    expect(tideState.tiles[coordKey(warned)].isEmberTideLava).toBe(true);
+
+    // 7. Monster cap: never > 4 on the map at once
+    const capState = createGame({ seed: 'oh-cap-1', explorerIds: ['aldric'], singlePlayer: true, content });
+    expect(capState.monsters.length).toBeLessThanOrEqual(4);
+    expect(capState.monsters.filter((m) => !m.hidden).length).toBe(2);
   });
 });

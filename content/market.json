@@ -1,0 +1,38 @@
+[
+  {
+    "id": "healing_draught",
+    "name": "Healing Draught",
+    "arcCost": 3,
+    "effect": {
+      "heal": 4
+    },
+    "description": "Restore 4 Health immediately."
+  },
+  {
+    "id": "shield_charm",
+    "name": "Shield Charm",
+    "arcCost": 2,
+    "effect": {
+      "shield": 3
+    },
+    "description": "Gain 3 Shield until your next turn."
+  },
+  {
+    "id": "earned_card",
+    "name": "Earned Card",
+    "arcCost": 4,
+    "effect": {
+      "grantEarnedCard": true
+    },
+    "description": "Draw 1 card from the shared earned pool."
+  },
+  {
+    "id": "speed_tonic_item",
+    "name": "Speed Tonic",
+    "arcCost": 1,
+    "effect": {
+      "speedBonus": 1
+    },
+    "description": "Gain +1 Speed for this turn."
+  }
+]

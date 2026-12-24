@@ -28,12 +28,14 @@ try {
     beast: readJson('beast.json'),
     mapTemplates: readJson('maps/templates.json'),
     objectives: readJson('objectives.json'),
-    unlocks: readJson('unlocks.json')
+    unlocks: readJson('unlocks.json'),
+    market: readJson('market.json'),
+    shrines: readJson('shrines.json')
   });
   let templateCount = 0;
   for (const list of bundle.mapTemplates.values()) templateCount += list.length;
   console.log(
-    `[validate:content] OK - ${bundle.lists.biomes.length} biomes, ${templateCount} map templates, ${bundle.lists.explorers.length} explorers, ${bundle.lists.monsters.length} monsters, ${bundle.lists.cards.length} cards (${bundle.lists.reusableCards.length} reusable, ${bundle.lists.earnedCards.length} earned), ${bundle.lists.objectives.length} objectives, ${bundle.lists.unlocks.length} unlocks, beast="${bundle.beast.name}".`
+    `[validate:content] OK - ${bundle.lists.biomes.length} biomes, ${templateCount} map templates, ${bundle.lists.explorers.length} explorers, ${bundle.lists.monsters.length} monsters, ${bundle.lists.cards.length} cards (${bundle.lists.reusableCards.length} reusable, ${bundle.lists.earnedCards.length} earned), ${bundle.lists.objectives.length} objectives, ${bundle.lists.unlocks.length} unlocks, ${bundle.lists.marketItems.length} market items, ${bundle.lists.shrineChoices.length} shrine choices, beast="${bundle.beast.name}".`
   );
 } catch (err) {
   console.error('[validate:content] FAILED:', err instanceof Error ? err.message : String(err));

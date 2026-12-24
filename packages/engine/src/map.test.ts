@@ -44,13 +44,13 @@ describe('Hollowhearth 12x12 Seeded Map Generator & Starting Monster Tests', () 
       expect(Math.max(...allTiles.map((t) => t.x))).toBe(11);
       expect(Math.max(...allTiles.map((t) => t.y))).toBe(11);
 
-      // 2. Fixed Camp on bottom edge (5, 11), revealed; all other 143 tiles start face-down
+      // 2. Fixed Camp on bottom edge (5, 11) + Market tile revealed at start; all other 142 tiles start face-down
       expect(campPosition).toEqual({ x: 5, y: 11 });
       const campTile = tiles[coordKey(campPosition)];
       expect(campTile.isCamp).toBe(true);
       expect(campTile.revealed).toBe(true);
       expect(campTile.obstacle).toBeNull();
-      expect(allTiles.filter((t) => !t.revealed).length).toBe(143);
+      expect(allTiles.filter((t) => !t.revealed).length).toBe(142);
 
       // 3. All 4 biomes exist, are single 4-connected regions, and show all 4 surface types
       for (const bId of biomeIds) {
