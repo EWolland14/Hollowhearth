@@ -8,8 +8,8 @@ import { validateAndBuildContent } from './schema.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const contentDir = path.resolve(here, '../../../content');
 
-function readJson(filename: string): unknown {
-  const fullPath = path.join(contentDir, filename);
+function readJson(relPath: string): unknown {
+  const fullPath = path.join(contentDir, relPath);
   if (!fs.existsSync(fullPath)) {
     throw new Error(`Missing required content file: ${fullPath}`);
   }
@@ -25,10 +25,15 @@ try {
     monsters: readJson('monsters.json'),
     cards: readJson('cards.json'),
     discovery: readJson('discovery.json'),
-    beast: readJson('beast.json')
+    beast: readJson('beast.json'),
+    mapTemplates: readJson('maps/templates.json'),
+    objectives: readJson('objectives.json'),
+    unlocks: readJson('unlocks.json')
   });
+  let templateCount = 0;
+  for (const list of bundle.mapTemplates.values()) templateCount += list.length;
   console.log(
-    `[validate:content] OK - ${bundle.lists.biomes.length} biomes, ${bundle.lists.obstacles.length} obstacles, ${bundle.lists.features.length} features, ${bundle.lists.explorers.length} explorers, ${bundle.lists.monsters.length} monsters, ${bundle.lists.cards.length} cards (${bundle.lists.reusableCards.length} reusable, ${bundle.lists.earnedCards.length} earned), ${bundle.discoveryTable.length} discovery entries, beast="${bundle.beast.name}".`
+    `[validate:content] OK - ${bundle.lists.biomes.length} biomes, ${templateCount} map templates, ${bundle.lists.explorers.length} explorers, ${bundle.lists.monsters.length} monsters, ${bundle.lists.cards.length} cards (${bundle.lists.reusableCards.length} reusable, ${bundle.lists.earnedCards.length} earned), ${bundle.lists.objectives.length} objectives, ${bundle.lists.unlocks.length} unlocks, beast="${bundle.beast.name}".`
   );
 } catch (err) {
   console.error('[validate:content] FAILED:', err instanceof Error ? err.message : String(err));

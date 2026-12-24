@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   basicStrike,
+  canStepBetweenTiles,
+  computeRunScore,
+  computeWinUnlock,
   coordKey,
   createGame,
   endTurn,
   getActiveExplorer,
   getEffectiveDiscoveryTable,
   getExplorerEffectiveSpeed,
+  getMonsterIntents,
   loadContent,
+  manhattanDistance,
   moveExplorer,
   playCard,
   resolveDiscovery,
@@ -26,7 +31,9 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(content.lists.explorers.length).toBe(6);
     expect(content.lists.monsters.length).toBe(8);
     expect(content.lists.reusableCards.length).toBe(12);
-    expect(content.lists.earnedCards.length).toBe(13);
+    expect(content.lists.earnedCards.length).toBe(14);
+    expect(content.lists.objectives.length).toBe(4);
+    expect(content.lists.unlocks.length).toBe(1);
     expect(content.beast.maxHealth).toBe(40);
 
     // Fails when discovery weights do not sum to 100
@@ -359,16 +366,17 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(s1.explorers[0].shield).toBe(2);
     expect(s1.monsters[0].health).toBe(9);
 
-    // Seraphine Twin Strike (2 Arcs: 2x2 = 4 dmg -> 5 HP left)
+    // Seraphine Twin Strike (2 Arcs: 2x2 + 1 Formation = 5 dmg -> 4 HP left)
     s1.activeExplorerIndex = 1;
     s1.explorers[1].arcs = 2;
     s1.explorers[1].hand = [{ instanceId: 'ts', cardId: 'twin_strike' }];
     const tsRes = playCard(s1, 'seraphine', 'ts', { monsterId: 'm1' }, content);
     expect(tsRes.ok).toBe(true);
     s1 = tsRes.state;
-    expect(s1.monsters[0].health).toBe(5);
+    expect(s1.monsters[0].health).toBe(4);
 
-    // Dorvan Stone Strike (2 Arcs: 4 dmg -> 1 HP left AND pushes Brute 1 tile north!)
+    // Dorvan Stone Strike (2 Arcs: 4 dmg + 1 Formation = 5 dmg; give Brute 6 HP so it survives with 1 HP AND gets pushed 1 tile north!)
+    s1.monsters[0].health = 6;
     s1.activeExplorerIndex = 2;
     s1.explorers[2].arcs = 2;
     s1.explorers[2].hand = [{ instanceId: 'ss', cardId: 'stone_strike' }];
@@ -382,6 +390,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     let dropCount = 0;
     for (let i = 0; i < 60; i++) {
       const ds = createGame({ seed: `drop-seed-${i}`, explorerIds: ['dorvan', 'aldric'], content });
+      ds.currentObjective = null;
       const pos = ds.campPosition;
       ds.explorers[0].arcs = 2;
       ds.explorers[1].arcs = 2;
@@ -693,7 +702,8 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     const wbRes = playCard(state, 'seraphine', wb.instanceId, undefined, content);
     expect(wbRes.ok).toBe(true);
     state = wbRes.state;
-    expect(state.monsters.find((m) => m.id === 'm_a')!.health).toBe(4);
+    // m_a was already hit by Kestrel this round -> Formation +1 (6 - 3 = 3); m_b was not -> 6 - 2 = 4
+    expect(state.monsters.find((m) => m.id === 'm_a')!.health).toBe(3);
     expect(state.monsters.find((m) => m.id === 'm_b')!.health).toBe(4);
     expect(state.explorers[2].hand.some((c) => c.cardId === 'whirlwind_blades')).toBe(true);
 
@@ -768,5 +778,291 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     const t3 = startTurn(t2, content).state;
     expect(t3.explorers[0].hand.length).toBe(6);
     expect(t3.explorers[0].discard.length).toBe(1);
+  });
+
+  it('Phase E: Adjacency reveal shows terrain only, high ground reveals +2 farther, and entering triggers discovery once', () => {
+    const state = createGame({ seed: 'phase-e-reveal', explorerIds: ['aldric', 'kestrel'], content });
+    for (let y = 1; y <= 9; y++) {
+      for (let x = 1; x <= 9; x++) {
+        const t = state.tiles[coordKey({ x, y })];
+        t.height = 0;
+        t.obstacle = null;
+        t.crossing = null;
+        t.isBeastLair = false;
+        t.revealed = false;
+        t.entered = false;
+        t.discoveryOutcome = null;
+      }
+    }
+    state.monsters = [];
+    const aldric = state.explorers[0];
+    aldric.position = { x: 4, y: 5 };
+    aldric.speedRemaining = 5;
+    state.tiles[coordKey({ x: 4, y: 5 })].revealed = true;
+    state.tiles[coordKey({ x: 4, y: 5 })].entered = true;
+
+    const m1 = moveExplorer(state, 'aldric', { x: 4, y: 4 }, content);
+    expect(m1.ok).toBe(true);
+    expect(m1.state.tiles[coordKey({ x: 4, y: 4 })].entered).toBe(true);
+    expect(m1.state.tiles[coordKey({ x: 4, y: 4 })].discoveryOutcome).not.toBeNull();
+    expect(m1.state.tiles[coordKey({ x: 4, y: 3 })].revealed).toBe(true);
+    expect(m1.state.tiles[coordKey({ x: 4, y: 3 })].entered).toBe(false);
+    expect(m1.state.tiles[coordKey({ x: 4, y: 3 })].discoveryOutcome).toBeNull();
+    expect(m1.state.tiles[coordKey({ x: 4, y: 2 })].revealed).toBe(false);
+
+    // Moving back onto (4, 4) does NOT trigger discovery a second time
+    const back = moveExplorer(m1.state, 'aldric', { x: 4, y: 5 }, content).state;
+    const reenter = moveExplorer(back, 'aldric', { x: 4, y: 4 }, content);
+    expect(reenter.events.some((e) => e.type === 'discovery')).toBe(false);
+
+    // Standing on high ground (height 2) reveals 2 tiles farther out (radius 3 vs 1)
+    const highState = createGame({ seed: 'phase-e-high-reveal', explorerIds: ['aldric', 'kestrel'], content });
+    for (const t of Object.values(highState.tiles)) {
+      t.height = 0;
+      t.obstacle = null;
+      t.crossing = null;
+      t.isBeastLair = false;
+      t.revealed = false;
+      t.entered = false;
+    }
+    highState.monsters = [];
+    highState.tiles[coordKey({ x: 5, y: 5 })].height = 1;
+    highState.tiles[coordKey({ x: 5, y: 5 })].revealed = true;
+    highState.tiles[coordKey({ x: 5, y: 5 })].entered = true;
+    highState.tiles[coordKey({ x: 5, y: 4 })].height = 2;
+    highState.explorers[0].position = { x: 5, y: 5 };
+    highState.explorers[0].speedRemaining = 5;
+
+    const climbed = moveExplorer(highState, 'aldric', { x: 5, y: 4 }, content);
+    expect(climbed.ok).toBe(true);
+    expect(climbed.state.tiles[coordKey({ x: 5, y: 1 })].revealed).toBe(true);
+    expect(climbed.state.tiles[coordKey({ x: 5, y: 1 })].entered).toBe(false);
+    expect(climbed.state.tiles[coordKey({ x: 5, y: 0 })].revealed).toBe(false);
+  });
+
+  it('Phase E: Noise wakes hidden monsters within 3 tiles only and pulls them toward the noise', () => {
+    const state = createGame({ seed: 'phase-e-noise', explorerIds: ['aldric', 'kestrel'], content });
+    for (const t of Object.values(state.tiles)) {
+      t.height = 0;
+      t.obstacle = null;
+      t.crossing = null;
+    }
+    const aldric = state.explorers[0];
+    aldric.position = { x: 5, y: 5 };
+    aldric.arcs = 8;
+    aldric.hand.push({ instanceId: 'hs_noise', cardId: 'heavy_strike' });
+
+    state.monsters = [
+      { id: 'target_m', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 5, y: 4 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] },
+      { id: 'hid_near', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 8, y: 5 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: true, noiseTarget: null, attackedByThisRound: [] },
+      { id: 'hid_far', defId: 'bone_crawler', name: 'Bone Crawler', biomeId: 'sunken_ruins', position: { x: 9, y: 5 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: true, noiseTarget: null, attackedByThisRound: [] }
+    ];
+
+    const res = playCard(state, 'aldric', 'hs_noise', { monsterId: 'target_m' }, content);
+    expect(res.ok).toBe(true);
+    expect(res.events.some((e) => e.type === 'noise_created')).toBe(true);
+
+    const near = res.state.monsters.find((m) => m.id === 'hid_near')!;
+    const far = res.state.monsters.find((m) => m.id === 'hid_far')!;
+    expect(near.hidden).toBe(false);
+    expect(near.noiseTarget).toEqual({ x: 5, y: 5 });
+    expect(far.hidden).toBe(true);
+    expect(far.noiseTarget).toBeNull();
+
+    res.state.explorers[0].position = { x: 0, y: 0 };
+    res.state.explorers[1].position = { x: 0, y: 0 };
+    const afterMob = runMonstersTurn(res.state, content).state;
+    const movedNear = afterMob.monsters.find((m) => m.id === 'hid_near')!;
+    const stayedFar = afterMob.monsters.find((m) => m.id === 'hid_far')!;
+    expect(manhattanDistance(movedNear.position, { x: 5, y: 5 })).toBe(2);
+    expect(stayedFar.position).toEqual({ x: 9, y: 5 });
+  });
+
+  it('Phase E: Formation grants +1 only when 2 distinct explorers hit the same monster in one round', () => {
+    const state = createGame({ seed: 'phase-e-formation', explorerIds: ['aldric', 'kestrel'], content });
+    for (const t of Object.values(state.tiles)) {
+      t.height = 0;
+      t.obstacle = null;
+    }
+    state.explorers[0].position = { x: 5, y: 5 };
+    state.explorers[0].arcs = 5;
+    state.explorers[1].position = { x: 5, y: 3 };
+    state.monsters = [
+      { id: 'm_form', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 5, y: 4 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+
+    const r1 = basicStrike(state, 'aldric', { monsterId: 'm_form' }, content);
+    expect(r1.events.some((e) => e.type === 'formation_bonus')).toBe(false);
+    expect(r1.state.monsters[0].health).toBe(10);
+
+    const sb = r1.state.explorers[0].hand.find((c) => c.cardId === 'shield_bash')!;
+    const r2 = playCard(r1.state, 'aldric', sb.instanceId, { monsterId: 'm_form' }, content);
+    expect(r2.events.some((e) => e.type === 'formation_bonus')).toBe(false);
+    expect(r2.state.monsters[0].health).toBe(8);
+
+    const kestrelTurn = endTurn(r2.state, content).state;
+    const r3 = basicStrike(kestrelTurn, 'kestrel', { monsterId: 'm_form' }, content);
+    expect(r3.events.some((e) => e.type === 'formation_bonus')).toBe(true);
+    expect(r3.state.monsters[0].health).toBe(6);
+
+    const nextRound = endTurn(r3.state, content).state;
+    expect(nextRound.round).toBe(2);
+    const mon = nextRound.monsters.find((m) => m.id === 'm_form')!;
+    nextRound.explorers[0].position = { x: mon.position.x, y: mon.position.y + 1 };
+    const r4 = basicStrike(nextRound, 'aldric', { monsterId: 'm_form' }, content);
+    expect(r4.events.some((e) => e.type === 'formation_bonus')).toBe(false);
+    expect(r4.state.monsters[0].health).toBe(5);
+  });
+
+  it('Phase E: Monster targeting picks lowest-Health reachable explorer with nearest tiebreak and matching intent', () => {
+    const state = createGame({ seed: 'phase-e-targeting', explorerIds: ['aldric', 'kestrel', 'dorvan'], content });
+    for (const t of Object.values(state.tiles)) {
+      t.height = 0;
+      t.obstacle = null;
+    }
+    state.explorers[0].position = { x: 5, y: 4 };
+    state.explorers[0].health = 10;
+    state.explorers[1].position = { x: 1, y: 1 };
+    state.explorers[2].position = { x: 5, y: 7 };
+    state.explorers[2].health = 4;
+
+    state.monsters = [
+      { id: 'm_tgt', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 5, y: 5 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+
+    const intents = getMonsterIntents(state, content);
+    expect(intents.length).toBe(1);
+    expect(intents[0].targetExplorerId).toBe('dorvan');
+    expect(intents[0].label).toContain('Dorvan');
+
+    const res = runMonstersTurn(state, content);
+    expect(res.state.explorers[2].health).toBe(0);
+    expect(res.state.explorers[0].health).toBe(10);
+
+    // Tiebreak test: Aldric (dist 1, HP 6) vs Dorvan (dist 2, HP 6) -> chooses nearest (Aldric!)
+    state.explorers[0].health = 6;
+    state.explorers[2].health = 6;
+    const tiedIntents = getMonsterIntents(state, content);
+    expect(tiedIntents[0].targetExplorerId).toBe('aldric');
+  });
+
+  it('Phase E: Beast phases crack 3 tiles at 24 HP (cost 2 Speed) and summon 1 biome monster at 12 HP, once each', () => {
+    const state = createGame({ seed: 'phase-e-beast-phases', explorerIds: ['aldric', 'kestrel'], content });
+    for (const t of Object.values(state.tiles)) {
+      t.height = 0;
+      t.obstacle = null;
+      t.crossing = null;
+    }
+    state.monsters = [];
+    state.beast.awakened = true;
+    state.beast.position = { x: 5, y: 5 };
+    state.beast.health = 25;
+    state.tiles[coordKey({ x: 5, y: 5 })].biome = 'lava_depths';
+    state.explorers[0].position = { x: 5, y: 6 };
+    state.explorers[0].arcs = 10;
+    state.explorers[0].hand.push(
+      { instanceId: 'hs_1', cardId: 'heavy_strike' },
+      { instanceId: 'hs_2', cardId: 'heavy_strike' }
+    );
+
+    const p60 = basicStrike(state, 'aldric', { targetBeast: true }, content);
+    expect(p60.state.beast.health).toBe(24);
+    expect(p60.state.beast.phase60Triggered).toBe(true);
+    expect(p60.events.filter((e) => e.type === 'beast_phase' && e.data?.phase === 60).length).toBe(1);
+    const crackedTiles = Object.values(p60.state.tiles).filter((t) => t.cracked);
+    expect(crackedTiles.length).toBe(3);
+    for (const ct of crackedTiles) {
+      expect(manhattanDistance(ct, p60.state.beast.position)).toBeLessThanOrEqual(2);
+    }
+    const sampleCracked = crackedTiles[0];
+    const adjToCracked = p60.state.tiles[coordKey({ x: sampleCracked.x, y: sampleCracked.y === 0 ? 1 : sampleCracked.y - 1 })];
+    const step = canStepBetweenTiles(adjToCracked, sampleCracked, content);
+    expect(step.ok && step.moveCost).toBe(2);
+
+    const midHit = playCard(p60.state, 'aldric', 'hs_1', { targetBeast: true }, content);
+    expect(midHit.events.some((e) => e.type === 'beast_phase')).toBe(false);
+
+    const p30 = playCard(midHit.state, 'aldric', 'hs_2', { targetBeast: true }, content);
+    expect(p30.state.beast.health).toBe(12);
+    expect(p30.state.beast.phase30Triggered).toBe(true);
+    expect(p30.events.filter((e) => e.type === 'beast_phase' && e.data?.phase === 30).length).toBe(1);
+    expect(p30.state.monsters.length).toBe(1);
+    expect(p30.state.monsters[0].biomeId).toBe('lava_depths');
+    expect(manhattanDistance(p30.state.monsters[0].position, p30.state.beast.position)).toBeLessThanOrEqual(2);
+
+    p30.state.explorers[0].usedBasicStrikeThisTurn = false;
+    const after30 = basicStrike(p30.state, 'aldric', { targetBeast: true }, content);
+    expect(after30.events.some((e) => e.type === 'beast_phase')).toBe(false);
+    expect(after30.state.monsters.length).toBe(1);
+  });
+
+  it('Phase E: Objectives never repeat two rounds in a row and completing one grants +1 Arc once; Arcs full event fires at cap 10', () => {
+    let state = createGame({ seed: 'phase-e-objectives', explorerIds: ['aldric', 'kestrel'], content });
+    state.monsters = [];
+
+    let prevObjId = state.currentObjective!.id;
+    for (let r = 0; r < 15; r++) {
+      state = endTurn(state, content).state;
+      state = endTurn(state, content).state;
+      expect(state.currentObjective).not.toBeNull();
+      expect(state.currentObjective!.id).not.toBe(prevObjId);
+      prevObjId = state.currentObjective!.id;
+    }
+
+    state.currentObjective = {
+      id: 'defeat_small_monster',
+      name: 'Hunt the Hollow',
+      description: 'Defeat one small monster.',
+      rewardArcs: 1,
+      completed: false,
+      completedByExplorerId: null
+    };
+    const active = state.explorers[state.activeExplorerIndex];
+    active.position = { x: 5, y: 5 };
+    active.arcs = 3;
+    active.usedBasicStrikeThisTurn = false;
+    state.monsters = [
+      { id: 'obj_m1', defId: 'ember_imp', name: 'Ember Imp', biomeId: 'lava_depths', position: { x: 5, y: 4 }, health: 1, maxHealth: 4, attack: 2, damageTag: 'Fire', slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] },
+      { id: 'obj_m2', defId: 'ember_imp', name: 'Ember Imp', biomeId: 'lava_depths', position: { x: 5, y: 6 }, health: 1, maxHealth: 4, attack: 2, damageTag: 'Fire', slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
+    ];
+    const noDropContent = { ...content, config: { ...content.config, monsterArcDropChance: 0 } };
+    const k1 = basicStrike(state, active.id, { monsterId: 'obj_m1' }, noDropContent);
+    expect(k1.state.currentObjective!.completed).toBe(true);
+    expect(k1.state.stats.objectivesCompleted).toBe(1);
+    expect(k1.state.explorers[k1.state.activeExplorerIndex].arcs).toBe(4);
+    expect(k1.events.some((e) => e.type === 'objective_completed')).toBe(true);
+
+    k1.state.explorers[k1.state.activeExplorerIndex].usedBasicStrikeThisTurn = false;
+    const k2 = basicStrike(k1.state, active.id, { monsterId: 'obj_m2' }, noDropContent);
+    expect(k2.state.stats.objectivesCompleted).toBe(1);
+    expect(k2.state.explorers[k2.state.activeExplorerIndex].arcs).toBe(4);
+    expect(k2.events.some((e) => e.type === 'objective_completed')).toBe(false);
+
+    k2.state.explorers[k2.state.activeExplorerIndex].arcs = 10;
+    const capRes = startTurn(k2.state, content);
+    expect(capRes.state.explorers[capRes.state.activeExplorerIndex].arcs).toBe(10);
+    expect(capRes.events.some((e) => e.type === 'arcs_full')).toBe(true);
+  });
+
+  it('Phase E: Score formula matches Run End summary; Win unlocks exactly 1 item and Loss unlocks nothing', () => {
+    const state = createGame({ seed: 'phase-e-score-unlock', explorerIds: ['aldric', 'kestrel'], content });
+    state.round = 11;
+    state.stats.monstersDefeated = 5;
+    state.stats.relicsFound = 3;
+    state.stats.objectivesCompleted = 4;
+
+    const scoreSummary = computeRunScore(state);
+    expect(scoreSummary.score).toBe(11 + 5 + 3 + 4);
+    expect(scoreSummary.formula).toBe('Score = rounds survived + monsters defeated + relics found + objectives completed');
+
+    state.status = 'lost';
+    expect(computeWinUnlock(state, [], content)).toBeNull();
+
+    state.status = 'won';
+    const unlocked = computeWinUnlock(state, [], content);
+    expect(unlocked).not.toBeNull();
+    expect(unlocked!.id).toBe('unlock_hearth_lantern');
+    expect(unlocked!.cardId).toBe('hearth_lantern');
+    expect(computeWinUnlock(state, ['unlock_hearth_lantern'], content)).toBeNull();
   });
 });

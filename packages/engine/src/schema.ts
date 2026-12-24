@@ -11,9 +11,13 @@ import type {
   ExplorerDef,
   GameConfig,
   HeightLevel,
+  MapTemplateDef,
   MonsterDef,
+  ObjectiveDef,
+  ObjectiveId,
   ObstacleDef,
-  TileFeatureDef
+  TileFeatureDef,
+  UnlockDef
 } from './types.js';
 
 const VALID_BIOME_IDS = new Set<BiomeId>([
@@ -40,6 +44,12 @@ const VALID_DISCOVERY_IDS = new Set([
   'healing_herb',
   'relic',
   'trap'
+]);
+const VALID_OBJECTIVE_IDS = new Set<ObjectiveId>([
+  'defeat_small_monster',
+  'revive_explorer',
+  'reach_relic_site',
+  'reach_beast_lair'
 ]);
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -84,6 +94,9 @@ export interface RawContentInput {
   cards: unknown;
   discovery: unknown;
   beast: unknown;
+  mapTemplates: unknown;
+  objectives: unknown;
+  unlocks: unknown;
 }
 
 export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
@@ -112,11 +125,16 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
   const earnedOverflowArcs = assertInt(cfg, 'earnedOverflowArcs', 'config.json', 1);
   const startingMonstersCount = assertInt(cfg, 'startingMonstersCount', 'config.json', 0);
   const startingMonsterMaxDistanceFromCamp = assertInt(cfg, 'startingMonsterMaxDistanceFromCamp', 'config.json', 1);
+  const hiddenMonstersCount = assertInt(cfg, 'hiddenMonstersCount', 'config.json', 0);
   const monsterArcDropChance = cfg.monsterArcDropChance;
   if (typeof monsterArcDropChance !== 'number' || Number.isNaN(monsterArcDropChance) || monsterArcDropChance < 0 || monsterArcDropChance > 1) {
     throw new Error(`config.json: "monsterArcDropChance" must be a number in [0, 1]`);
   }
   const monsterArcDropAmount = assertInt(cfg, 'monsterArcDropAmount', 'config.json', 0);
+  const noiseRadius = assertInt(cfg, 'noiseRadius', 'config.json', 1);
+  const formationBonusDamage = assertInt(cfg, 'formationBonusDamage', 'config.json', 1);
+  const crackedTileMoveCost = assertInt(cfg, 'crackedTileMoveCost', 'config.json', 1);
+  const highGroundRevealBonus = assertInt(cfg, 'highGroundRevealBonus', 'config.json', 0);
   const basicStrikeDamage = assertInt(cfg, 'basicStrikeDamage', 'config.json', 1);
   const basicStrikeRange = assertInt(cfg, 'basicStrikeRange', 'config.json', 1);
   const reviveHealth = assertInt(cfg, 'reviveHealth', 'config.json', 1);
@@ -148,8 +166,13 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     earnedOverflowArcs,
     startingMonstersCount,
     startingMonsterMaxDistanceFromCamp,
+    hiddenMonstersCount,
     monsterArcDropChance,
     monsterArcDropAmount,
+    noiseRadius,
+    formationBonusDamage,
+    crackedTileMoveCost,
+    highGroundRevealBonus,
     basicStrikeDamage,
     basicStrikeRange,
     reviveHealth,
@@ -292,7 +315,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     biomeList.push(def);
   }
 
-  // 4. Validate cards.json (12 reusable + 13 earned = 25 cards)
+  // 4. Validate cards.json
   if (!Array.isArray(raw.cards) || raw.cards.length === 0) {
     throw new Error('cards.json: must be a non-empty array');
   }
@@ -323,6 +346,8 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       name: assertNonEmptyString(item, 'name', ctx),
       category: category as CardDef['category'],
       reusable,
+      createsNoise: Boolean(item.createsNoise),
+      unlockRequired: Boolean(item.unlockRequired),
       ownerId: typeof item.ownerId === 'string' ? item.ownerId : undefined,
       arcCost: assertInt(item, 'arcCost', ctx, 0),
       targeting: targeting as CardDef['targeting'],
@@ -339,15 +364,13 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
   if (reusableCards.length !== 12) {
     throw new Error(`cards.json: requires exactly 12 reusable explorer cards (got ${reusableCards.length})`);
   }
-  if (earnedCards.length !== 13) {
-    throw new Error(`cards.json: requires exactly 13 earned pool cards (got ${earnedCards.length})`);
+  if (earnedCards.length < 13) {
+    throw new Error(`cards.json: requires at least 13 earned pool cards (got ${earnedCards.length})`);
   }
 
   // 5. Validate explorers.json
   if (!Array.isArray(raw.explorers) || raw.explorers.length !== 6) {
-    throw new Error(
-      `explorers.json: must contain exactly 6 explorers (got ${Array.isArray(raw.explorers) ? raw.explorers.length : 'non-array'})`
-    );
+    throw new Error(`explorers.json: must contain exactly 6 explorers`);
   }
   const explorers = new Map<string, ExplorerDef>();
   const explorerList: ExplorerDef[] = [];
@@ -475,10 +498,110 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     moveSteps: assertInt(b, 'moveSteps', 'beast.json', 1),
     roarThreshold: assertInt(b, 'roarThreshold', 'beast.json', 1),
     roarDamage: assertInt(b, 'roarDamage', 'beast.json', 1),
-    roarIgnoresShield: Boolean(b.roarIgnoresShield)
+    roarIgnoresShield: Boolean(b.roarIgnoresShield),
+    phase60Threshold: assertInt(b, 'phase60Threshold', 'beast.json', 1),
+    phase60CrackCount: assertInt(b, 'phase60CrackCount', 'beast.json', 1),
+    phase60Radius: assertInt(b, 'phase60Radius', 'beast.json', 1),
+    phase30Threshold: assertInt(b, 'phase30Threshold', 'beast.json', 1),
+    phase30SummonCount: assertInt(b, 'phase30SummonCount', 'beast.json', 1),
+    phase30Radius: assertInt(b, 'phase30Radius', 'beast.json', 1),
+    introLine: assertNonEmptyString(b, 'introLine', 'beast.json'),
+    phase60Line: assertNonEmptyString(b, 'phase60Line', 'beast.json'),
+    phase30Line: assertNonEmptyString(b, 'phase30Line', 'beast.json')
   };
-  if (beast.roarThreshold > beast.maxHealth) {
-    throw new Error('beast.json: roarThreshold cannot exceed maxHealth');
+
+  // 9. Validate maps/templates.json (3 hand-designed 6x6 templates per biome)
+  if (!isRecord(raw.mapTemplates)) throw new Error('maps/templates.json: must be a JSON object keyed by biomeId');
+  const mapTemplates = new Map<BiomeId, readonly MapTemplateDef[]>();
+  for (const bDef of biomeList) {
+    const arr = raw.mapTemplates[bDef.id];
+    if (!Array.isArray(arr) || arr.length < 3) {
+      throw new Error(`maps/templates.json: biome "${bDef.id}" must have at least 3 templates`);
+    }
+    const defs: MapTemplateDef[] = arr.map((tpl, idx) => {
+      const ctx = `maps/templates.json.${bDef.id}[${idx}]`;
+      if (!isRecord(tpl)) throw new Error(`${ctx}: must be an object`);
+      const id = assertNonEmptyString(tpl, 'id', ctx);
+      const name = assertNonEmptyString(tpl, 'name', ctx);
+      if (!Array.isArray(tpl.heights) || tpl.heights.length !== 6) {
+        throw new Error(`${ctx}: heights must be a 6x6 array`);
+      }
+      const heights = tpl.heights.map((row, r) => {
+        if (!Array.isArray(row) || row.length !== 6) {
+          throw new Error(`${ctx}.heights[${r}]: must have 6 columns`);
+        }
+        return row.map((v, c) => {
+          if (v !== 0 && v !== 1 && v !== 2) {
+            throw new Error(`${ctx}.heights[${r}][${c}]: invalid height ${v}`);
+          }
+          return v as HeightLevel;
+        });
+      });
+      if (!Array.isArray(tpl.ramps) || tpl.ramps.length < 2) {
+        throw new Error(`${ctx}: must define at least 2 ramps`);
+      }
+      const ramps: [number, number][] = tpl.ramps.map((r, ri) => {
+        if (!Array.isArray(r) || r.length !== 2) throw new Error(`${ctx}.ramps[${ri}]: must be [x, y]`);
+        return [Number(r[0]), Number(r[1])];
+      });
+      const tplObstacles = Array.isArray(tpl.obstacles) ? (tpl.obstacles as MapTemplateDef['obstacles']) : [];
+      for (const o of tplObstacles) {
+        if (!obstacles.has(o.id)) throw new Error(`${ctx}: unknown obstacle "${o.id}"`);
+      }
+      const tplFeatures = Array.isArray(tpl.features) ? (tpl.features as MapTemplateDef['features']) : [];
+      for (const f of tplFeatures) {
+        if (!features.has(f.id)) throw new Error(`${ctx}: unknown feature "${f.id}"`);
+      }
+      return { id, name, heights, ramps, obstacles: tplObstacles, features: tplFeatures };
+    });
+    mapTemplates.set(bDef.id, defs);
+  }
+
+  // 10. Validate objectives.json
+  if (!Array.isArray(raw.objectives) || raw.objectives.length < 4) {
+    throw new Error('objectives.json: must contain at least 4 objectives');
+  }
+  const objectives = new Map<ObjectiveId, ObjectiveDef>();
+  const objectiveList: ObjectiveDef[] = [];
+  for (let i = 0; i < raw.objectives.length; i++) {
+    const item = raw.objectives[i];
+    const ctx = `objectives.json[${i}]`;
+    if (!isRecord(item)) throw new Error(`${ctx}: must be an object`);
+    const id = assertNonEmptyString(item, 'id', ctx) as ObjectiveId;
+    if (!VALID_OBJECTIVE_IDS.has(id)) throw new Error(`${ctx}: invalid objective id "${id}"`);
+    if (objectives.has(id)) throw new Error(`${ctx}: duplicate objective id "${id}"`);
+    const def: ObjectiveDef = {
+      id,
+      name: assertNonEmptyString(item, 'name', ctx),
+      description: assertNonEmptyString(item, 'description', ctx),
+      rewardArcs: assertInt(item, 'rewardArcs', ctx, 1)
+    };
+    objectives.set(id, def);
+    objectiveList.push(def);
+  }
+
+  // 11. Validate unlocks.json
+  if (!Array.isArray(raw.unlocks) || raw.unlocks.length < 1) {
+    throw new Error('unlocks.json: must contain at least 1 unlock');
+  }
+  const unlocks = new Map<string, UnlockDef>();
+  const unlockList: UnlockDef[] = [];
+  for (let i = 0; i < raw.unlocks.length; i++) {
+    const item = raw.unlocks[i];
+    const ctx = `unlocks.json[${i}]`;
+    if (!isRecord(item)) throw new Error(`${ctx}: must be an object`);
+    const id = assertNonEmptyString(item, 'id', ctx);
+    const cardId = assertNonEmptyString(item, 'cardId', ctx);
+    if (!cards.has(cardId)) throw new Error(`${ctx}: cardId "${cardId}" not found in cards.json`);
+    const def: UnlockDef = {
+      id,
+      kind: 'earned_card',
+      cardId,
+      name: assertNonEmptyString(item, 'name', ctx),
+      description: assertNonEmptyString(item, 'description', ctx)
+    };
+    unlocks.set(id, def);
+    unlockList.push(def);
   }
 
   return {
@@ -492,6 +615,9 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     cards,
     beast,
     discoveryTable,
+    mapTemplates,
+    objectives,
+    unlocks,
     lists: {
       biomes: biomeList,
       obstacles: obstacleList,
@@ -501,7 +627,9 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       monsters: monsterList,
       cards: cardList,
       reusableCards,
-      earnedCards
+      earnedCards,
+      objectives: objectiveList,
+      unlocks: unlockList
     }
   };
 }

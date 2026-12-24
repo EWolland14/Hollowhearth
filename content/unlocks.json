@@ -1,0 +1,9 @@
+[
+  {
+    "id": "unlock_hearth_lantern",
+    "kind": "earned_card",
+    "cardId": "hearth_lantern",
+    "name": "Hearth Lantern",
+    "description": "Adds Hearth Lantern (1 Arc: Gain 2 Shield and reveal tiles within 2 spaces) to the shared earned card pool."
+  }
+]

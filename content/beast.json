@@ -6,5 +6,14 @@
   "moveSteps": 1,
   "roarThreshold": 20,
   "roarDamage": 2,
-  "roarIgnoresShield": true
+  "roarIgnoresShield": true,
+  "phase60Threshold": 24,
+  "phase60CrackCount": 3,
+  "phase60Radius": 2,
+  "phase30Threshold": 12,
+  "phase30SummonCount": 1,
+  "phase30Radius": 2,
+  "introLine": "A low rumble shakes the broken stone. The Beast rises from the dark to hunt the hearth.",
+  "phase60Line": "The Beast slams the earth! Deep cracks split the tiles around it.",
+  "phase30Line": "The Beast bellows into the Hollow, summoning a lesser hunter to its side!"
 }

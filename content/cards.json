@@ -78,6 +78,7 @@
     "name": "Whirlwind Blades",
     "category": "reusable",
     "reusable": true,
+    "createsNoise": true,
     "ownerId": "seraphine",
     "arcCost": 2,
     "targeting": "all_adjacent_enemies",
@@ -154,6 +155,7 @@
     "name": "Piercing Shot",
     "category": "reusable",
     "reusable": true,
+    "createsNoise": true,
     "ownerId": "corin",
     "arcCost": 2,
     "targeting": "line_enemy",
@@ -185,6 +187,7 @@
     "name": "Heavy Strike",
     "category": "earned",
     "reusable": false,
+    "createsNoise": true,
     "arcCost": 3,
     "targeting": "adjacent_enemy",
     "range": 1,
@@ -199,6 +202,7 @@
     "name": "Bow Shot",
     "category": "earned",
     "reusable": false,
+    "createsNoise": true,
     "arcCost": 2,
     "targeting": "line_enemy",
     "range": 3,
@@ -358,5 +362,20 @@
       "amount": 2
     },
     "description": "Heal restores +2 additional Health."
+  },
+  {
+    "id": "hearth_lantern",
+    "name": "Hearth Lantern",
+    "category": "earned",
+    "reusable": false,
+    "unlockRequired": true,
+    "arcCost": 1,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "shield": 2,
+      "revealRadius": 2
+    },
+    "description": "Gain 2 Shield and reveal terrain within 2 tiles."
   }
 ]

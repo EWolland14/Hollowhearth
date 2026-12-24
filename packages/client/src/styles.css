@@ -430,6 +430,179 @@ body,
   gap: 8px;
 }
 
+/* =========================================================
+   PHASE D.1 START SCREEN (SINGLE PLAYER DEFAULT + PRIVATE MP)
+   ========================================================= */
+
+.start-screen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.start-center-col {
+  position: relative;
+  z-index: 12;
+  width: min(520px, 92vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.start-logo {
+  width: min(330px, 72vw);
+  filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.85));
+}
+
+.start-tagline {
+  font-size: 16px;
+  color: rgba(239, 230, 210, 0.88);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+}
+
+.start-menu-panel {
+  width: 100%;
+  padding: 26px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.start-primary-btn {
+  height: 52px;
+  font-size: 15px !important;
+  letter-spacing: 0.1em !important;
+}
+
+.start-secondary-btn {
+  height: 44px;
+  font-size: 13px !important;
+  letter-spacing: 0.09em !important;
+}
+
+.start-subcopy {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.start-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(200, 159, 82, 0.45), transparent);
+  margin: 6px 0;
+}
+
+.start-progress-row {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(141, 107, 56, 0.35);
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.start-progress-row strong {
+  color: var(--gold-bright);
+}
+
+/* ===========================
+   IN-GAME TOP STACK: BAR + ROUND OBJECTIVE + BEAST BANNER
+   =========================== */
+
+.top-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  pointer-events: none;
+}
+
+.roster-items-grid {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.objective-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 15px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(24, 27, 35, 0.94) 0%, rgba(15, 17, 23, 0.96) 100%);
+  border: 1.5px solid var(--bronze-border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.56);
+  font-size: 12px;
+}
+
+.objective-bar.is-complete {
+  border-color: #79d478;
+  background: linear-gradient(180deg, rgba(24, 42, 28, 0.96) 0%, rgba(14, 24, 17, 0.96) 100%);
+}
+
+.objective-kicker {
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--gold-bright);
+}
+
+.objective-bar.is-complete .objective-kicker {
+  color: #9be894;
+}
+
+.objective-desc {
+  color: var(--ink-light);
+  font-weight: 500;
+}
+
+.objective-reward {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--arcs-color);
+  padding-left: 8px;
+  border-left: 1px solid rgba(141, 107, 56, 0.45);
+}
+
+.beast-banner {
+  pointer-events: auto;
+  cursor: pointer;
+  max-width: 560px;
+  padding: 10px 20px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(46, 18, 16, 0.96) 0%, rgba(22, 10, 11, 0.97) 100%);
+  border: 1.5px solid #e06a52;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72);
+  text-align: center;
+}
+
+.beast-banner-title {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gold-bright);
+  margin-bottom: 3px;
+}
+
+.beast-banner-line {
+  font-family: var(--font-flavor);
+  font-style: italic;
+  font-size: 15px;
+  color: #f6e7dc;
+}
+
 /* ===========================
    IN-GAME TOP BAR: EXPLORER PANEL + ROUND/CODE + 6 TABS + LOG
    =========================== */
@@ -925,7 +1098,32 @@ body,
 }
 
 .game-card.is-disabled {
-  opacity: 0.62;
+  opacity: 0.56;
+  filter: saturate(0.65);
+}
+
+.unaffordable-hover-tip {
+  display: none;
+  position: absolute;
+  top: -28px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(48, 18, 15, 0.96);
+  border: 1px solid var(--ember-warn);
+  color: #ffd8ce;
+  font-family: var(--font-body);
+  font-size: 10.5px;
+  font-weight: 700;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+  z-index: 30;
+}
+
+.game-card.is-unaffordable:hover .unaffordable-hover-tip {
+  display: block;
 }
 
 .game-card.type-reusable {
@@ -1289,11 +1487,23 @@ body,
   pointer-events: none;
 }
 
+.error-toast.tone-info {
+  background: rgba(34, 28, 18, 0.96);
+  border-color: var(--gold-main);
+  color: var(--gold-bright);
+}
+
+.error-toast.tone-success {
+  background: rgba(20, 38, 24, 0.96);
+  border-color: #7ad174;
+  color: #d7f6d2;
+}
+
 .end-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(10, 8, 7, 0.76);
+  background: rgba(10, 8, 7, 0.78);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1301,11 +1511,11 @@ body,
 }
 
 .end-panel {
-  width: 460px;
+  width: min(500px, 94vw);
   background: linear-gradient(180deg, #1d212b 0%, #12151c 100%);
   border: 2px solid var(--gold-main);
   border-radius: 10px;
-  padding: 26px 28px;
+  padding: 24px 28px;
   text-align: center;
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.78);
 }
@@ -1315,7 +1525,7 @@ body,
   font-size: 30px;
   font-weight: 800;
   letter-spacing: 0.06em;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .end-title.won {
@@ -1329,16 +1539,117 @@ body,
 .end-copy {
   font-family: var(--font-flavor);
   font-style: italic;
-  font-size: 17px;
+  font-size: 16px;
   color: var(--ink-light);
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
-.end-stats {
+.end-score-grid {
+  background: rgba(14, 16, 22, 0.78);
+  border: 1px solid rgba(141, 107, 56, 0.45);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+
+.end-score-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--ink-light);
+}
+
+.end-score-row strong {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  color: var(--gold-bright);
+}
+
+.end-score-total {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(200, 159, 82, 0.42);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--gold-bright);
+}
+
+.end-score-total strong {
+  font-family: var(--font-mono);
+  font-size: 20px;
+}
+
+.new-best-pill {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--gold-bright);
+  color: #191208;
+  font-family: var(--font-body);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  vertical-align: middle;
+}
+
+.end-best-line {
+  font-family: var(--font-mono);
+  font-size: 11px;
   color: var(--ink-muted);
-  margin-bottom: 20px;
+}
+
+.end-formula {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.end-unlock-box {
+  background: linear-gradient(180deg, rgba(46, 36, 20, 0.9) 0%, rgba(25, 20, 12, 0.94) 100%);
+  border: 1.5px solid var(--gold-bright);
+  border-radius: 7px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+}
+
+.end-unlock-kicker {
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--teal-accent);
+}
+
+.end-unlock-name {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  margin: 2px 0;
+}
+
+.end-unlock-desc {
+  font-size: 12px;
+  color: var(--ink-light);
+}
+
+.end-unlock-note {
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-bottom: 14px;
+}
+
+.end-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
 }
 
 /* ===========================
@@ -1387,8 +1698,27 @@ body,
   }
 
   .hud-roster-strip {
-    gap: 4px;
+    gap: 5px;
     padding: 4px 6px;
+    align-items: center;
+  }
+
+  .roster-items-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(126px, 1fr));
+    gap: 4px;
+  }
+
+  .objective-bar {
+    font-size: 11px;
+    padding: 4px 12px;
+  }
+
+  .action-btn {
+    min-width: 132px;
+    height: 38px;
+    font-size: 11px;
+    padding: 0 12px;
   }
 
   .round-tag,

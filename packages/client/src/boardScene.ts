@@ -5,6 +5,7 @@ import Phaser from 'phaser';
 import {
   coordKey,
   getActiveExplorer,
+  getMonsterIntents,
   getReachableTiles,
   getValidCardTargets,
   manhattanDistance,
@@ -72,6 +73,7 @@ export interface AttackFxRequest {
   targetSpriteId?: string;
   floatingText?: string;
   floatingColor?: string;
+  formationText?: string;
 }
 
 export class IsometricBoardScene extends Phaser.Scene {
@@ -335,6 +337,27 @@ export class IsometricBoardScene extends Phaser.Scene {
         }
       }
       if (req.floatingText) {
+        if (req.formationText) {
+          const formTxt = this.add
+            .text(p2.x, p2.y - 74, req.formationText, {
+              fontFamily: 'Cinzel, Georgia, serif',
+              fontSize: '12px',
+              fontStyle: 'bold',
+              color: '#ffe285',
+              stroke: '#120d0a',
+              strokeThickness: 3
+            })
+            .setOrigin(0.5);
+          this.fxLayer.add(formTxt);
+          this.tweens.add({
+            targets: formTxt,
+            y: p2.y - 104,
+            alpha: 0,
+            duration: Math.max(460, totalMs + 80),
+            ease: 'Cubic.easeOut',
+            onComplete: () => formTxt.destroy()
+          });
+        }
         const txt = this.add
           .text(p2.x, p2.y - 54, req.floatingText, {
             fontFamily: 'JetBrains Mono, monospace',
@@ -423,22 +446,84 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
+  /** Phase C.1: Expanding faint Noise ring that fades smoothly over 1 second (1000ms). */
+  public playNoiseRing(coord: Coord, holdMs = 0): void {
+    if (!this.fxLayer || !this.state || !this.tweens) return;
+    const tile = this.state.tiles[coordKey(coord)];
+    const center = this.project(coord.x, coord.y, tile?.revealed ? tile.height : 0);
+    const ring = this.add.graphics();
+    this.fxLayer.add(ring);
+
+    const drawRing = (radius: number, alpha: number) => {
+      ring.clear();
+      ring.lineStyle(2.5, 0xf2d085, alpha);
+      ring.strokeEllipse(center.x, center.y, radius * 2, radius);
+      ring.lineStyle(1.4, 0x6ce6d8, alpha * 0.72);
+      ring.strokeEllipse(center.x, center.y, radius * 1.38, radius * 0.69);
+    };
+
+    const proxy = { r: 24, a: 0.78 };
+    drawRing(proxy.r, proxy.a);
+    if (holdMs > 0) {
+      // Optional hold used by live showcase verification so the ring is clearly visible mid-fade
+      drawRing(112, 0.68);
+      this.time.delayedCall(holdMs, () => {
+        if (ring.active) ring.destroy();
+      });
+      return;
+    }
+
+    const duration = this.reducedMotion ? 320 : 1000;
+    this.tweens.add({
+      targets: proxy,
+      r: 165,
+      a: 0,
+      duration,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => drawRing(proxy.r, proxy.a),
+      onComplete: () => ring.destroy()
+    });
+  }
+
+  /** Phase C.4: Magma fracture pulse on tiles newly cracked by the Beast. */
+  public playBeastCrackFx(coords: Coord[]): void {
+    if (!this.fxLayer || !this.state || !this.tweens) return;
+    const duration = this.reducedMotion ? 260 : 850;
+    for (const c of coords) {
+      const tile = this.state.tiles[coordKey(c)];
+      const p = this.project(c.x, c.y, tile?.revealed ? tile.height : 0);
+      const gfx = this.add.graphics();
+      gfx.lineStyle(3, 0xff7038, 0.95);
+      gfx.strokeEllipse(p.x, p.y, 72, 36);
+      gfx.fillStyle(0xff4a1c, 0.28);
+      gfx.fillEllipse(p.x, p.y, 58, 28);
+      this.fxLayer.add(gfx);
+      this.tweens.add({
+        targets: gfx,
+        alpha: 0,
+        duration,
+        ease: 'Quad.easeOut',
+        onComplete: () => gfx.destroy()
+      });
+    }
+  }
+
   public fitCameraToBoard(): void {
     if (!this.cameras?.main) return;
     const vw = this.scale.width || 1920;
     const vh = this.scale.height || 1080;
     const isCompact = vw <= 1520 || vh <= 840;
-    const topPad = isCompact ? 88 : 104;
-    const bottomPad = isCompact ? 242 : 272;
-    const usableH = Math.max(280, vh - topPad - bottomPad);
-    const usableW = Math.max(480, vw - (isCompact ? 180 : 220));
-    // 12x12 diamond + recessed carved stone mat footprint (~1450 x 790)
-    const zoomX = usableW / 1450;
-    const zoomY = usableH / 790;
-    const zoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.56, 0.96);
+    const topPad = isCompact ? 116 : 134;
+    const bottomPad = isCompact ? 246 : 276;
+    const usableH = Math.max(260, vh - topPad - bottomPad);
+    const usableW = Math.max(460, vw - (isCompact ? 196 : 240));
+    // 12x12 diamond + recessed carved stone mat footprint (~1460 x 800)
+    const zoomX = usableW / 1460;
+    const zoomY = usableH / 800;
+    const zoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.52, 0.94);
     this.cameras.main.setZoom(zoom);
     const verticalShift = (bottomPad - topPad) / (2 * zoom);
-    this.cameras.main.centerOn(0, verticalShift - 6);
+    this.cameras.main.centerOn(0, verticalShift - 4);
     this.syncTableBackdropToViewport();
   }
 
@@ -602,6 +687,12 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (tile.structureId) {
         this.paintStructurePiece(ctx, tile, cx, cy, occupiedStructures.has(tile.structureId));
       }
+      if (tile.cracked) {
+        this.paintCrackedGround(ctx, cx, cy);
+      }
+      if (tile.cliffSides.length > 0) {
+        this.paintMarkedCliffEdges(ctx, tile, cx, cy);
+      }
       if (tile.monument) {
         this.paintMonumentObelisk(ctx, tile.monument.accentColor, cx, cy);
       }
@@ -697,8 +788,10 @@ export class IsometricBoardScene extends Phaser.Scene {
   /** Face-down unexplored tile: solid dark stone with faint grain texture and ZERO grid lines. */
   private paintUnexploredStoneTile(ctx: CanvasRenderingContext2D, tile: TileState, cx: number, cy: number): void {
     const skirt = tileSkirtPx(0);
-    // Subtle dark side skirt only along the front southern edges of the 10x10 slab
-    if (tile.x === 9 || tile.y === 9) {
+    const maxW = (this.state?.width ?? 12) - 1;
+    const maxH = (this.state?.height ?? 12) - 1;
+    // Subtle dark side skirt only along the front southern edges of the slab
+    if (tile.x === maxW || tile.y === maxH) {
       ctx.fillStyle = '#151922';
       ctx.beginPath();
       ctx.moveTo(cx - HALF_TILE_W, cy);
@@ -1420,6 +1513,104 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.restore();
   }
 
+  /** Phase C.4: Dramatic dark-ember fractured ground overlay on Beast-cracked tiles (2 Speed cost). */
+  private paintCrackedGround(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+    ctx.save();
+    this.traceDiamond(ctx, cx, cy, 2);
+    ctx.clip();
+    // Subtle ember scorch wash
+    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 34);
+    grad.addColorStop(0, 'rgba(255, 86, 36, 0.32)');
+    grad.addColorStop(1, 'rgba(18, 8, 6, 0.16)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - HALF_TILE_W, cy - HALF_TILE_H, HALF_TILE_W * 2, HALF_TILE_H * 2);
+
+    // Jagged fissure cracks (dark outline + glowing orange-red core)
+    const crackPaths: Array<Array<[number, number]>> = [
+      [[-28, -4], [-10, 2], [4, -4], [24, 5]],
+      [[-10, 2], [-18, 12]],
+      [[4, -4], [12, -13]],
+      [[-4, -12], [2, 1], [10, 12]]
+    ];
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const path of crackPaths) {
+      ctx.strokeStyle = '#180a08';
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(cx + path[0][0], cy + path[0][1]);
+      for (let i = 1; i < path.length; i++) ctx.lineTo(cx + path[i][0], cy + path[i][1]);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ff7236';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(cx + path[0][0], cy + path[0][1]);
+      for (let i = 1; i < path.length; i++) ctx.lineTo(cx + path[i][0], cy + path[i][1]);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** Phase A.1: Crisp visible cliff rim markers on every tile edge dropping >= 2 height levels. */
+  private paintMarkedCliffEdges(ctx: CanvasRenderingContext2D, tile: TileState, cx: number, cy: number): void {
+    const dirOffsets: Record<'n' | 's' | 'e' | 'w', { dx: number; dy: number }> = {
+      n: { dx: 0, dy: -1 },
+      s: { dx: 0, dy: 1 },
+      e: { dx: 1, dy: 0 },
+      w: { dx: -1, dy: 0 }
+    };
+    const baseIso = this.project(tile.x, tile.y, tile.height);
+    const corners = [
+      { x: cx, y: cy - HALF_TILE_H }, // top
+      { x: cx + HALF_TILE_W, y: cy }, // right
+      { x: cx, y: cy + HALF_TILE_H }, // bottom
+      { x: cx - HALF_TILE_W, y: cy }  // left
+    ];
+    const edges: Array<[typeof corners[number], typeof corners[number]]> = [
+      [corners[0], corners[1]],
+      [corners[1], corners[2]],
+      [corners[2], corners[3]],
+      [corners[3], corners[0]]
+    ];
+
+    ctx.save();
+    for (const side of tile.cliffSides) {
+      const off = dirOffsets[side];
+      const neighborIso = this.project(tile.x + off.dx, tile.y + off.dy, tile.height);
+      const vx = neighborIso.x - baseIso.x;
+      const vy = neighborIso.y - baseIso.y;
+      // Pick the diamond edge whose outward midpoint aligns best with (vx, vy)
+      let bestEdge = edges[0];
+      let bestDot = -Infinity;
+      for (const edge of edges) {
+        const mx = (edge[0].x + edge[1].x) / 2 - cx;
+        const my = (edge[0].y + edge[1].y) / 2 - cy;
+        const dot = mx * vx + my * vy;
+        if (dot > bestDot) {
+          bestDot = dot;
+          bestEdge = edge;
+        }
+      }
+      ctx.strokeStyle = '#181410';
+      ctx.lineWidth = 4.6;
+      ctx.beginPath();
+      ctx.moveTo(bestEdge[0].x, bestEdge[0].y);
+      ctx.lineTo(bestEdge[1].x, bestEdge[1].y);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#f2c272';
+      ctx.lineWidth = 1.9;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(bestEdge[0].x, bestEdge[0].y);
+      ctx.lineTo(bestEdge[1].x, bestEdge[1].y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
   /** Renders strictly the 3 allowed highlights: Teal (valid moves), Red (targets), Gold (selected tile). */
   private redrawHighlights(): void {
     this.highlightGfx.clear();
@@ -1463,7 +1654,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         }
       } else if (this.mode.kind === 'basic_strike') {
         for (const m of state.monsters) {
-          if (manhattanDistance(active.position, m.position) <= content.config.basicStrikeRange) {
+          if (!m.hidden && manhattanDistance(active.position, m.position) <= content.config.basicStrikeRange) {
             drawHighlight(m.position, 0xe05242, 0.96, 2.8, 0.22);
           }
         }
@@ -1476,7 +1667,7 @@ export class IsometricBoardScene extends Phaser.Scene {
           if (t.targetBeast) {
             drawHighlight(state.beast.position, 0xe05242, 0.96, 2.8, 0.22);
           } else if (t.monsterId) {
-            const mon = state.monsters.find((m) => m.id === t.monsterId);
+            const mon = state.monsters.find((m) => m.id === t.monsterId && !m.hidden);
             if (mon) drawHighlight(mon.position, 0xe05242, 0.96, 2.8, 0.22);
           } else if (t.explorerId) {
             const ally = state.explorers.find((e) => e.id === t.explorerId);
@@ -1485,6 +1676,49 @@ export class IsometricBoardScene extends Phaser.Scene {
             drawHighlight(t.coord, 0xe05242, 0.92, 2.6, 0.16);
           }
         }
+      }
+    }
+
+    // Phase B.2: Draw each visible monster's planned path as a faint arrow during the explorer's turn
+    if (state.status === 'active') {
+      const intents = getMonsterIntents(state, content);
+      for (const intent of intents) {
+        const mon = state.monsters.find((m) => m.id === intent.monsterId && !m.hidden);
+        if (!mon || intent.plannedPath.length === 0) continue;
+        const points: Array<{ x: number; y: number }> = [];
+        const startTile = state.tiles[coordKey(mon.position)];
+        points.push(this.project(mon.position.x, mon.position.y, startTile?.revealed ? startTile.height : 0));
+        for (const step of intent.plannedPath) {
+          const st = state.tiles[coordKey(step)];
+          points.push(this.project(step.x, step.y, st?.revealed ? st.height : 0));
+        }
+
+        this.highlightGfx.lineStyle(2.6, 0xf28b6b, 0.56);
+        this.highlightGfx.beginPath();
+        this.highlightGfx.moveTo(points[0].x, points[0].y + 2);
+        for (let i = 1; i < points.length; i++) {
+          this.highlightGfx.lineTo(points[i].x, points[i].y + 2);
+        }
+        this.highlightGfx.strokePath();
+
+        // Crisp arrowhead at planned destination
+        const prev = points[points.length - 2];
+        const tip = points[points.length - 1];
+        const angle = Math.atan2(tip.y - prev.y, tip.x - prev.x);
+        const headLen = 10;
+        this.highlightGfx.fillStyle(0xf28b6b, 0.68);
+        this.highlightGfx.beginPath();
+        this.highlightGfx.moveTo(tip.x, tip.y + 2);
+        this.highlightGfx.lineTo(
+          tip.x - headLen * Math.cos(angle - Math.PI / 6),
+          tip.y + 2 - headLen * Math.sin(angle - Math.PI / 6)
+        );
+        this.highlightGfx.lineTo(
+          tip.x - headLen * Math.cos(angle + Math.PI / 6),
+          tip.y + 2 - headLen * Math.sin(angle + Math.PI / 6)
+        );
+        this.highlightGfx.closePath();
+        this.highlightGfx.fillPath();
       }
     }
 
@@ -1543,9 +1777,13 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (fireSpr) fireSpr.setDepth(Math.round(campIso.y + 1950));
     }
 
-    // Monsters (original biome monster sprites + faint red target glow only when targetable)
+    // Monsters (original biome monster sprites + intent label showing "moves N, hits Target (D)")
     const isTargeting = this.mode.kind === 'basic_strike' || this.mode.kind === 'card';
+    const intentMap = new Map(
+      (this.content ? getMonsterIntents(state, this.content) : []).map((i) => [i.monsterId, i])
+    );
     for (const m of state.monsters) {
+      if (m.hidden) continue;
       const tile = state.tiles[coordKey(m.position)];
       const iso = this.project(m.position.x, m.position.y, tile?.revealed ? tile.height : 0);
       const isHovered = this.hoveredCoord?.x === m.position.x && this.hoveredCoord?.y === m.position.y;
@@ -1567,11 +1805,19 @@ export class IsometricBoardScene extends Phaser.Scene {
       const spr = upsertSprite(`mob_${m.id}`, mobTex, iso.x, iso.y + 4, 62, 0.9);
       if (spr) spr.clearTint();
 
-      addLabel(iso.x, iso.y - 62, `${m.name} HP ${m.health}/${m.maxHealth}`, {
+      const intent = intentMap.get(m.id);
+      const intentSub = intent
+        ? intent.targetExplorerName
+          ? `moves ${intent.moves}, hits ${intent.targetExplorerName} (${intent.damage})`
+          : `moves ${intent.moves}, hits ${intent.damage}`
+        : `moves 1, hits ${m.attack}`;
+
+      addLabel(iso.x, iso.y - 66, `${m.name} HP ${m.health}/${m.maxHealth}\n${intentSub}`, {
         fontFamily: 'Inter, sans-serif',
-        fontSize: '10.5px',
+        fontSize: '10px',
+        align: 'center',
         color: '#ffd9d4',
-        backgroundColor: 'rgba(20, 10, 14, 0.88)',
+        backgroundColor: 'rgba(20, 10, 14, 0.90)',
         padding: { left: 5, right: 5, top: 2, bottom: 2 }
       });
     }
@@ -1732,8 +1978,17 @@ export class IsometricBoardScene extends Phaser.Scene {
     const lines: string[] = [];
     let title = 'Unexplored Terrain';
 
+    const active = getActiveExplorer(this.state);
+    if (this.mode.kind === 'move' && active && !active.knockedOut) {
+      const reachable = getReachableTiles(this.state, active.id, this.content);
+      const reachInfo = reachable.get(tile.key);
+      if (reachInfo) {
+        lines.push(`Move: Cost ${reachInfo.cost} of ${active.speedRemaining}`);
+      }
+    }
+
     if (!tile.revealed) {
-      lines.push('Face down. Enter this tile to reveal it.');
+      lines.push('Face down. Move nearby to scout terrain, or enter to discover.');
     } else if (tile.isCamp) {
       title = 'Camp';
       lines.push('Fixed starting camp on the southern edge.');
@@ -1742,6 +1997,9 @@ export class IsometricBoardScene extends Phaser.Scene {
       title = bDef?.name ?? 'Revealed Tile';
       const heightLabel = tile.height === 2 ? 'High Ground' : tile.height === 1 ? 'Mid Ground' : 'Low Ground';
       lines.push(`Elevation: ${heightLabel}`);
+      if (!tile.entered) lines.push('Unentered: enter to trigger discovery.');
+      if (tile.cracked) lines.push('Cracked Ground: costs 2 Speed to enter.');
+      if (tile.cliffSides.length > 0) lines.push('Cliff Edge: 2-level drop (use a ramp).');
       if (tile.crossing === 'ramp') lines.push('Ramp: connects height levels safely.');
       if (tile.crossing === 'bridge') lines.push('Bridge: crosses water or chasm.');
       if (tile.feature) {
@@ -1765,9 +2023,10 @@ export class IsometricBoardScene extends Phaser.Scene {
         lines.push(`${e.name}: HP ${e.health}/${e.maxHealth} | SPD ${e.speedRemaining} | ARCS ${e.arcs}`);
       }
     }
-    const mon = this.state.monsters.find((m) => m.position.x === tile.x && m.position.y === tile.y);
+    const mon = this.state.monsters.find((m) => !m.hidden && m.position.x === tile.x && m.position.y === tile.y);
     if (mon) {
-      lines.push(`${mon.name}: HP ${mon.health}/${mon.maxHealth}, Attack ${mon.attack}`);
+      const intent = getMonsterIntents(this.state, this.content).find((i) => i.monsterId === mon.id);
+      lines.push(intent ? intent.label : `${mon.name}: HP ${mon.health}/${mon.maxHealth}, Attack ${mon.attack}`);
     }
     if (this.state.beast.awakened && this.state.beast.health > 0 && this.state.beast.position.x === tile.x && this.state.beast.position.y === tile.y) {
       lines.push(`${this.state.beast.name}: HP ${this.state.beast.health}/${this.state.beast.maxHealth}, Attack ${this.state.beast.attack}`);
@@ -1824,7 +2083,7 @@ export class IsometricBoardScene extends Phaser.Scene {
           this.callbacks.onTargetEnemyClick({ targetBeast: true });
           return;
         }
-        const mon = this.state.monsters.find((m) => m.position.x === tile.x && m.position.y === tile.y);
+        const mon = this.state.monsters.find((m) => !m.hidden && m.position.x === tile.x && m.position.y === tile.y);
         if (mon) {
           this.callbacks.onTargetEnemyClick({ monsterId: mon.id });
           return;

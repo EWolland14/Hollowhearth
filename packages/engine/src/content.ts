@@ -1,4 +1,4 @@
-// Loads and validates all /content/*.json files.
+// Loads and validates all /content/*.json files (including map templates, objectives, and unlocks).
 
 import configJson from '../../../content/config.json' with { type: 'json' };
 import biomesJson from '../../../content/biomes.json' with { type: 'json' };
@@ -8,6 +8,9 @@ import monstersJson from '../../../content/monsters.json' with { type: 'json' };
 import cardsJson from '../../../content/cards.json' with { type: 'json' };
 import discoveryJson from '../../../content/discovery.json' with { type: 'json' };
 import beastJson from '../../../content/beast.json' with { type: 'json' };
+import mapTemplatesJson from '../../../content/maps/templates.json' with { type: 'json' };
+import objectivesJson from '../../../content/objectives.json' with { type: 'json' };
+import unlocksJson from '../../../content/unlocks.json' with { type: 'json' };
 import { validateAndBuildContent } from './schema.js';
 import type { ContentBundle } from './types.js';
 
@@ -23,7 +26,10 @@ export function loadContent(): ContentBundle {
       monsters: monstersJson,
       cards: cardsJson,
       discovery: discoveryJson,
-      beast: beastJson
+      beast: beastJson,
+      mapTemplates: mapTemplatesJson,
+      objectives: objectivesJson,
+      unlocks: unlocksJson
     });
   }
   return cachedBundle;

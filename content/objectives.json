@@ -1,0 +1,26 @@
+[
+  {
+    "id": "defeat_small_monster",
+    "name": "Cull the Pack",
+    "description": "Defeat one small monster.",
+    "rewardArcs": 1
+  },
+  {
+    "id": "revive_explorer",
+    "name": "Back to the Hearth",
+    "description": "Revive a knocked-out explorer.",
+    "rewardArcs": 1
+  },
+  {
+    "id": "reach_relic_site",
+    "name": "Claim the Spiral",
+    "description": "Reach a revealed relic site.",
+    "rewardArcs": 1
+  },
+  {
+    "id": "reach_beast_lair",
+    "name": "Find the Lair",
+    "description": "Reach the Beast's lair.",
+    "rewardArcs": 1
+  }
+]

@@ -1,0 +1,268 @@
+{
+  "frozen_span": [
+    {
+      "id": "frozen_glacier_step",
+      "name": "Glacier Step",
+      "heights": [
+        [2, 2, 1, 0, 0, 0],
+        [2, 2, 1, 0, 0, 0],
+        [1, 1, 0, 0, 1, 1],
+        [0, 0, 0, 1, 2, 2],
+        [0, 0, 0, 1, 2, 1],
+        [0, 0, 0, 0, 1, 0]
+      ],
+      "ramps": [[2, 0], [0, 2], [3, 3], [4, 5]],
+      "obstacles": [
+        { "x": 4, "y": 1, "id": "frozen_lake" },
+        { "x": 1, "y": 4, "id": "ice_wall" }
+      ],
+      "features": [
+        { "x": 0, "y": 0, "id": "frost_ridge" },
+        { "x": 4, "y": 3, "id": "frost_ridge" }
+      ]
+    },
+    {
+      "id": "frozen_twin_ridges",
+      "name": "Twin Frost Ridges",
+      "heights": [
+        [0, 1, 2, 2, 1, 0],
+        [0, 1, 2, 1, 1, 0],
+        [0, 0, 1, 0, 0, 0],
+        [0, 0, 0, 0, 1, 0],
+        [1, 2, 1, 0, 1, 0],
+        [0, 1, 0, 0, 0, 0]
+      ],
+      "ramps": [[1, 0], [4, 0], [0, 4], [2, 4]],
+      "obstacles": [
+        { "x": 3, "y": 3, "id": "frozen_lake" },
+        { "x": 5, "y": 2, "id": "ice_wall" }
+      ],
+      "features": [
+        { "x": 2, "y": 0, "id": "frost_ridge" },
+        { "x": 1, "y": 4, "id": "frost_ridge" }
+      ]
+    },
+    {
+      "id": "frozen_shelf_basin",
+      "name": "Frozen Basin",
+      "heights": [
+        [0, 0, 0, 1, 1, 0],
+        [0, 1, 2, 2, 1, 0],
+        [0, 1, 2, 2, 1, 0],
+        [0, 0, 1, 1, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[1, 1], [4, 1], [2, 3], [3, 3]],
+      "obstacles": [
+        { "x": 0, "y": 3, "id": "ice_wall" },
+        { "x": 5, "y": 4, "id": "frozen_lake" }
+      ],
+      "features": [
+        { "x": 2, "y": 1, "id": "frost_ridge" },
+        { "x": 3, "y": 2, "id": "frost_ridge" }
+      ]
+    }
+  ],
+  "sunken_ruins": [
+    {
+      "id": "ruins_spiral_court",
+      "name": "Spiral Courtyard",
+      "heights": [
+        [0, 0, 1, 1, 0, 0],
+        [0, 1, 2, 2, 1, 0],
+        [0, 1, 1, 1, 1, 0],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[1, 1], [4, 1], [2, 2], [3, 2]],
+      "obstacles": [
+        { "x": 0, "y": 2, "id": "stone_wall" },
+        { "x": 4, "y": 4, "id": "deep_water", "crossing": "bridge" }
+      ],
+      "features": [
+        { "x": 2, "y": 4, "id": "relic_site" },
+        { "x": 3, "y": 1, "id": "relic_site" }
+      ]
+    },
+    {
+      "id": "ruins_canal_causeway",
+      "name": "Canal Causeway",
+      "heights": [
+        [1, 1, 0, 0, 0, 0],
+        [2, 1, 0, 0, 1, 1],
+        [1, 0, 0, 0, 1, 2],
+        [0, 0, 0, 0, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[0, 0], [1, 1], [4, 1], [4, 3]],
+      "obstacles": [
+        { "x": 2, "y": 2, "id": "deep_water", "crossing": "bridge" },
+        { "x": 2, "y": 3, "id": "deep_water" },
+        { "x": 3, "y": 0, "id": "stone_wall" }
+      ],
+      "features": [
+        { "x": 1, "y": 4, "id": "relic_site" },
+        { "x": 5, "y": 2, "id": "relic_site" }
+      ]
+    },
+    {
+      "id": "ruins_sunken_plaza",
+      "name": "Sunken Plaza",
+      "heights": [
+        [0, 0, 0, 0, 0, 0],
+        [0, 1, 1, 1, 1, 0],
+        [0, 1, 2, 2, 1, 0],
+        [0, 1, 1, 1, 1, 0],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[1, 2], [4, 2], [2, 1], [3, 3]],
+      "obstacles": [
+        { "x": 5, "y": 1, "id": "stone_wall" },
+        { "x": 0, "y": 4, "id": "deep_water", "crossing": "bridge" }
+      ],
+      "features": [
+        { "x": 2, "y": 2, "id": "relic_site" },
+        { "x": 4, "y": 4, "id": "relic_site" }
+      ]
+    }
+  ],
+  "lava_depths": [
+    {
+      "id": "lava_caldera_rim",
+      "name": "Caldera Rim",
+      "heights": [
+        [1, 2, 2, 1, 0, 0],
+        [1, 1, 1, 0, 0, 0],
+        [0, 0, 0, 0, 1, 1],
+        [0, 0, 0, 1, 2, 1],
+        [0, 0, 0, 0, 1, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[0, 0], [3, 0], [3, 3], [4, 4]],
+      "obstacles": [
+        { "x": 2, "y": 3, "id": "lava_river" },
+        { "x": 5, "y": 0, "id": "rock_wall" }
+      ],
+      "features": [
+        { "x": 1, "y": 1, "id": "vent" },
+        { "x": 3, "y": 1, "id": "lava" },
+        { "x": 1, "y": 4, "id": "vent" }
+      ]
+    },
+    {
+      "id": "lava_basalt_spine",
+      "name": "Basalt Spine",
+      "heights": [
+        [0, 0, 1, 1, 0, 0],
+        [0, 1, 2, 2, 1, 0],
+        [0, 1, 2, 1, 0, 0],
+        [0, 0, 1, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[1, 1], [4, 1], [2, 3], [2, 0]],
+      "obstacles": [
+        { "x": 0, "y": 3, "id": "rock_wall" },
+        { "x": 4, "y": 3, "id": "lava_river" }
+      ],
+      "features": [
+        { "x": 3, "y": 1, "id": "vent" },
+        { "x": 1, "y": 4, "id": "lava" },
+        { "x": 4, "y": 4, "id": "vent" }
+      ]
+    },
+    {
+      "id": "lava_magma_step",
+      "name": "Magma Terrace",
+      "heights": [
+        [0, 0, 0, 0, 1, 1],
+        [0, 0, 0, 1, 2, 2],
+        [0, 1, 1, 1, 2, 1],
+        [0, 1, 2, 1, 1, 0],
+        [0, 0, 1, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[3, 1], [5, 2], [1, 3], [2, 4]],
+      "obstacles": [
+        { "x": 1, "y": 1, "id": "lava_river" },
+        { "x": 0, "y": 4, "id": "rock_wall" }
+      ],
+      "features": [
+        { "x": 4, "y": 1, "id": "vent" },
+        { "x": 2, "y": 0, "id": "lava" },
+        { "x": 3, "y": 4, "id": "vent" }
+      ]
+    }
+  ],
+  "overgrown_terraces": [
+    {
+      "id": "overgrown_moss_steps",
+      "name": "Mossy Steps",
+      "heights": [
+        [2, 2, 1, 0, 0, 0],
+        [2, 1, 1, 0, 0, 0],
+        [1, 0, 0, 0, 1, 1],
+        [0, 0, 0, 1, 2, 1],
+        [0, 0, 0, 0, 1, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[2, 0], [0, 2], [3, 3], [4, 4]],
+      "obstacles": [
+        { "x": 3, "y": 1, "id": "tall_tree" },
+        { "x": 1, "y": 3, "id": "thicket" },
+        { "x": 4, "y": 0, "id": "mountain_outcrop" }
+      ],
+      "features": [
+        { "x": 2, "y": 2, "id": "herb" },
+        { "x": 1, "y": 4, "id": "herb" }
+      ]
+    },
+    {
+      "id": "overgrown_canopy_ridge",
+      "name": "Canopy Ridge",
+      "heights": [
+        [0, 1, 1, 0, 0, 0],
+        [0, 1, 2, 1, 0, 0],
+        [0, 1, 2, 2, 1, 0],
+        [0, 0, 1, 1, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0]
+      ],
+      "ramps": [[1, 1], [4, 2], [2, 3], [2, 0]],
+      "obstacles": [
+        { "x": 4, "y": 0, "id": "tall_tree" },
+        { "x": 0, "y": 3, "id": "thicket" }
+      ],
+      "features": [
+        { "x": 1, "y": 4, "id": "herb" },
+        { "x": 4, "y": 4, "id": "herb" }
+      ]
+    },
+    {
+      "id": "overgrown_glade_bluff",
+      "name": "Glade Bluff",
+      "heights": [
+        [0, 0, 0, 1, 2, 1],
+        [0, 0, 0, 1, 2, 1],
+        [0, 0, 0, 0, 1, 0],
+        [0, 1, 1, 0, 0, 0],
+        [0, 1, 2, 1, 0, 0],
+        [0, 0, 1, 0, 0, 0]
+      ],
+      "ramps": [[3, 0], [4, 2], [1, 4], [2, 5]],
+      "obstacles": [
+        { "x": 1, "y": 1, "id": "tall_tree" },
+        { "x": 3, "y": 3, "id": "thicket" },
+        { "x": 5, "y": 4, "id": "mountain_outcrop" }
+      ],
+      "features": [
+        { "x": 2, "y": 1, "id": "herb" },
+        { "x": 4, "y": 3, "id": "herb" }
+      ]
+    }
+  ]
+}

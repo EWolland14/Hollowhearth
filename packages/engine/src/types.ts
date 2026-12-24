@@ -58,6 +58,45 @@ export interface TilesContent {
   crossings: CrossingDef[];
 }
 
+export interface MapTemplateObstacle {
+  x: number;
+  y: number;
+  id: string;
+  crossing?: string;
+}
+
+export interface MapTemplateFeature {
+  x: number;
+  y: number;
+  id: string;
+}
+
+export interface MapTemplateDef {
+  id: string;
+  name: string;
+  heights: HeightLevel[][];
+  ramps: [number, number][];
+  obstacles: MapTemplateObstacle[];
+  features: MapTemplateFeature[];
+}
+
+export type ObjectiveId = 'defeat_small_monster' | 'revive_explorer' | 'reach_relic_site' | 'reach_beast_lair';
+
+export interface ObjectiveDef {
+  id: ObjectiveId;
+  name: string;
+  description: string;
+  rewardArcs: number;
+}
+
+export interface UnlockDef {
+  id: string;
+  kind: 'earned_card';
+  cardId: string;
+  name: string;
+  description: string;
+}
+
 export interface ExplorerDef {
   id: string;
   name: string;
@@ -117,6 +156,7 @@ export interface CardEffectDef {
   speedBonus?: number;
   knockback?: number;
   buildMonument?: boolean;
+  revealRadius?: number;
   passive?:
     | 'heavy_strike_bonus_damage'
     | 'shield_bonus'
@@ -132,6 +172,8 @@ export interface CardDef {
   name: string;
   category: CardCategory;
   reusable: boolean;
+  createsNoise?: boolean;
+  unlockRequired?: boolean;
   ownerId?: string;
   arcCost: number;
   targeting: CardTargeting;
@@ -160,6 +202,15 @@ export interface BeastDef {
   roarThreshold: number;
   roarDamage: number;
   roarIgnoresShield: boolean;
+  phase60Threshold: number;
+  phase60CrackCount: number;
+  phase60Radius: number;
+  phase30Threshold: number;
+  phase30SummonCount: number;
+  phase30Radius: number;
+  introLine: string;
+  phase60Line: string;
+  phase30Line: string;
 }
 
 export interface GameConfig {
@@ -178,8 +229,13 @@ export interface GameConfig {
   earnedOverflowArcs: number;
   startingMonstersCount: number;
   startingMonsterMaxDistanceFromCamp: number;
+  hiddenMonstersCount: number;
   monsterArcDropChance: number;
   monsterArcDropAmount: number;
+  noiseRadius: number;
+  formationBonusDamage: number;
+  crackedTileMoveCost: number;
+  highGroundRevealBonus: number;
   basicStrikeDamage: number;
   basicStrikeRange: number;
   reviveHealth: number;
@@ -207,6 +263,9 @@ export interface ContentBundle {
   cards: ReadonlyMap<string, CardDef>;
   beast: BeastDef;
   discoveryTable: readonly DiscoveryDef[];
+  mapTemplates: ReadonlyMap<BiomeId, readonly MapTemplateDef[]>;
+  objectives: ReadonlyMap<ObjectiveId, ObjectiveDef>;
+  unlocks: ReadonlyMap<string, UnlockDef>;
   lists: {
     biomes: readonly BiomeDef[];
     obstacles: readonly ObstacleDef[];
@@ -217,6 +276,8 @@ export interface ContentBundle {
     cards: readonly CardDef[];
     reusableCards: readonly CardDef[];
     earnedCards: readonly CardDef[];
+    objectives: readonly ObjectiveDef[];
+    unlocks: readonly UnlockDef[];
   };
 }
 
@@ -251,6 +312,8 @@ export interface TileState {
   isBeastLair: boolean;
   revealed: boolean;
   entered: boolean;
+  cracked: boolean;
+  cliffSides: Array<'n' | 's' | 'e' | 'w'>;
   herbConsumed: boolean;
   discoveryOutcome: DiscoveryId | 'beast_lair' | null;
   monument: MonumentState | null;
@@ -279,15 +342,10 @@ export interface ExplorerState {
   poisonRounds: number;
   knockedOut: boolean;
   usedBasicStrikeThisTurn: boolean;
-  /** Unique earned card IDs held by this explorer (cap 4). */
   earnedCardIds: string[];
-  /** Passive earned card IDs currently owned (kept in sync with earnedCardIds for passive checks). */
   relics: string[];
-  /** Draw pile (contains ONLY earned cards, never reusable cards). */
   deck: CardInstance[];
-  /** Active hand (contains the 2 reusable cards + drawn earned cards, up to handLimit 6). */
   hand: CardInstance[];
-  /** Discard pile (contains ONLY played/overflow earned cards, never reusable cards). */
   discard: CardInstance[];
 }
 
@@ -302,6 +360,9 @@ export interface MonsterState {
   attack: number;
   damageTag: string | null;
   slowedNextTurn: number;
+  hidden: boolean;
+  noiseTarget: Coord | null;
+  attackedByThisRound: string[];
 }
 
 export interface BeastState {
@@ -315,6 +376,39 @@ export interface BeastState {
   awakenedOnRound: number | null;
   roarTriggeredCount: number;
   slowedNextTurn: number;
+  phase60Triggered: boolean;
+  phase30Triggered: boolean;
+  attackedByThisRound: string[];
+}
+
+export interface RoundObjectiveState {
+  id: ObjectiveId;
+  name: string;
+  description: string;
+  rewardArcs: number;
+  completed: boolean;
+  completedByExplorerId: string | null;
+}
+
+export interface MonsterIntent {
+  monsterId: string;
+  monsterName: string;
+  moves: number;
+  damage: number;
+  targetExplorerId: string | null;
+  targetExplorerName: string | null;
+  willAttack: boolean;
+  plannedPath: Coord[];
+  label: string;
+}
+
+export interface RunScoreSummary {
+  roundsSurvived: number;
+  monstersDefeated: number;
+  relicsFound: number;
+  objectivesCompleted: number;
+  score: number;
+  formula: string;
 }
 
 export type GameStatus = 'active' | 'won' | 'lost';
@@ -324,6 +418,7 @@ export interface GameEvent {
   type:
     | 'game_started'
     | 'turn_started'
+    | 'arcs_full'
     | 'terrain_effect'
     | 'monument_income'
     | 'poison_damage'
@@ -332,7 +427,13 @@ export interface GameEvent {
     | 'explorer_moved'
     | 'tile_revealed'
     | 'discovery'
+    | 'noise_created'
+    | 'monster_woke_by_noise'
+    | 'formation_bonus'
     | 'beast_awakened'
+    | 'beast_phase'
+    | 'objective_assigned'
+    | 'objective_completed'
     | 'card_played'
     | 'monument_built'
     | 'basic_strike'
@@ -371,17 +472,25 @@ export interface GameState {
   explorers: ExplorerState[];
   monsters: MonsterState[];
   beast: BeastState;
+  currentObjective: RoundObjectiveState | null;
+  lastObjectiveId: ObjectiveId | null;
+  unlockedIds: string[];
   events: GameEvent[];
   stats: {
     knockouts: number;
     revives: number;
     tilesRevealed: number;
     monstersDefeated: number;
+    relicsFound: number;
+    objectivesCompleted: number;
     cardsPlayed: number;
     monumentsBuilt: number;
     arcsEarnedTotal: number;
     arcsEarnedFromMonuments: number;
     arcsEarnedFromDrops: number;
+    firstMonsterFightRound: number | null;
+    firstBeastMoveRound: number | null;
+    startingMonsterReachedRound: number | null;
   };
 }
 

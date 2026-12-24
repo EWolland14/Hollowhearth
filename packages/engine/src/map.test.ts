@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   coordKey,
+  countPlateauEdgeRamps,
   createGame,
   generateMap,
+  getCardinalNeighbors,
+  getPlateauComponents,
   getReachableTileKeysFrom,
   hasStraightLineBiomeBorder,
   isBiomeConnected,
+  isObstacleBlockingMovement,
   loadContent,
   manhattanDistance,
-  SeededRng
+  SeededRng,
+  validateGeneratedMap
 } from './index.js';
 import type { BiomeId } from './types.js';
 
@@ -82,12 +87,34 @@ describe('Hollowhearth 12x12 Seeded Map Generator & Starting Monster Tests', () 
       const reachableFromCamp = getReachableTileKeysFrom(tiles, campPosition, 12, 12, content);
       expect(reachableFromCamp.has(lairTile.key)).toBe(true);
 
-      // 8. Starting monsters check on first 50 seeds: exactly 2 revealed within 4 tiles of camp in 2 different biomes
+      // 8. Phase A template checks: validateGeneratedMap passes, every plateau has >= 2 ramps, every >=2 drop is a marked cliff
+      const validation = validateGeneratedMap(tiles, campPosition, beastLairPosition, 12, 12, content);
+      expect(validation.ok).toBe(true);
+
+      for (const minH of [1, 2] as const) {
+        const plateaus = getPlateauComponents(tiles, minH, 12, 12);
+        for (const comp of plateaus) {
+          if (comp.every((t) => isObstacleBlockingMovement(t, content))) continue;
+          expect(countPlateauEdgeRamps(comp, tiles, 12, 12)).toBeGreaterThanOrEqual(2);
+        }
+      }
+
+      for (const t of allTiles) {
+        for (const n of getCardinalNeighbors(t, 12, 12)) {
+          const nt = tiles[coordKey(n)];
+          if (t.height - nt.height >= 2) {
+            expect(t.cliffSides.length).toBeGreaterThan(0);
+          }
+        }
+      }
+
+      // 9. Starting monsters check on first 50 seeds: exactly 2 VISIBLE revealed within 4 tiles of camp in 2 different biomes
       if (i < 50) {
         const g = createGame({ seed, explorerIds: ['aldric', 'kestrel'], content });
-        expect(g.monsters.length).toBe(2);
+        const visibleMonsters = g.monsters.filter((m) => !m.hidden);
+        expect(visibleMonsters.length).toBe(2);
         const biomesUsed = new Set<string>();
-        for (const m of g.monsters) {
+        for (const m of visibleMonsters) {
           const dist = manhattanDistance(m.position, g.campPosition);
           expect(dist).toBeGreaterThanOrEqual(1);
           expect(dist).toBeLessThanOrEqual(4);
