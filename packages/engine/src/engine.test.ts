@@ -112,50 +112,47 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
 
   it('Height rules: uphill +1 extra Speed, downhill free, 2-level cliff blocked, ramp allowed, high-ground reveals neighbors', () => {
     let state = createGame({ seed: 'height-rules', explorerIds: ['kestrel', 'aldric'], content });
-    // Clear tiles around (4,9) -> (4,8) -> (4,7) -> (4,6) -> (5,6)
+    state.monsters = [];
+    const { x: cx, y: cy } = state.campPosition;
     const setTile = (x: number, y: number, patch: Partial<(typeof state.tiles)[string]>) => {
       const t = state.tiles[coordKey({ x, y })];
       Object.assign(t, { revealed: true, entered: true, obstacle: null, feature: null, crossing: null, isBeastLair: false }, patch);
     };
 
-    setTile(4, 9, { height: 0 });
-    setTile(4, 8, { height: 1 }); // uphill (+1 extra => cost 2)
-    setTile(4, 7, { height: 0 }); // downhill (0 extra => cost 1)
-    setTile(4, 6, { height: 2 }); // 2-level cliff from (4,7) -> BLOCKED!
-    setTile(5, 7, { height: 2, crossing: 'ramp' }); // ramp bridges 0 -> 2!
-    // Keep neighbors of (5,7) face-down to verify high-ground Explore reveal
-    state.tiles[coordKey({ x: 6, y: 7 })].revealed = false;
-    state.tiles[coordKey({ x: 5, y: 6 })].revealed = false;
+    setTile(cx, cy, { height: 0 });
+    setTile(cx, cy - 1, { height: 1 }); // uphill (+1 extra => cost 2)
+    setTile(cx, cy - 2, { height: 0 }); // downhill (0 extra => cost 1)
+    setTile(cx, cy - 3, { height: 2 }); // 2-level cliff -> BLOCKED!
+    setTile(cx + 1, cy - 2, { height: 2, crossing: 'ramp' }); // ramp bridges 0 -> 2!
+    state.tiles[coordKey({ x: cx + 2, y: cy - 2 })].revealed = false;
+    state.tiles[coordKey({ x: cx + 1, y: cy - 3 })].revealed = false;
 
-    // Kestrel starts with Speed 3
     expect(getActiveExplorer(state).speedRemaining).toBe(3);
 
     // Diagonal rejected
-    expect(moveExplorer(state, 'kestrel', { x: 5, y: 8 }, content).ok).toBe(false);
+    expect(moveExplorer(state, 'kestrel', { x: cx + 1, y: cy - 1 }, content).ok).toBe(false);
 
-    // Uphill (4,9 h=0 -> 4,8 h=1) costs 2 Speed -> 1 remaining
-    const up = moveExplorer(state, 'kestrel', { x: 4, y: 8 }, content);
+    // Uphill costs 2 Speed -> 1 remaining
+    const up = moveExplorer(state, 'kestrel', { x: cx, y: cy - 1 }, content);
     expect(up.ok).toBe(true);
     state = up.state;
     expect(getActiveExplorer(state).speedRemaining).toBe(1);
 
-    // Downhill (4,8 h=1 -> 4,7 h=0) costs 1 Speed (0 extra height cost) -> 0 remaining
-    const down = moveExplorer(state, 'kestrel', { x: 4, y: 7 }, content);
+    // Downhill costs 1 Speed -> 0 remaining
+    const down = moveExplorer(state, 'kestrel', { x: cx, y: cy - 2 }, content);
     expect(down.ok).toBe(true);
     state = down.state;
     expect(getActiveExplorer(state).speedRemaining).toBe(0);
 
     // Restore Speed to test cliff vs ramp
     state.explorers[0].speedRemaining = 3;
-    // 2-level cliff (4,7 h=0 -> 4,6 h=2) without ramp is BLOCKED
-    expect(moveExplorer(state, 'kestrel', { x: 4, y: 6 }, content).ok).toBe(false);
+    expect(moveExplorer(state, 'kestrel', { x: cx, y: cy - 3 }, content).ok).toBe(false);
 
-    // Ramp tile (4,7 h=0 -> 5,7 h=2 with ramp) is ALLOWED and reveals surrounding face-down tiles!
-    const rampMove = moveExplorer(state, 'kestrel', { x: 5, y: 7 }, content);
+    const rampMove = moveExplorer(state, 'kestrel', { x: cx + 1, y: cy - 2 }, content);
     expect(rampMove.ok).toBe(true);
     state = rampMove.state;
-    expect(state.tiles[coordKey({ x: 6, y: 7 })].revealed).toBe(true);
-    expect(state.tiles[coordKey({ x: 5, y: 6 })].revealed).toBe(true);
+    expect(state.tiles[coordKey({ x: cx + 2, y: cy - 2 })].revealed).toBe(true);
+    expect(state.tiles[coordKey({ x: cx + 1, y: cy - 3 })].revealed).toBe(true);
   });
 
   it('Bow Shot high-ground +1 range, blocked LOS behind higher tile & walls/tall trees, and NOT blocked by Monuments', () => {
@@ -309,10 +306,13 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     // Fixed seed reproducibility
     const s1 = createGame({ seed: 'disc-fixed', explorerIds: ['aldric', 'kestrel'], content });
     const s2 = createGame({ seed: 'disc-fixed', explorerIds: ['aldric', 'kestrel'], content });
-    const r1 = moveExplorer(s1, 'aldric', { x: 4, y: 8 }, content);
-    const r2 = moveExplorer(s2, 'aldric', { x: 4, y: 8 }, content);
-    expect(r1.state.tiles[coordKey({ x: 4, y: 8 })].discoveryOutcome).toBe(
-      r2.state.tiles[coordKey({ x: 4, y: 8 })].discoveryOutcome
+    s1.monsters = [];
+    s2.monsters = [];
+    const targetStep = { x: s1.campPosition.x, y: s1.campPosition.y - 1 };
+    const r1 = moveExplorer(s1, 'aldric', targetStep, content);
+    const r2 = moveExplorer(s2, 'aldric', targetStep, content);
+    expect(r1.state.tiles[coordKey(targetStep)].discoveryOutcome).toBe(
+      r2.state.tiles[coordKey(targetStep)].discoveryOutcome
     );
 
     // Statistical verification of Sunken Ruins boosted Relic (~15%) and Trap (~10%)
@@ -333,16 +333,16 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(counts.trap).toBeGreaterThan(140); // ~10% = 200
   });
 
-  it('All 6 signature cards, card costs, Relics, and zero Arcs from monster kills work cleanly', () => {
-    // Aldric Shield Bash (1 Arc: 2 dmg + 2 Shield) & Seraphine Twin Strike (2 Arcs: 2x2) & Dorvan Stone Strike (2 Arcs: 4 dmg + push)
+  it('All 6 signature cards, card costs, Relics, and Monster Arc drops (small monsters only, to killer only, never Beast)', () => {
     let s1 = createGame({ seed: 'sigs-1', explorerIds: ['aldric', 'seraphine', 'dorvan', 'brenna'], content });
-    for (const c of [{ x: 4, y: 8 }, { x: 4, y: 7 }, { x: 5, y: 9 }]) {
+    const { x: cx, y: cy } = s1.campPosition;
+    for (const c of [{ x: cx, y: cy - 1 }, { x: cx, y: cy - 2 }, { x: cx + 1, y: cy }]) {
       s1.tiles[coordKey(c)].revealed = true;
       s1.tiles[coordKey(c)].obstacle = null;
       s1.tiles[coordKey(c)].height = 0;
     }
     s1.monsters = [
-      { id: 'm1', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 4, y: 8 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 }
+      { id: 'm1', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: cx, y: cy - 1 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 }
     ];
 
     // Card cost check: Aldric with 0 Arcs cannot play Shield Bash (costs 1)
@@ -368,7 +368,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     s1 = tsRes.state;
     expect(s1.monsters[0].health).toBe(5);
 
-    // Dorvan Stone Strike (2 Arcs: 4 dmg -> 1 HP left AND pushes Brute from (4,8) to (4,7)!)
+    // Dorvan Stone Strike (2 Arcs: 4 dmg -> 1 HP left AND pushes Brute 1 tile north!)
     s1.activeExplorerIndex = 2;
     s1.explorers[2].arcs = 2;
     s1.explorers[2].hand = [{ instanceId: 'ss', cardId: 'stone_strike' }];
@@ -376,18 +376,43 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(ssRes.ok).toBe(true);
     s1 = ssRes.state;
     expect(s1.monsters[0].health).toBe(1);
-    expect(s1.monsters[0].position).toEqual({ x: 4, y: 7 });
+    expect(s1.monsters[0].position).toEqual({ x: cx, y: cy - 2 });
 
-    // Killing a monster with Basic Strike grants ZERO Arcs!
-    s1.explorers[2].position = { x: 4, y: 8 };
-    const arcsBeforeKill = s1.explorers[2].arcs;
-    const killRes = basicStrike(s1, 'dorvan', { monsterId: 'm1' }, content);
-    expect(killRes.ok).toBe(true);
-    expect(killRes.state.monsters.length).toBe(0);
-    expect(killRes.state.explorers[2].arcs).toBe(arcsBeforeKill);
+    // Seeded Arc Drop test: small monsters drop 1 Arc ~50% of kills to killing explorer ONLY, NEVER to allies, NEVER from Beast!
+    let dropCount = 0;
+    for (let i = 0; i < 60; i++) {
+      const ds = createGame({ seed: `drop-seed-${i}`, explorerIds: ['dorvan', 'aldric'], content });
+      const pos = ds.campPosition;
+      ds.explorers[0].arcs = 2;
+      ds.explorers[1].arcs = 2;
+      ds.monsters = [
+        { id: 'm_drop', defId: 'ember_imp', name: 'Ember Imp', biomeId: 'lava_depths', position: { x: pos.x, y: pos.y - 1 }, health: 1, maxHealth: 4, attack: 2, damageTag: 'Fire', slowedNextTurn: 0 }
+      ];
+      const kill = basicStrike(ds, 'dorvan', { monsterId: 'm_drop' }, content);
+      expect(kill.ok).toBe(true);
+      expect(kill.state.monsters.length).toBe(0);
+      expect(kill.state.explorers[1].arcs).toBe(2); // Ally NEVER gets killer's drop!
+      if (kill.state.explorers[0].arcs === 3) dropCount += 1;
+      else expect(kill.state.explorers[0].arcs).toBe(2);
+    }
+    expect(dropCount).toBeGreaterThan(15);
+    expect(dropCount).toBeLessThan(45);
+
+    // Defeating the Beast NEVER drops Arcs (even across 20 seeds)
+    for (let i = 0; i < 20; i++) {
+      const bs = createGame({ seed: `beast-nodrop-${i}`, explorerIds: ['aldric', 'kestrel'], content });
+      bs.explorers[0].arcs = 2;
+      bs.beast.awakened = true;
+      bs.beast.health = 1;
+      bs.beast.position = { x: bs.campPosition.x, y: bs.campPosition.y - 1 };
+      const bKill = basicStrike(bs, 'aldric', { targetBeast: true }, content);
+      expect(bKill.ok).toBe(true);
+      expect(bKill.state.status).toBe('won');
+      expect(bKill.state.explorers[0].arcs).toBe(2);
+      expect(bKill.state.stats.arcsEarnedFromDrops).toBe(0);
+    }
 
     // Brenna Mend heals adjacent injured explorer for 3
-    s1 = killRes.state;
     s1.activeExplorerIndex = 3;
     s1.explorers[0].health = 6;
     s1.explorers[3].arcs = 2;
@@ -398,28 +423,28 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
 
     // Corin Piercing Shot (2 Arcs: range 4 for 4 dmg, +1 with Long Bow relic -> range 5!)
     let s2 = createGame({ seed: 'sigs-2', explorerIds: ['corin', 'kestrel'], content });
-    for (let y = 4; y <= 9; y++) {
-      s2.tiles[coordKey({ x: 4, y })].height = 0;
-      s2.tiles[coordKey({ x: 4, y })].obstacle = null;
+    const c2x = s2.campPosition.x;
+    const c2y = s2.campPosition.y;
+    for (let y = c2y - 5; y <= c2y; y++) {
+      s2.tiles[coordKey({ x: c2x, y })].height = 0;
+      s2.tiles[coordKey({ x: c2x, y })].obstacle = null;
     }
     s2.explorers[0].arcs = 5;
     s2.explorers[0].hand = [{ instanceId: 'ps', cardId: 'piercing_shot' }];
     s2.monsters = [
-      { id: 'm_far', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 4, y: 4 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+      { id: 'm_far', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: c2x, y: c2y - 5 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
     ];
-    // Distance 5 fails without Long Bow or high ground
     expect(playCard(s2, 'corin', 'ps', { monsterId: 'm_far' }, content).ok).toBe(false);
-    // With Long Bow relic -> range 5 succeeds and deals 4 dmg!
     s2.explorers[0].relics.push('long_bow');
     const psRes = playCard(s2, 'corin', 'ps', { monsterId: 'm_far' }, content);
     expect(psRes.ok).toBe(true);
     expect(psRes.state.monsters[0].health).toBe(2);
 
-    // Verify Sharpened Edge (+1 Heavy Strike), Warm Cloak (+2 Shield), Herbal Pouch (+2 Heal), Lucky Coin (+1 Arc at turn start)
+    // Verify Sharpened Edge, Warm Cloak, Herbal Pouch, Lucky Coin
     s2.explorers[0].relics.push('sharpened_edge', 'warm_cloak', 'herbal_pouch', 'lucky_coin');
     s2.explorers[0].arcs = 1;
     const coinTurn = startTurn(s2, content);
-    expect(coinTurn.state.explorers[0].arcs).toBe(3); // 1 + 1 base + 1 Lucky Coin
+    expect(coinTurn.state.explorers[0].arcs).toBe(3);
     s2 = coinTurn.state;
     s2.explorers[0].arcs = 10;
     s2.explorers[0].health = 4;
@@ -429,74 +454,68 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       { instanceId: 'hl1', cardId: 'heal' }
     ];
     s2.monsters = [
-      { id: 'm_adj', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 4, y: 8 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 }
+      { id: 'm_adj', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: c2x, y: c2y - 1 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 }
     ];
     s2 = playCard(s2, 'corin', 'hs1', { monsterId: 'm_adj' }, content).state;
-    expect(s2.monsters[0].health).toBe(4); // 11 - (6 + 1 Sharpened Edge)
+    expect(s2.monsters[0].health).toBe(4);
     s2 = playCard(s2, 'corin', 'sh1', undefined, content).state;
-    expect(s2.explorers[0].shield).toBe(6); // 4 + 2 Warm Cloak
+    expect(s2.explorers[0].shield).toBe(6);
     s2 = playCard(s2, 'corin', 'hl1', { explorerId: 'corin' }, content).state;
-    expect(s2.explorers[0].health).toBe(10); // 4 + (4 + 2 Herbal Pouch) = 10
+    expect(s2.explorers[0].health).toBe(10);
   });
 
   it('Speed Overrides: Speed Tonic (+1 this turn only), Quick Step + Speed Tonic stack, Swift Boots permanent, Ranger\'s Trail (Corin only), Speed >= 1 under slow + web', () => {
     let state = createGame({ seed: 'speed-overrides', explorerIds: ['kestrel', 'corin'], content });
-    // Ensure tiles near Camp are non-Overgrown first
-    for (const c of [{ x: 3, y: 9 }, { x: 5, y: 9 }, { x: 4, y: 8 }]) {
+    state.monsters = [];
+    const { x: cx, y: cy } = state.campPosition;
+    for (const c of [{ x: cx - 1, y: cy }, { x: cx + 1, y: cy }, { x: cx, y: cy - 1 }]) {
       state.tiles[coordKey(c)].biome = 'sunken_ruins';
     }
 
-    // 1. Speed Tonic adds +1 Speed for this turn only, and stacks with Quick Step (+2) -> +3 total!
     state.explorers[0].arcs = 5;
     state.explorers[0].hand = [
       { instanceId: 'st1', cardId: 'speed_tonic' },
       { instanceId: 'qs1', cardId: 'quick_step' }
     ];
-    expect(state.explorers[0].speedRemaining).toBe(3); // Kestrel base 3
+    expect(state.explorers[0].speedRemaining).toBe(3);
     state = playCard(state, 'kestrel', 'st1', undefined, content).state;
     expect(state.explorers[0].speedRemaining).toBe(4);
     state = playCard(state, 'kestrel', 'qs1', undefined, content).state;
-    expect(state.explorers[0].speedRemaining).toBe(6); // 3 + 1 + 2 stacked!
+    expect(state.explorers[0].speedRemaining).toBe(6);
 
-    // End Kestrel's turn -> temp speed bonuses removed on next turn
-    state = endTurn(state, content).state; // now Corin
-    state = endTurn(state, content).state; // back to Kestrel (Round 2)
+    state = endTurn(state, content).state;
+    state = endTurn(state, content).state;
     expect(state.explorers[0].tempSpeedBonusThisTurn).toBe(0);
     expect(state.explorers[0].speedRemaining).toBe(3);
 
-    // 2. Swift Boots adds +1 Speed permanently and persists across turns
     state.explorers[0].relics.push('swift_boots');
-    state = endTurn(state, content).state; // Corin
-    state = endTurn(state, content).state; // Kestrel Round 3
-    expect(state.explorers[0].speedRemaining).toBe(4); // 3 + 1 permanent Swift Boots
-    state = endTurn(state, content).state; // Corin
-    state = endTurn(state, content).state; // Kestrel Round 4
-    expect(state.explorers[0].speedRemaining).toBe(4); // still 4!
+    state = endTurn(state, content).state;
+    state = endTurn(state, content).state;
+    expect(state.explorers[0].speedRemaining).toBe(4);
+    state = endTurn(state, content).state;
+    state = endTurn(state, content).state;
+    expect(state.explorers[0].speedRemaining).toBe(4);
 
-    // 3. Ranger's Trail applies ONLY when Corin is adjacent to Overgrown Terraces, and ONLY to Corin
-    // Not adjacent to Overgrown Terraces -> Corin effective Speed = 3, Kestrel = 4 (3 + Swift Boots)
     expect(getExplorerEffectiveSpeed(state, state.explorers[1], content)).toBe(3);
-    // Make (4, 8) Overgrown Terraces (adjacent to Camp (4, 9))
-    state.tiles[coordKey({ x: 4, y: 8 })].biome = 'overgrown_terraces';
-    // Corin gets +1 Speed (3 -> 4), Kestrel does NOT get Ranger's Trail (stays 4 from Swift Boots only)
+    state.tiles[coordKey({ x: cx, y: cy - 1 })].biome = 'overgrown_terraces';
     expect(getExplorerEffectiveSpeed(state, state.explorers[1], content)).toBe(4);
     expect(getExplorerEffectiveSpeed(state, state.explorers[0], content)).toBe(4);
 
-    // Verify on Corin's turn start
     state = endTurn(state, content).state;
     expect(getActiveExplorer(state).id).toBe('corin');
     expect(getActiveExplorer(state).speedRemaining).toBe(4);
 
-    // 4. Speed NEVER goes below 1, even with Ice Wraith slow AND Mire Spider web together (penalty = 5!)
     state.explorers[1].speedPenaltyNextTurn = 5;
-    state.tiles[coordKey({ x: 4, y: 8 })].biome = 'sunken_ruins';
+    state.tiles[coordKey({ x: cx, y: cy - 1 })].biome = 'sunken_ruins';
     const slowed = startTurn(state, content);
     expect(slowed.state.explorers[1].speedRemaining).toBe(1);
   });
 
   it('Monuments: build rules, 3 Arc cost, max 2 per explorer, owner-only adjacent +1 Arc, blocks movement, does NOT block Bow Shot', () => {
     let state = createGame({ seed: 'monument-rules', explorerIds: ['aldric', 'kestrel'], content });
-    for (const c of [{ x: 3, y: 9 }, { x: 5, y: 9 }, { x: 4, y: 8 }, { x: 4, y: 7 }]) {
+    state.monsters = [];
+    const { x: cx, y: cy } = state.campPosition;
+    for (const c of [{ x: cx - 1, y: cy }, { x: cx + 1, y: cy }, { x: cx, y: cy - 1 }, { x: cx, y: cy - 2 }]) {
       const t = state.tiles[coordKey(c)];
       t.revealed = true;
       t.entered = true;
@@ -512,65 +531,54 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       { instanceId: 'bm3', cardId: 'build_monument' }
     ];
 
-    // Fails if target tile is NOT adjacent
-    expect(playCard(state, 'aldric', 'bm1', { coord: { x: 4, y: 7 } }, content).ok).toBe(false);
+    expect(playCard(state, 'aldric', 'bm1', { coord: { x: cx, y: cy - 2 } }, content).ok).toBe(false);
 
-    // Fails if target tile is > 1 height level away
-    state.tiles[coordKey({ x: 3, y: 9 })].height = 2;
-    expect(playCard(state, 'aldric', 'bm1', { coord: { x: 3, y: 9 } }, content).ok).toBe(false);
-    state.tiles[coordKey({ x: 3, y: 9 })].height = 0;
+    state.tiles[coordKey({ x: cx - 1, y: cy })].height = 2;
+    expect(playCard(state, 'aldric', 'bm1', { coord: { x: cx - 1, y: cy } }, content).ok).toBe(false);
+    state.tiles[coordKey({ x: cx - 1, y: cy })].height = 0;
 
-    // Fails if target tile is occupied by an explorer, obstacle, or Beast's lair
-    state.explorers[1].position = { x: 3, y: 9 };
-    expect(playCard(state, 'aldric', 'bm1', { coord: { x: 3, y: 9 } }, content).ok).toBe(false);
-    state.explorers[1].position = { x: 4, y: 9 };
+    state.explorers[1].position = { x: cx - 1, y: cy };
+    expect(playCard(state, 'aldric', 'bm1', { coord: { x: cx - 1, y: cy } }, content).ok).toBe(false);
+    state.explorers[1].position = { x: cx, y: cy };
 
-    state.tiles[coordKey({ x: 3, y: 9 })].isBeastLair = true;
-    expect(playCard(state, 'aldric', 'bm1', { coord: { x: 3, y: 9 } }, content).ok).toBe(false);
-    state.tiles[coordKey({ x: 3, y: 9 })].isBeastLair = false;
+    state.tiles[coordKey({ x: cx - 1, y: cy })].isBeastLair = true;
+    expect(playCard(state, 'aldric', 'bm1', { coord: { x: cx - 1, y: cy } }, content).ok).toBe(false);
+    state.tiles[coordKey({ x: cx - 1, y: cy })].isBeastLair = false;
 
-    // Succeeds on valid adjacent revealed tile (3, 9), charging 3 Arcs (10 -> 7)
-    const b1 = playCard(state, 'aldric', 'bm1', { coord: { x: 3, y: 9 } }, content);
+    const b1 = playCard(state, 'aldric', 'bm1', { coord: { x: cx - 1, y: cy } }, content);
     expect(b1.ok).toBe(true);
     state = b1.state;
     expect(state.explorers[0].arcs).toBe(7);
-    expect(state.tiles[coordKey({ x: 3, y: 9 })].monument?.ownerId).toBe('aldric');
+    expect(state.tiles[coordKey({ x: cx - 1, y: cy })].monument?.ownerId).toBe('aldric');
 
-    // Explorers CANNOT enter a Monument tile
-    expect(moveExplorer(state, 'aldric', { x: 3, y: 9 }, content).ok).toBe(false);
+    expect(moveExplorer(state, 'aldric', { x: cx - 1, y: cy }, content).ok).toBe(false);
 
-    // Monsters CANNOT enter a Monument tile
     state.monsters = [
-      { id: 'm_block', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 2, y: 9 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+      { id: 'm_block', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: cx - 2, y: cy }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
     ];
-    state.tiles[coordKey({ x: 2, y: 8 })].obstacle = 'stone_wall';
+    state.tiles[coordKey({ x: cx - 2, y: cy - 1 })].obstacle = 'stone_wall';
     const monTurn = runMonstersTurn(state, content);
-    expect(monTurn.state.monsters[0].position).not.toEqual({ x: 3, y: 9 });
+    expect(monTurn.state.monsters[0].position).not.toEqual({ x: cx - 1, y: cy });
 
-    // Build 2nd Monument on (5, 9) -> succeeds (7 -> 4 Arcs)
     state.monsters = [];
-    const b2 = playCard(state, 'aldric', 'bm2', { coord: { x: 5, y: 9 } }, content);
+    const b2 = playCard(state, 'aldric', 'bm2', { coord: { x: cx + 1, y: cy } }, content);
     expect(b2.ok).toBe(true);
     state = b2.state;
     expect(state.explorers[0].arcs).toBe(4);
 
-    // Build 3rd Monument on (4, 8) -> FAILS (max 2 Monuments per explorer!)
-    expect(playCard(state, 'aldric', 'bm3', { coord: { x: 4, y: 8 } }, content).ok).toBe(false);
+    expect(playCard(state, 'aldric', 'bm3', { coord: { x: cx, y: cy - 1 } }, content).ok).toBe(false);
 
-    // Start of Kestrel's turn (standing at (4, 9), adjacent to Aldric's 2 Monuments): Kestrel gets ONLY +1 base Arc (ZERO from Aldric's Monuments!)
     state.explorers[1].arcs = 2;
     state = endTurn(state, content).state;
     expect(getActiveExplorer(state).id).toBe('kestrel');
-    expect(getActiveExplorer(state).arcs).toBe(3); // 2 + 1 base only!
+    expect(getActiveExplorer(state).arcs).toBe(3);
 
-    // Start of Aldric's next turn (standing at (4, 9), adjacent to his 2 Monuments): +1 base + 2 from Monuments = +3 Arcs!
     state.explorers[0].arcs = 1;
     state = endTurn(state, content).state;
     expect(getActiveExplorer(state).id).toBe('aldric');
-    expect(getActiveExplorer(state).arcs).toBe(4); // 1 + 1 base + 2 Monuments!
+    expect(getActiveExplorer(state).arcs).toBe(4);
 
-    // Move Aldric away from both Monuments -> next turn gets only +1 base Arc
-    state.explorers[0].position = { x: 4, y: 7 };
+    state.explorers[0].position = { x: cx, y: cy - 2 };
     state.explorers[0].arcs = 1;
     const farTurn = startTurn(state, content);
     expect(farTurn.state.explorers[0].arcs).toBe(2);
@@ -627,7 +635,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     sLose.explorers[1].health = 0;
     sLose.explorers[1].knockedOut = true;
     sLose.beast.awakened = true;
-    sLose.beast.position = { x: 4, y: 8 };
+    sLose.beast.position = { x: sLose.campPosition.x, y: sLose.campPosition.y - 1 };
     const loseRes = endTurn(sLose, content);
     expect(loseRes.state.status).toBe('lost');
   });
@@ -660,26 +668,25 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(state.explorers[0].discard.some((c) => c.cardId === 'holy_ward')).toBe(false);
 
     // Verify Kestrel Hunter's Mark (+2 next Bow Shot), Seraphine Whirlwind Blades (AoE 2), Dorvan Iron Stance (3 Shield + push immune), Corin Snare Arrow (slows target)
-    // Hunter's Mark + Bow Shot
+    const { x: px, y: py } = state.campPosition;
     state.activeExplorerIndex = 1;
     state.explorers[1].arcs = 5;
     state.explorers[1].hand.push({ instanceId: 'bs_k', cardId: 'bow_shot' });
-    state.tiles[coordKey({ x: 4, y: 8 })].obstacle = null;
-    state.tiles[coordKey({ x: 4, y: 8 })].height = 0;
-    state.tiles[coordKey({ x: 4, y: 7 })].obstacle = null;
-    state.tiles[coordKey({ x: 4, y: 7 })].height = 0;
+    state.tiles[coordKey({ x: px, y: py - 1 })].obstacle = null;
+    state.tiles[coordKey({ x: px, y: py - 1 })].height = 0;
+    state.tiles[coordKey({ x: px, y: py - 2 })].obstacle = null;
+    state.tiles[coordKey({ x: px, y: py - 2 })].height = 0;
     state.monsters = [
-      { id: 'm_a', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 4, y: 8 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 },
-      { id: 'm_b', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 3, y: 9 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+      { id: 'm_a', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: px, y: py - 1 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 },
+      { id: 'm_b', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: px - 1, y: py }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
     ];
     const hm = state.explorers[1].hand.find((c) => c.cardId === 'hunters_mark')!;
     state = playCard(state, 'kestrel', hm.instanceId, undefined, content).state;
     expect(state.explorers[1].nextBowShotBonusDamage).toBe(2);
     state = playCard(state, 'kestrel', 'bs_k', { monsterId: 'm_a' }, content).state;
-    expect(state.monsters.find((m) => m.id === 'm_a')!.health).toBe(6); // 11 - (3 + 2)
+    expect(state.monsters.find((m) => m.id === 'm_a')!.health).toBe(6);
     expect(state.explorers[1].nextBowShotBonusDamage).toBe(0);
 
-    // Seraphine Whirlwind Blades hits EVERY adjacent enemy for 2 damage
     state.activeExplorerIndex = 2;
     state.explorers[2].arcs = 5;
     const wb = state.explorers[2].hand.find((c) => c.cardId === 'whirlwind_blades')!;
@@ -690,18 +697,17 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(state.monsters.find((m) => m.id === 'm_b')!.health).toBe(4);
     expect(state.explorers[2].hand.some((c) => c.cardId === 'whirlwind_blades')).toBe(true);
 
-    // Corin Snare Arrow applies 1 slow to target monster so it cannot move 1 step next monster turn
     state.activeExplorerIndex = 3;
     state.explorers[3].arcs = 5;
     state.monsters = [
-      { id: 'm_snare', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 4, y: 7 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+      { id: 'm_snare', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: px, y: py - 2 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
     ];
     const sa = state.explorers[3].hand.find((c) => c.cardId === 'snare_arrow')!;
     const saRes = playCard(state, 'corin', sa.instanceId, { monsterId: 'm_snare' }, content);
     expect(saRes.ok).toBe(true);
     expect(saRes.state.monsters[0].slowedNextTurn).toBe(1);
     const afterSlowMon = runMonstersTurn(saRes.state, content);
-    expect(afterSlowMon.state.monsters[0].position).toEqual({ x: 4, y: 7 }); // did NOT move!
+    expect(afterSlowMon.state.monsters[0].position).toEqual({ x: px, y: py - 2 });
     expect(afterSlowMon.state.monsters[0].slowedNextTurn).toBe(0);
 
     // 3. Relic discovery adds non-duplicate earned cards to draw pile up to 4; 5th converts to +2 Arcs

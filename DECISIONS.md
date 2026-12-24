@@ -1,15 +1,9 @@
-# Hollowhearth Launch Build Decisions
+# Hollowhearth Update Pass 3 Decisions
 
-## Architecture & Deployment
-- Pure TypeScript rules engine in `packages/engine` with zero Phaser imports and build-time `/content/*.json` schema validation (`npm run validate:content`).
-- Local rules execution in browser (`packages/client`) served on Cloud Run via zero-dependency Node 22 static server (`server.mjs`) and multi-stage `Dockerfile` (legacy `packages/server`, traitor/building/old-card content removed).
-- Projection and isometric depth sorting isolated in `packages/client/src/projection.ts` so camera rotation can be added later without refactoring rendering or rules.
-
-## Rules Defaults (Where Unspecified)
-1. **Snare Arrow (Corin, 1 Arc, Reusable):** Targets an enemy in straight-line Bow Shot line of sight (range 3, or 4 from high ground; +1 with Long Bow) and applies `-1` Speed on its next movement phase (preventing a 1-step monster or Beast move on that turn).
-2. **Passive Earned Cards (`Swift Boots`, `Sharpened Edge`, `Warm Cloak`, `Lucky Coin`, `Long Bow`, `Herbal Pouch`):** Acquired into the explorer's 4-card earned pool and draw pile (no duplicates, 5th earned discovery converts to `+2 Arcs`). Their passive bonus activates immediately upon discovery, and playing one from hand for `0` Arcs cycles it to discard and draws 1 replacement card.
-3. **Basic Attack:** Always available in hand, tagged `FREE ATTACK`, costs `0` Arcs, deals 1 damage to an adjacent target once per turn.
-4. **Hunter's Mark (Kestrel, 1 Arc, Reusable):** Grants `+2` damage to Kestrel's next Bow Shot played this turn; cleared at end of turn if unused.
-5. **Iron Stance (Dorvan, 1 Arc, Reusable):** Grants `3` Shield and push immunity until the start of Dorvan's next turn.
-6. **Card Hand & Hover Behavior:** Hand fan displays up to 6 cards cleanly with art visible; hovering or selecting a card lifts and expands full text. Selecting highlights valid targets; clicking the card again, clicking empty space, or pressing Escape cancels without spending Arcs.
-7. **Locked Assets:** Pre-change campfire lobby layout, background, logo, room code pill, 6 explorer portraits (`*_card.jpg`), 6 explorer sprites (`*.png`), and per-character glow colors are preserved verbatim from git `HEAD`.
+## Rules & Implementation Defaults
+1. **Camera Rotation (4 Discrete 90-Degree Steps):** Implemented in `packages/client/src/projection.ts` (`stepRotation`, `rotateGridCoord`, `unrotateGridCoord`, `gridToIso`, `computeTileDepth`) with `0.3s` animated rotation (`Q` / `E` keys and Rotate Left / Right buttons beside the board). Rotation changes only the visual projection and depth order; logical tile coordinates and rules never change.
+2. **12×12 Map & Starting Monsters:** Expanded to `12×12` (`144` tiles) with fixed Camp at `(5, 11)` on the bottom edge and Beast lair at Manhattan distance `>= 7` from Camp. At game start, `createGame` reveals `2` normal biome monsters within `4` tiles of Camp in `2` different biomes (marked revealed & entered with `discoveryOutcome: null`, not a discovery result).
+3. **Monster Arc Drops:** Configured in `content/config.json` (`monsterArcDropChance: 0.5`, `monsterArcDropAmount: 1`). Rolled via seeded RNG on small monster defeat only, awarded only to the explorer landing the killing blow, capped at `maxArcs: 10`. The Beast never drops Arcs.
+4. **Private Multiplayer Server:** Authoritative WebSocket server in `packages/server` runs `@hollowhearth/engine`, enforces private room codes only (no public lobby list, no matchmaking), supports `1` to `6` players, rejects duplicate explorer picks, allows the host to start with `1+` players, enforces active-turn ownership, pauses on active-player disconnect until reconnect (matching `playerId` or disconnected name), and lets the host end the game back to the lobby at any time.
+5. **Cloud Run Max Instances:** Because `gcloud` CLI is not installed in the local environment, `max-instances=1` should be confirmed/set in the Google Cloud Run service settings for `hollowhearth-git` (`us-central1`) so all players joining the same room code connect to the single server instance.
+6. **Card Text, Icon Legend & Arcs Sync:** Card descriptions never truncate without hover at `1920x1080` or `1366x768`, an icon legend sits directly below the card hand, and both the top-left explorer panel and top explorer tabs read from the exact same live explorer state (`startingArcs` before a turn starts, `+1` when that explorer's turn starts).

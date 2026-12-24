@@ -1,6 +1,6 @@
-/* Hollowhearth Styles:
-   1. Exact Pre-Change Campfire Lobby & 6-Explorer Character Selection (scoped under .campfire-stage)
-   2. Dark Stone & Parchment In-Game HUD + Gold (Reusable) & Bronze (Earned) Card Frames */
+/* Hollowhearth Update Pass 3 Styles:
+   1. Exact Pre-Change Campfire Lobby & 6-Explorer Private Multiplayer (1 to 6 players)
+   2. 12x12 Isometric Board HUD, Rotation Buttons (Q/E), Full Untruncated Card Text & Icon Legend */
 
 :root {
   --font-display: 'Cinzel', Georgia, serif;
@@ -88,11 +88,11 @@ body,
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 14px 20px 14px;
+  padding: 12px 18px 10px;
 }
 
 /* =========================================================
-   EXACT PRE-CHANGE CAMPFIRE LOBBY & 6-EXPLORER SELECTION
+   EXACT PRE-CHANGE CAMPFIRE LOBBY & PRIVATE MULTIPLAYER (1-6)
    ========================================================= */
 
 .campfire-stage {
@@ -156,7 +156,7 @@ body,
   background: linear-gradient(180deg, rgba(35, 31, 44, 0.94) 0%, rgba(21, 18, 28, 0.96) 100%);
   color: var(--text-body);
   cursor: pointer;
-  transition: border-color 140ms ease, filter 140ms ease, background 140ms ease;
+  transition: border-color 140ms ease, filter 140ms ease;
 }
 
 .campfire-stage button:hover:not(:disabled) {
@@ -173,6 +173,25 @@ body,
 .campfire-stage button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.campfire-stage input.lobby-code-input {
+  width: 112px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-gold-dim);
+  background: rgba(12, 10, 18, 0.92);
+  color: var(--gold-bright);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  outline: none;
+}
+
+.campfire-stage input.lobby-code-input:focus {
+  border-color: var(--teal-accent);
 }
 
 .campfire-vignette {
@@ -200,7 +219,7 @@ body,
 .lobby-corner-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   pointer-events: auto;
 }
 
@@ -208,7 +227,7 @@ body,
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
+  padding: 7px 13px;
   min-width: 235px;
   background: linear-gradient(90deg, rgba(46, 28, 22, 0.94), rgba(24, 17, 24, 0.9));
   border: 2px solid #916535;
@@ -222,8 +241,8 @@ body,
 }
 
 .corner-portrait {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   object-fit: cover;
   object-position: center 14%;
@@ -234,6 +253,10 @@ body,
 .lobby-center-header {
   text-align: center;
   pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
 }
 
 .lobby-center-header img {
@@ -250,6 +273,12 @@ body,
   background: rgba(16, 13, 22, 0.88);
   border: 1.5px solid var(--border-gold-dim);
   font-size: 12.5px;
+}
+
+.lobby-join-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 2px;
 }
 
@@ -273,9 +302,11 @@ body,
 .campfire-actor.slot-1 { left: 38%; top: 61%; }
 .campfire-actor.slot-2 { left: 62%; top: 61%; }
 .campfire-actor.slot-3 { left: 74%; top: 75%; }
+.campfire-actor.slot-4 { left: 17%; top: 64%; }
+.campfire-actor.slot-5 { left: 83%; top: 64%; }
 
 .campfire-actor img.standee {
-  height: min(34vh, 275px);
+  height: min(33vh, 265px);
   width: auto;
   object-fit: contain;
   filter:
@@ -290,7 +321,8 @@ body,
 }
 
 .campfire-actor.slot-2 img.standee,
-.campfire-actor.slot-3 img.standee {
+.campfire-actor.slot-3 img.standee,
+.campfire-actor.slot-5 img.standee {
   transform: scaleX(-1);
 }
 
@@ -371,6 +403,12 @@ body,
   box-shadow: 0 0 22px rgba(248, 212, 134, 0.75);
 }
 
+.campfire-stage .roster-tile.taken {
+  opacity: 0.44;
+  filter: grayscale(0.65);
+  cursor: not-allowed;
+}
+
 .campfire-stage .roster-name {
   position: absolute;
   left: 0;
@@ -393,21 +431,21 @@ body,
 }
 
 /* ===========================
-   IN-GAME TOP BAR: 6 EXPLORERS & ACTIVE EXPLORER CARD
+   IN-GAME TOP BAR: EXPLORER PANEL + ROUND/CODE + 6 TABS + LOG
    =========================== */
 
 .top-hud {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
   width: 100%;
   pointer-events: none;
 }
 
 .explorer-card {
   pointer-events: auto;
-  width: 472px;
+  width: 448px;
   flex: 0 0 auto;
   background: linear-gradient(180deg, rgba(28, 31, 39, 0.96) 0%, rgba(19, 21, 27, 0.97) 100%);
   border: 1.5px solid var(--bronze-border);
@@ -421,7 +459,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 13px;
+  padding: 7px 12px;
   border-bottom: 1px solid rgba(141, 107, 56, 0.48);
   background: linear-gradient(90deg, rgba(200, 159, 82, 0.1) 0%, rgba(28, 31, 39, 0) 55%);
 }
@@ -445,7 +483,7 @@ body,
 
 .explorer-name {
   font-family: var(--font-display);
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--gold-bright);
   letter-spacing: 0.03em;
@@ -464,7 +502,7 @@ body,
 .explorer-stat-row {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 700;
@@ -507,11 +545,11 @@ body,
 .explorer-card-flavor {
   background: linear-gradient(180deg, var(--parchment-bg) 0%, var(--parchment-bg-deep) 100%);
   color: var(--parchment-ink);
-  padding: 6px 13px;
+  padding: 5px 12px;
   font-family: var(--font-flavor);
   font-style: italic;
-  font-size: 13.5px;
-  line-height: 1.3;
+  font-size: 13px;
+  line-height: 1.28;
   border-top: 1px solid rgba(255, 248, 232, 0.45);
 }
 
@@ -519,12 +557,12 @@ body,
   pointer-events: auto;
   display: flex;
   align-items: stretch;
-  gap: 7px;
+  gap: 6px;
   flex-wrap: nowrap;
   background: rgba(17, 19, 24, 0.88);
   border: 1.5px solid var(--bronze-dim);
   border-radius: 7px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.52);
 }
 
@@ -533,14 +571,13 @@ body,
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 0 10px 0 4px;
+  padding: 0 9px 0 4px;
   border-right: 1px solid rgba(141, 107, 56, 0.4);
-  margin-right: 2px;
   white-space: nowrap;
 }
 
 .round-label {
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.09em;
@@ -549,10 +586,28 @@ body,
 
 .round-value {
   font-family: var(--font-mono);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--gold-bright);
   font-variant-numeric: tabular-nums;
+}
+
+.code-tag {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 9px 0 4px;
+  border-right: 1px solid rgba(141, 107, 56, 0.4);
+  white-space: nowrap;
+}
+
+.code-value {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--teal-accent);
+  letter-spacing: 0.06em;
 }
 
 .roster-item {
@@ -561,14 +616,14 @@ body,
   border-radius: 5px;
   background: linear-gradient(180deg, #212530 0%, #171a22 100%);
   color: var(--ink-light);
-  padding: 5px 9px;
+  padding: 5px 8px;
   cursor: pointer;
   text-align: left;
   display: flex;
   flex-direction: column;
   gap: 3px;
   transition: border-color 140ms ease, background 140ms ease;
-  min-width: 146px;
+  min-width: 138px;
 }
 
 .roster-item:hover {
@@ -595,13 +650,13 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
 }
 
 .roster-name-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .roster-dot {
@@ -614,7 +669,7 @@ body,
 
 .hud-roster-name {
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--gold-bright);
   letter-spacing: 0.03em;
@@ -623,24 +678,23 @@ body,
 
 .roster-turn-pill {
   font-family: var(--font-body);
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: #19130b;
   background: var(--gold-bright);
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: 3px;
 }
 
 .roster-stats {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink-light);
   white-space: nowrap;
-  letter-spacing: 0.01em;
 }
 
 .roster-stats .stat-sep {
@@ -680,19 +734,91 @@ body,
   background: linear-gradient(180deg, #2c313f 0%, #1d212b 100%);
 }
 
+/* Disconnect Pause Banner */
+.pause-banner {
+  pointer-events: auto;
+  align-self: center;
+  background: rgba(46, 24, 18, 0.96);
+  border: 1.5px solid var(--gold-main);
+  color: var(--ink-light);
+  padding: 8px 18px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65);
+}
+
 /* ===========================
-   BOTTOM HUD: CARD HAND FAN (GOLD REUSABLE / BRONZE EARNED) + MOVE & END TURN
+   MAP ROTATION BUTTONS BESIDE THE BOARD (Q / E)
+   =========================== */
+
+.rotate-controls-layer {
+  position: fixed;
+  top: 46%;
+  left: 24px;
+  right: 24px;
+  transform: translateY(-50%);
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 14;
+}
+
+.rotate-btn {
+  pointer-events: auto;
+  appearance: none;
+  background: linear-gradient(180deg, rgba(31, 35, 45, 0.94) 0%, rgba(19, 22, 29, 0.96) 100%);
+  border: 1.5px solid var(--bronze-border);
+  border-radius: 8px;
+  color: var(--gold-bright);
+  padding: 10px 12px;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.56);
+  transition: border-color 140ms ease, filter 140ms ease, transform 100ms ease;
+}
+
+.rotate-btn:hover {
+  border-color: var(--gold-bright);
+  filter: brightness(1.12);
+}
+
+.rotate-btn:active {
+  transform: scale(0.97);
+}
+
+.rotate-key {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  letter-spacing: 0.08em;
+}
+
+/* ===========================
+   BOTTOM HUD: FULL-TEXT CARD HAND + ICON LEGEND + MOVE & END TURN
    =========================== */
 
 .bottom-hud {
   position: relative;
   display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 18px;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
   width: 100%;
   pointer-events: none;
-  padding-bottom: 2px;
+}
+
+.bottom-hud-main {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 16px;
+  width: 100%;
+  pointer-events: none;
 }
 
 .hand-stage {
@@ -700,7 +826,7 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .selection-bar {
@@ -750,20 +876,21 @@ body,
 .card-hand {
   pointer-events: auto;
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
   justify-content: center;
-  padding: 8px 14px 4px;
+  padding: 7px 12px 4px;
   background: linear-gradient(180deg, rgba(16, 18, 24, 0.74) 0%, rgba(12, 13, 18, 0.9) 100%);
   border: 1px solid rgba(141, 107, 56, 0.48);
   border-radius: 10px;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.62);
 }
 
+/* Full untruncated card text without hover at BOTH 1920x1080 and 1366x768 */
 .game-card {
   position: relative;
-  width: 152px;
-  height: 204px;
-  margin-left: -6px;
+  width: 162px;
+  min-height: 218px;
+  margin-left: -3px;
   border-radius: 9px;
   border: 2.2px solid #9e7941;
   background: linear-gradient(180deg, #27221c 0%, #181614 100%);
@@ -774,7 +901,7 @@ body,
   cursor: pointer;
   text-align: left;
   color: var(--ink-light);
-  transition: transform 150ms ease, height 150ms ease, border-color 150ms ease, box-shadow 150ms ease, z-index 0s;
+  transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease, z-index 0s;
   transform-origin: bottom center;
   z-index: 1;
 }
@@ -783,20 +910,15 @@ body,
   margin-left: 0;
 }
 
-/* Clean fan: only the hovered or selected card expands to show full text! */
 .game-card:hover {
-  transform: translateY(-20px) scale(1.06);
-  height: auto;
-  min-height: 214px;
+  transform: translateY(-16px) scale(1.04);
   border-color: #ffe394;
   box-shadow: 0 16px 30px rgba(0, 0, 0, 0.76), inset 0 0 0 1px rgba(255, 232, 168, 0.5);
   z-index: 20;
 }
 
 .game-card.is-selected {
-  transform: translateY(-22px) scale(1.06);
-  height: auto;
-  min-height: 214px;
+  transform: translateY(-18px) scale(1.05);
   border-color: var(--teal-accent);
   box-shadow: 0 18px 32px rgba(0, 0, 0, 0.8), 0 0 0 2px rgba(79, 209, 197, 0.35);
   z-index: 25;
@@ -806,7 +928,6 @@ body,
   opacity: 0.62;
 }
 
-/* Frame colors per Addendum 2: Reusable = Gold frame, Earned = Bronze frame */
 .game-card.type-reusable {
   border-color: #e6bf64;
   background: linear-gradient(180deg, #322818 0%, #1b160e 100%);
@@ -823,10 +944,10 @@ body,
   position: absolute;
   top: -7px;
   left: -7px;
-  min-width: 38px;
-  height: 26px;
+  min-width: 36px;
+  height: 24px;
   padding: 0 6px;
-  border-radius: 13px;
+  border-radius: 12px;
   background: linear-gradient(180deg, #3a2d1b 0%, #1d150c 100%);
   border: 1.5px solid var(--gold-bright);
   box-shadow: 0 3px 8px rgba(0, 0, 0, 0.65);
@@ -849,7 +970,7 @@ body,
 
 .card-cost-num {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--gold-bright);
   font-variant-numeric: tabular-nums;
@@ -865,7 +986,7 @@ body,
 
 .card-art {
   width: 100%;
-  height: 70px;
+  height: 54px;
   border-radius: 5px 5px 2px 2px;
   overflow: hidden;
   border: 1px solid rgba(141, 107, 56, 0.55);
@@ -884,21 +1005,19 @@ body,
   background: linear-gradient(180deg, #1b1e26 0%, #12141a 100%);
   border-top: 1px solid rgba(200, 159, 82, 0.72);
   border-bottom: 1px solid rgba(200, 159, 82, 0.72);
-  padding: 3px 5px;
+  padding: 2.5px 4px;
   text-align: center;
   flex: 0 0 auto;
 }
 
 .card-title {
   font-family: var(--font-display);
-  font-size: 10.8px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--gold-bright);
   letter-spacing: 0.02em;
   line-height: 1.15;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .card-stats {
@@ -906,9 +1025,9 @@ body,
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 3px 4px;
+  padding: 2.5px 4px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--ink-light);
   background: rgba(15, 17, 22, 0.72);
@@ -930,39 +1049,54 @@ body,
   padding: 4px 6px 3px;
   color: var(--parchment-ink);
   font-family: var(--font-body);
-  font-size: 9.6px;
+  font-size: 9.2px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1.24;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  overflow: hidden;
 }
 
+/* NEVER truncate card descriptions */
 .card-desc {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.game-card:hover .card-desc,
-.game-card.is-selected .card-desc {
-  -webkit-line-clamp: unset;
-  display: block;
+  white-space: normal;
+  overflow: visible;
 }
 
 .card-tag {
-  font-size: 8.5px;
+  font-size: 8.2px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--parchment-muted);
   border-top: 1px solid rgba(90, 70, 44, 0.25);
   padding-top: 2px;
-  margin-top: 2px;
+  margin-top: 3px;
   width: 100%;
   text-align: center;
+}
+
+/* Compact Icon Legend Directly Under Card Hand */
+.card-icon-legend {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 3px 14px;
+  border-radius: 14px;
+  background: rgba(15, 17, 23, 0.86);
+  border: 1px solid rgba(141, 107, 56, 0.42);
+  font-family: var(--font-body);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 
 .action-buttons {
@@ -970,12 +1104,12 @@ body,
   display: flex;
   flex-direction: column;
   gap: 9px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .action-btn {
   appearance: none;
-  min-width: 128px;
+  min-width: 126px;
   height: 46px;
   padding: 0 18px;
   border-radius: 6px;
@@ -1014,8 +1148,8 @@ body,
 .log-drawer {
   pointer-events: auto;
   position: absolute;
-  top: 64px;
-  right: 20px;
+  top: 62px;
+  right: 18px;
   width: 340px;
   max-height: 460px;
   background: rgba(18, 21, 28, 0.97);
@@ -1085,22 +1219,28 @@ body,
   padding: 8px 12px;
   border-top: 1px solid rgba(141, 107, 56, 0.35);
   display: flex;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .drawer-util-btn {
-  flex: 1;
+  flex: 1 1 auto;
   appearance: none;
   background: #232834;
   border: 1px solid var(--bronze-dim);
   border-radius: 4px;
   color: var(--ink-light);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   padding: 6px 8px;
   cursor: pointer;
   text-transform: uppercase;
   letter-spacing: 0.06em;
+}
+
+.drawer-util-btn.danger {
+  border-color: var(--ember-warn);
+  color: #f4a494;
 }
 
 .board-tooltip {
@@ -1132,7 +1272,7 @@ body,
 .error-toast {
   position: fixed;
   left: 50%;
-  bottom: 240px;
+  bottom: 266px;
   transform: translateX(-50%);
   z-index: 50;
   background: rgba(48, 20, 16, 0.96);
@@ -1201,9 +1341,13 @@ body,
   margin-bottom: 20px;
 }
 
+/* ===========================
+   RESPONSIVE FIT AT 1366x768 (ZERO CLIPPING, FULL CARD TEXT)
+   =========================== */
+
 @media (max-width: 1520px) {
   #hud-overlay {
-    padding: 10px 14px 10px;
+    padding: 8px 12px 7px;
   }
 
   .top-hud {
@@ -1211,16 +1355,21 @@ body,
   }
 
   .explorer-card {
-    width: 318px;
+    width: 300px;
   }
 
   .explorer-card-header {
-    padding: 6px 9px;
+    padding: 5px 8px;
     gap: 6px;
   }
 
+  .explorer-mini-portrait {
+    width: 24px;
+    height: 24px;
+  }
+
   .explorer-name {
-    font-size: 15px;
+    font-size: 14.5px;
   }
 
   .explorer-role {
@@ -1228,13 +1377,13 @@ body,
   }
 
   .explorer-stat-row {
-    font-size: 10.5px;
+    font-size: 10px;
     gap: 4px;
   }
 
   .explorer-card-flavor {
-    font-size: 11.5px;
-    padding: 4px 9px;
+    font-size: 11px;
+    padding: 4px 8px;
   }
 
   .hud-roster-strip {
@@ -1242,50 +1391,89 @@ body,
     padding: 4px 6px;
   }
 
-  .round-tag {
-    padding: 0 6px 0 2px;
-    margin-right: 0;
+  .round-tag,
+  .code-tag {
+    padding: 0 5px 0 2px;
   }
 
   .round-value {
-    font-size: 13px;
+    font-size: 12.5px;
+  }
+
+  .code-value {
+    font-size: 10px;
   }
 
   .roster-item {
     min-width: 0;
-    padding: 4px 6px;
+    padding: 3.5px 5.5px;
   }
 
   .hud-roster-name {
-    font-size: 11.5px;
+    font-size: 11px;
   }
 
   .roster-stats {
-    font-size: 9px;
+    font-size: 8.8px;
   }
 
   .roster-stats .stat-sep {
-    margin: 0 2px;
+    margin: 0 1.5px;
   }
 
   .corner-menu-btn {
-    padding: 7px 10px;
+    padding: 6px 10px;
     font-size: 10.5px;
   }
 
+  .rotate-controls-layer {
+    left: 14px;
+    right: 14px;
+  }
+
+  .rotate-btn {
+    padding: 8px 9px;
+  }
+
   .game-card {
-    width: 136px;
-    height: 186px;
-    margin-left: -6px;
+    width: 146px;
+    min-height: 192px;
+    margin-left: -2px;
+    padding: 4px;
   }
 
   .card-art {
-    height: 60px;
+    height: 44px;
+  }
+
+  .card-title {
+    font-size: 9.8px;
+  }
+
+  .card-stats {
+    font-size: 9.2px;
+    padding: 2px 3px;
+  }
+
+  .card-parchment {
+    font-size: 8.4px;
+    line-height: 1.18;
+    padding: 3px 5px 2px;
+  }
+
+  .card-tag {
+    font-size: 7.6px;
+  }
+
+  .card-icon-legend {
+    font-size: 9.8px;
+    gap: 10px;
+    padding: 2px 12px;
   }
 
   .action-btn {
-    min-width: 110px;
-    height: 40px;
-    font-size: 12px;
+    min-width: 108px;
+    height: 38px;
+    font-size: 11.5px;
   }
 }

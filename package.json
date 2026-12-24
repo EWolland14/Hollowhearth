@@ -2,18 +2,18 @@
   "name": "hollowhearth",
   "version": "0.1.0",
   "private": true,
-  "description": "Hollowhearth (Phase 1) - Rules Engine and Playable Isometric Board",
+  "description": "Hollowhearth - 12x12 Isometric Co-op Survival Board Game with Private Multiplayer",
   "workspaces": [
     "packages/engine",
+    "packages/server",
     "packages/client"
   ],
   "scripts": {
     "validate:content": "npm run validate:content --workspace=@hollowhearth/engine",
-    "build": "npm run validate:content && npm run build --workspace=@hollowhearth/engine && npm run build --workspace=@hollowhearth/client",
-    "test": "npm test --workspace=@hollowhearth/engine",
-    "sim": "npm run sim --workspace=@hollowhearth/engine",
+    "build": "npm run validate:content && npm run build --workspace=@hollowhearth/engine && npm run build --workspace=@hollowhearth/server && npm run build --workspace=@hollowhearth/client",
+    "test": "npm test --workspace=@hollowhearth/engine && npm test --workspace=@hollowhearth/server && npm test --workspace=@hollowhearth/client",
     "dev": "npm run dev --workspace=@hollowhearth/client",
-    "preview": "npm run preview --workspace=@hollowhearth/client"
+    "start": "node packages/server/dist/index.js"
   },
   "devDependencies": {
     "typescript": "^5.7.3",

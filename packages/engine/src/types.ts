@@ -176,6 +176,10 @@ export interface GameConfig {
   reusableCardsPerExplorer: number;
   maxEarnedCards: number;
   earnedOverflowArcs: number;
+  startingMonstersCount: number;
+  startingMonsterMaxDistanceFromCamp: number;
+  monsterArcDropChance: number;
+  monsterArcDropAmount: number;
   basicStrikeDamage: number;
   basicStrikeRange: number;
   reviveHealth: number;
@@ -377,6 +381,7 @@ export interface GameState {
     monumentsBuilt: number;
     arcsEarnedTotal: number;
     arcsEarnedFromMonuments: number;
+    arcsEarnedFromDrops: number;
   };
 }
 

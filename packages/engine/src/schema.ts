@@ -101,7 +101,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     );
   }
   const beastLairMinDistance = assertInt(cfg, 'beastLairMinDistance', 'config.json', 1);
-  const minPlayers = assertInt(cfg, 'minPlayers', 'config.json', 2);
+  const minPlayers = assertInt(cfg, 'minPlayers', 'config.json', 1);
   const maxPlayers = assertInt(cfg, 'maxPlayers', 'config.json', minPlayers);
   const maxArcs = assertInt(cfg, 'maxArcs', 'config.json', 1);
   const arcsPerTurn = assertInt(cfg, 'arcsPerTurn', 'config.json', 0);
@@ -110,6 +110,13 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
   const reusableCardsPerExplorer = assertInt(cfg, 'reusableCardsPerExplorer', 'config.json', 2);
   const maxEarnedCards = assertInt(cfg, 'maxEarnedCards', 'config.json', 1);
   const earnedOverflowArcs = assertInt(cfg, 'earnedOverflowArcs', 'config.json', 1);
+  const startingMonstersCount = assertInt(cfg, 'startingMonstersCount', 'config.json', 0);
+  const startingMonsterMaxDistanceFromCamp = assertInt(cfg, 'startingMonsterMaxDistanceFromCamp', 'config.json', 1);
+  const monsterArcDropChance = cfg.monsterArcDropChance;
+  if (typeof monsterArcDropChance !== 'number' || Number.isNaN(monsterArcDropChance) || monsterArcDropChance < 0 || monsterArcDropChance > 1) {
+    throw new Error(`config.json: "monsterArcDropChance" must be a number in [0, 1]`);
+  }
+  const monsterArcDropAmount = assertInt(cfg, 'monsterArcDropAmount', 'config.json', 0);
   const basicStrikeDamage = assertInt(cfg, 'basicStrikeDamage', 'config.json', 1);
   const basicStrikeRange = assertInt(cfg, 'basicStrikeRange', 'config.json', 1);
   const reviveHealth = assertInt(cfg, 'reviveHealth', 'config.json', 1);
@@ -139,6 +146,10 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     reusableCardsPerExplorer,
     maxEarnedCards,
     earnedOverflowArcs,
+    startingMonstersCount,
+    startingMonsterMaxDistanceFromCamp,
+    monsterArcDropChance,
+    monsterArcDropAmount,
     basicStrikeDamage,
     basicStrikeRange,
     reviveHealth,

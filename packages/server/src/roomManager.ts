@@ -1,0 +1,334 @@
+// Authoritative Private Multiplayer Room Manager for Hollowhearth.
+// Private lobbies ONLY (no public list, no matchmaking). Holds 1 to 6 players per room.
+
+import {
+  basicStrike,
+  createGame,
+  endTurn,
+  getActiveExplorer,
+  loadContent,
+  moveExplorerAlongPath,
+  playCard,
+  type ActionResult,
+  type ActionTarget,
+  type ContentBundle,
+  type Coord,
+  type GameEvent,
+  type GameState
+} from '@hollowhearth/engine';
+
+export interface RoomPlayer {
+  id: string;
+  name: string;
+  explorerId: string;
+  ready: boolean;
+  connected: boolean;
+  isHost: boolean;
+}
+
+export interface RoomSnapshot {
+  code: string;
+  status: 'lobby' | 'playing';
+  hostPlayerId: string;
+  maxPlayers: number;
+  players: RoomPlayer[];
+  pausedByDisconnect: boolean;
+  disconnectedPlayerName: string | null;
+  gameState: GameState | null;
+  lastEvents: GameEvent[];
+}
+
+interface InternalRoom {
+  code: string;
+  status: 'lobby' | 'playing';
+  hostPlayerId: string;
+  players: RoomPlayer[];
+  gameState: GameState | null;
+  lastEvents: GameEvent[];
+}
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export class RoomManager {
+  private content: ContentBundle;
+  private rooms = new Map<string, InternalRoom>();
+  private playerCounter = 0;
+
+  constructor(content: ContentBundle = loadContent()) {
+    this.content = content;
+  }
+
+  private nextPlayerId(): string {
+    this.playerCounter += 1;
+    return `plr_${this.playerCounter}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  private generateCode(): string {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      let code = '';
+      for (let i = 0; i < 6; i++) {
+        code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+      }
+      if (!this.rooms.has(code)) return code;
+    }
+    return `HH${Date.now().toString(36).slice(-4).toUpperCase()}`;
+  }
+
+  private firstFreeExplorerId(room: InternalRoom): string | null {
+    const taken = new Set(room.players.map((p) => p.explorerId));
+    const found = this.content.lists.explorers.find((e) => !taken.has(e.id));
+    return found?.id ?? null;
+  }
+
+  public getRoomSnapshot(code: string): RoomSnapshot | null {
+    const room = this.rooms.get(code.trim().toUpperCase());
+    if (!room) return null;
+
+    let pausedByDisconnect = false;
+    let disconnectedPlayerName: string | null = null;
+    if (room.status === 'playing' && room.gameState && room.gameState.status === 'active') {
+      const activeExp = getActiveExplorer(room.gameState);
+      const owner = room.players.find((p) => p.explorerId === activeExp.id);
+      if (owner && !owner.connected) {
+        pausedByDisconnect = true;
+        disconnectedPlayerName = owner.name;
+      }
+    }
+
+    return {
+      code: room.code,
+      status: room.status,
+      hostPlayerId: room.hostPlayerId,
+      maxPlayers: this.content.config.maxPlayers,
+      players: room.players.map((p) => ({ ...p })),
+      pausedByDisconnect,
+      disconnectedPlayerName,
+      gameState: room.gameState,
+      lastEvents: room.lastEvents
+    };
+  }
+
+  public createRoom(hostName: string): { ok: true; roomCode: string; playerId: string; room: RoomSnapshot } {
+    const code = this.generateCode();
+    const playerId = this.nextPlayerId();
+    const firstExplorer = this.content.lists.explorers[0];
+    const cleanName = hostName.trim().slice(0, 24) || firstExplorer.name;
+
+    const room: InternalRoom = {
+      code,
+      status: 'lobby',
+      hostPlayerId: playerId,
+      players: [
+        {
+          id: playerId,
+          name: cleanName,
+          explorerId: firstExplorer.id,
+          ready: false,
+          connected: true,
+          isHost: true
+        }
+      ],
+      gameState: null,
+      lastEvents: []
+    };
+    this.rooms.set(code, room);
+    return { ok: true, roomCode: code, playerId, room: this.getRoomSnapshot(code)! };
+  }
+
+  public joinRoom(
+    rawCode: string,
+    playerName: string,
+    reconnectPlayerId?: string
+  ): { ok: true; roomCode: string; playerId: string; room: RoomSnapshot } | { ok: false; error: string } {
+    const code = rawCode.trim().toUpperCase();
+    const room = this.rooms.get(code);
+    if (!room) {
+      return { ok: false, error: `Room "${code}" was not found.` };
+    }
+
+    // Reconnect by existing playerId
+    if (reconnectPlayerId) {
+      const existing = room.players.find((p) => p.id === reconnectPlayerId);
+      if (existing) {
+        existing.connected = true;
+        return { ok: true, roomCode: code, playerId: existing.id, room: this.getRoomSnapshot(code)! };
+      }
+    }
+
+    // Reconnect to a disconnected seat during an active game by matching player name
+    const cleanName = playerName.trim().slice(0, 24);
+    if (room.status === 'playing') {
+      const disconnectedSeat = room.players.find(
+        (p) => !p.connected && (cleanName.length === 0 || p.name.toLowerCase() === cleanName.toLowerCase())
+      );
+      if (disconnectedSeat) {
+        disconnectedSeat.connected = true;
+        return { ok: true, roomCode: code, playerId: disconnectedSeat.id, room: this.getRoomSnapshot(code)! };
+      }
+      return { ok: false, error: 'That game is already in progress.' };
+    }
+
+    if (room.players.length >= this.content.config.maxPlayers) {
+      return { ok: false, error: `Lobby is full (maximum ${this.content.config.maxPlayers} players).` };
+    }
+
+    const freeExplorerId = this.firstFreeExplorerId(room);
+    if (!freeExplorerId) {
+      return { ok: false, error: 'No explorers remain available in this lobby.' };
+    }
+    const expDef = this.content.explorers.get(freeExplorerId)!;
+    const playerId = this.nextPlayerId();
+    room.players.push({
+      id: playerId,
+      name: cleanName || expDef.name,
+      explorerId: freeExplorerId,
+      ready: false,
+      connected: true,
+      isHost: false
+    });
+    return { ok: true, roomCode: code, playerId, room: this.getRoomSnapshot(code)! };
+  }
+
+  public selectExplorer(
+    code: string,
+    playerId: string,
+    explorerId: string
+  ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
+    const room = this.rooms.get(code.trim().toUpperCase());
+    if (!room) return { ok: false, error: 'Room not found.' };
+    if (room.status !== 'lobby') return { ok: false, error: 'Cannot change explorers after the game starts.' };
+    if (!this.content.explorers.has(explorerId)) return { ok: false, error: 'Unknown explorer.' };
+
+    const player = room.players.find((p) => p.id === playerId);
+    if (!player) return { ok: false, error: 'Player not found in room.' };
+
+    const takenByOther = room.players.find((p) => p.id !== playerId && p.explorerId === explorerId);
+    if (takenByOther) {
+      return { ok: false, error: 'That explorer is already picked by another player.' };
+    }
+
+    player.explorerId = explorerId;
+    return { ok: true, room: this.getRoomSnapshot(room.code)! };
+  }
+
+  public toggleReady(code: string, playerId: string): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
+    const room = this.rooms.get(code.trim().toUpperCase());
+    if (!room) return { ok: false, error: 'Room not found.' };
+    if (room.status !== 'lobby') return { ok: false, error: 'Game already started.' };
+    const player = room.players.find((p) => p.id === playerId);
+    if (!player) return { ok: false, error: 'Player not found in room.' };
+    player.ready = !player.ready;
+    return { ok: true, room: this.getRoomSnapshot(room.code)! };
+  }
+
+  public startGame(
+    code: string,
+    requesterId: string,
+    seed?: string
+  ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
+    const room = this.rooms.get(code.trim().toUpperCase());
+    if (!room) return { ok: false, error: 'Room not found.' };
+    if (room.hostPlayerId !== requesterId) {
+      return { ok: false, error: 'Only the host can start the game.' };
+    }
+    if (room.players.length < this.content.config.minPlayers) {
+      return { ok: false, error: 'At least one player must be in the lobby to start.' };
+    }
+    const explorerIds = room.players.map((p) => p.explorerId);
+    if (new Set(explorerIds).size !== explorerIds.length) {
+      return { ok: false, error: 'Each player must have a unique explorer.' };
+    }
+
+    const finalSeed = seed?.trim() || `hh-${room.code.toLowerCase()}-${Date.now().toString(36)}`;
+    room.gameState = createGame({ seed: finalSeed, explorerIds, content: this.content });
+    room.status = 'playing';
+    room.lastEvents = room.gameState.events.slice(-6);
+    return { ok: true, room: this.getRoomSnapshot(room.code)! };
+  }
+
+  public endGame(code: string, requesterId: string): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
+    const room = this.rooms.get(code.trim().toUpperCase());
+    if (!room) return { ok: false, error: 'Room not found.' };
+    if (room.hostPlayerId !== requesterId) {
+      return { ok: false, error: 'Only the host can end the game.' };
+    }
+    room.status = 'lobby';
+    room.gameState = null;
+    room.lastEvents = [];
+    for (const p of room.players) p.ready = false;
+    return { ok: true, room: this.getRoomSnapshot(room.code)! };
+  }
+
+  public markDisconnected(code: string, playerId: string): RoomSnapshot | null {
+    const room = this.rooms.get(code.trim().toUpperCase());
+    if (!room) return null;
+    const player = room.players.find((p) => p.id === playerId);
+    if (!player) return this.getRoomSnapshot(room.code);
+    player.connected = false;
+    return this.getRoomSnapshot(room.code);
+  }
+
+  private assertCanAct(
+    room: InternalRoom,
+    playerId: string
+  ): { ok: true; state: GameState; explorerId: string } | { ok: false; error: string } {
+    if (room.status !== 'playing' || !room.gameState) {
+      return { ok: false, error: 'Game has not started.' };
+    }
+    if (room.gameState.status !== 'active') {
+      return { ok: false, error: 'Game has already ended.' };
+    }
+    const activeExp = getActiveExplorer(room.gameState);
+    const owner = room.players.find((p) => p.explorerId === activeExp.id);
+    if (!owner) {
+      return { ok: false, error: 'Active explorer has no owner.' };
+    }
+    if (!owner.connected) {
+      return { ok: false, error: `Game paused: waiting for ${owner.name} to reconnect.` };
+    }
+    if (owner.id !== playerId) {
+      return { ok: false, error: `It is ${owner.name}'s turn (${activeExp.name}).` };
+    }
+    return { ok: true, state: room.gameState, explorerId: activeExp.id };
+  }
+
+  public performAction(
+    code: string,
+    playerId: string,
+    action:
+      | { kind: 'move'; coord: Coord }
+      | { kind: 'play_card'; cardInstanceId: string; target?: ActionTarget }
+      | { kind: 'basic_attack'; target: ActionTarget }
+      | { kind: 'end_turn' }
+  ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
+    const room = this.rooms.get(code.trim().toUpperCase());
+    if (!room) return { ok: false, error: 'Room not found.' };
+
+    const auth = this.assertCanAct(room, playerId);
+    if (!auth.ok) return auth;
+
+    let res: ActionResult;
+    switch (action.kind) {
+      case 'move':
+        res = moveExplorerAlongPath(auth.state, auth.explorerId, action.coord, this.content);
+        break;
+      case 'play_card':
+        res = playCard(auth.state, auth.explorerId, action.cardInstanceId, action.target, this.content);
+        break;
+      case 'basic_attack':
+        res = basicStrike(auth.state, auth.explorerId, action.target, this.content);
+        break;
+      case 'end_turn':
+        res = endTurn(auth.state, this.content);
+        break;
+    }
+
+    if (!res.ok) {
+      return { ok: false, error: res.error ?? 'Action rejected by rules engine.' };
+    }
+
+    room.gameState = res.state;
+    room.lastEvents = res.events;
+    return { ok: true, room: this.getRoomSnapshot(room.code)! };
+  }
+}

@@ -19,10 +19,11 @@ import {
   gridToIso,
   HALF_TILE_H,
   HALF_TILE_W,
-  HEIGHT_LEVEL_PX,
   isoToFlatGrid,
   pointInDiamond,
-  tileSkirtPx
+  stepRotation,
+  tileSkirtPx,
+  type RotationStep
 } from './projection.js';
 
 export type BoardInteractionMode =
@@ -98,11 +99,16 @@ export class IsometricBoardScene extends Phaser.Scene {
   private dragStart = { x: 0, y: 0 };
   private camStart = { x: 0, y: 0 };
 
-  // Canvas texture bounds in world space
-  private readonly boardCanvasW = 1480;
-  private readonly boardCanvasH = 920;
-  private readonly boardOriginX = 740;
-  private readonly boardOriginY = 175;
+  // 4-step 90-degree camera rotation state (animates smoothly over 0.3s)
+  private rotation: RotationStep = 0;
+  private angleOffsetRad = 0;
+  private rotating = false;
+
+  // Canvas texture bounds in world space (centered at (0, 0) for 12x12 diamond + recessed mat)
+  private readonly boardCanvasW = 1660;
+  private readonly boardCanvasH = 1040;
+  private readonly boardOriginX = 830;
+  private readonly boardOriginY = 520;
 
   constructor(callbacks: BoardCallbacks) {
     super('IsometricBoardScene');
@@ -227,6 +233,52 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.reducedMotion = enabled;
   }
 
+  private project(x: number, y: number, h: number): { x: number; y: number } {
+    const w = this.state?.width ?? 12;
+    const ht = this.state?.height ?? 12;
+    return gridToIso(x, y, h, w, ht, this.rotation, this.angleOffsetRad);
+  }
+
+  private tileDepth(x: number, y: number): number {
+    const w = this.state?.width ?? 12;
+    const ht = this.state?.height ?? 12;
+    return computeTileDepth(x, y, w, ht, this.rotation, this.angleOffsetRad);
+  }
+
+  public getRotation(): RotationStep {
+    return this.rotation;
+  }
+
+  /** Rotates camera left (-1) or right (+1) in four exact 90-degree steps over 0.3s. */
+  public rotate(delta: -1 | 1): void {
+    if (this.rotating || !this.tweens) return;
+    const nextRot = stepRotation(this.rotation, delta);
+    const startOffset = -delta * (Math.PI / 2);
+    this.rotation = nextRot;
+    if (this.reducedMotion) {
+      this.angleOffsetRad = 0;
+      this.redrawAll();
+      return;
+    }
+    this.rotating = true;
+    const proxy = { offset: startOffset };
+    this.tweens.add({
+      targets: proxy,
+      offset: 0,
+      duration: 300,
+      ease: 'Cubic.easeInOut',
+      onUpdate: () => {
+        this.angleOffsetRad = proxy.offset;
+        this.redrawAll();
+      },
+      onComplete: () => {
+        this.angleOffsetRad = 0;
+        this.rotating = false;
+        this.redrawAll();
+      }
+    });
+  }
+
   /** Smoothly slides ONLY the moving explorer sprite after the rules engine confirms a move. */
   public animateMove(explorerId: string, from: Coord, to: Coord): void {
     if (!this.state || !this.tweens) return;
@@ -234,8 +286,8 @@ export class IsometricBoardScene extends Phaser.Scene {
     if (!spr) return;
     const fromTile = this.state.tiles[coordKey(from)];
     const toTile = this.state.tiles[coordKey(to)];
-    const startIso = gridToIso(from.x, from.y, fromTile?.revealed ? fromTile.height : 0);
-    const endIso = gridToIso(to.x, to.y, toTile?.revealed ? toTile.height : 0);
+    const startIso = this.project(from.x, from.y, fromTile?.revealed ? fromTile.height : 0);
+    const endIso = this.project(to.x, to.y, toTile?.revealed ? toTile.height : 0);
     const duration = this.reducedMotion ? 80 : 240;
     spr.setPosition(startIso.x, startIso.y + 5);
     this.tweens.add({
@@ -264,8 +316,8 @@ export class IsometricBoardScene extends Phaser.Scene {
     const req = this.fxQueue.shift()!;
     const fromTile = this.state.tiles[coordKey(req.from)];
     const toTile = this.state.tiles[coordKey(req.to)];
-    const p1 = gridToIso(req.from.x, req.from.y, fromTile?.revealed ? fromTile.height : 0);
-    const p2 = gridToIso(req.to.x, req.to.y, toTile?.revealed ? toTile.height : 0);
+    const p1 = this.project(req.from.x, req.from.y, fromTile?.revealed ? fromTile.height : 0);
+    const p2 = this.project(req.to.x, req.to.y, toTile?.revealed ? toTile.height : 0);
     const col = hexToInt(req.colorHex ?? (req.kind === 'ranged' ? '#88d8d0' : req.kind === 'magic' ? '#e9c675' : '#f4b56a'));
     const totalMs = this.reducedMotion ? 220 : 660;
 
@@ -375,16 +427,18 @@ export class IsometricBoardScene extends Phaser.Scene {
     if (!this.cameras?.main) return;
     const vw = this.scale.width || 1920;
     const vh = this.scale.height || 1080;
-    // Leave generous wood-table margin above (top bar ~102px) and below (card hand ~238px)
-    const usableH = Math.max(320, vh - 356);
-    const usableW = Math.max(480, vw - 160);
-    const zoomX = usableW / 1280;
-    const zoomY = usableH / 700;
-    const zoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.72, 1.06);
+    const isCompact = vw <= 1520 || vh <= 840;
+    const topPad = isCompact ? 88 : 104;
+    const bottomPad = isCompact ? 242 : 272;
+    const usableH = Math.max(280, vh - topPad - bottomPad);
+    const usableW = Math.max(480, vw - (isCompact ? 180 : 220));
+    // 12x12 diamond + recessed carved stone mat footprint (~1450 x 790)
+    const zoomX = usableW / 1450;
+    const zoomY = usableH / 790;
+    const zoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.56, 0.96);
     this.cameras.main.setZoom(zoom);
-    const boardCenter = gridToIso(4.5, 4.5, 0.35);
-    const verticalShift = (238 - 102) / (2 * zoom);
-    this.cameras.main.centerOn(boardCenter.x, boardCenter.y + verticalShift);
+    const verticalShift = (bottomPad - topPad) / (2 * zoom);
+    this.cameras.main.centerOn(0, verticalShift - 6);
     this.syncTableBackdropToViewport();
   }
 
@@ -503,9 +557,9 @@ export class IsometricBoardScene extends Phaser.Scene {
     // 1. Draw Recessed Dark Slate / Stone Mat inset into the wooden table (framing the 10x10 diamond)
     this.paintRecessedBoardMat(ctx);
 
-    // 2. Sort tiles strictly back-to-front by projection depth
+    // 2. Sort tiles strictly back-to-front by rotated projection depth
     const sorted = Object.values(state.tiles).sort(
-      (a, b) => computeTileDepth(a.x, a.y) - computeTileDepth(b.x, b.y)
+      (a, b) => this.tileDepth(a.x, a.y) - this.tileDepth(b.x, b.y)
     );
 
     // Check which multi-tile structures currently have an explorer inside (roof fades to outline!)
@@ -517,7 +571,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
 
     for (const tile of sorted) {
-      const iso = gridToIso(tile.x, tile.y, tile.revealed ? tile.height : 0);
+      const iso = this.project(tile.x, tile.y, tile.revealed ? tile.height : 0);
       const cx = this.boardOriginX + iso.x;
       const cy = this.boardOriginY + iso.y;
       const skirt = tileSkirtPx(tile.revealed ? tile.height : 0);
@@ -562,13 +616,16 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.boardTex.refresh();
   }
 
-  /** Draws the physical recessed dark slate/stone mat with thin raised carved border around the 10x10 board. */
+  /** Draws the physical recessed dark slate/stone mat with thin raised carved border around the 12x12 board. */
   private paintRecessedBoardMat(ctx: CanvasRenderingContext2D): void {
+    const w = this.state?.width ?? 12;
+    const h = this.state?.height ?? 12;
     const pad = 42;
-    const top = gridToIso(0, 0, 0);
-    const right = gridToIso(9, 0, 0);
-    const bottom = gridToIso(9, 9, 0);
-    const left = gridToIso(0, 9, 0);
+    // Always frame the 4 outer isometric corners cleanly (even during 0.3s rotation!)
+    const top = gridToIso(0, 0, 0, w, h, 0, this.angleOffsetRad);
+    const right = gridToIso(w - 1, 0, 0, w, h, 0, this.angleOffsetRad);
+    const bottom = gridToIso(w - 1, h - 1, 0, w, h, 0, this.angleOffsetRad);
+    const left = gridToIso(0, h - 1, 0, w, h, 0, this.angleOffsetRad);
 
     const pts = [
       { x: this.boardOriginX + top.x, y: this.boardOriginY + top.y - HALF_TILE_H - pad * 0.65 },
@@ -1375,7 +1432,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     const drawHighlight = (coord: Coord, color: number, alpha: number, width: number, fillAlpha: number) => {
       const t = state.tiles[coordKey(coord)];
       if (!t) return;
-      const iso = gridToIso(t.x, t.y, t.revealed ? t.height : 0);
+      const iso = this.project(t.x, t.y, t.revealed ? t.height : 0);
       const hw = HALF_TILE_W - 2;
       const hh = HALF_TILE_H - 1;
       if (fillAlpha > 0) {
@@ -1481,7 +1538,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     // Campfire sprite on Camp tile
     const campTile = state.tiles[coordKey(state.campPosition)];
     if (campTile?.revealed) {
-      const campIso = gridToIso(campTile.x, campTile.y, campTile.height);
+      const campIso = this.project(campTile.x, campTile.y, campTile.height);
       const fireSpr = upsertSprite('prop_camp_fire', 'loc_campsite', campIso.x, campIso.y + 4, 46, 0.85);
       if (fireSpr) fireSpr.setDepth(Math.round(campIso.y + 1950));
     }
@@ -1490,7 +1547,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     const isTargeting = this.mode.kind === 'basic_strike' || this.mode.kind === 'card';
     for (const m of state.monsters) {
       const tile = state.tiles[coordKey(m.position)];
-      const iso = gridToIso(m.position.x, m.position.y, tile?.revealed ? tile.height : 0);
+      const iso = this.project(m.position.x, m.position.y, tile?.revealed ? tile.height : 0);
       const isHovered = this.hoveredCoord?.x === m.position.x && this.hoveredCoord?.y === m.position.y;
       const dist = active ? manhattanDistance(active.position, m.position) : 99;
       const targetable = isHovered || (isTargeting && dist <= 4) || dist <= 1;
@@ -1522,7 +1579,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     // Awakened Beast (original boss_titan sprite + crisp health bar)
     if (state.beast.awakened && state.beast.health > 0) {
       const tile = state.tiles[coordKey(state.beast.position)];
-      const iso = gridToIso(state.beast.position.x, state.beast.position.y, tile?.revealed ? tile.height : 0);
+      const iso = this.project(state.beast.position.x, state.beast.position.y, tile?.revealed ? tile.height : 0);
       this.tokenGfx.fillStyle(0xc2462f, 0.24);
       this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 76, 36);
       this.tokenGfx.fillStyle(0x05060c, 0.62);
@@ -1567,7 +1624,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       const group = buckets.get(k) ?? [exp];
       const idx = group.indexOf(exp);
       const tile = state.tiles[k];
-      const iso = gridToIso(exp.position.x, exp.position.y, tile?.revealed ? tile.height : 0);
+      const iso = this.project(exp.position.x, exp.position.y, tile?.revealed ? tile.height : 0);
       const ox = group.length > 1 ? (idx - (group.length - 1) / 2) * 26 : 0;
       const oy = group.length > 1 ? (idx % 2 === 0 ? -5 : 5) : 0;
       const x = iso.x + ox;
@@ -1637,19 +1694,19 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.entityLayer.sort('depth');
   }
 
-  /** Picks the front-most isometric tile under world point (wx, wy), honoring elevated height tops. */
+  /** Picks the front-most isometric tile under world point (wx, wy), honoring rotation and elevated height tops. */
   private pickTileAt(wx: number, wy: number): TileState | null {
     if (!this.state) return null;
     const frontToBack = Object.values(this.state.tiles).sort(
-      (a, b) => computeTileDepth(b.x, b.y) - computeTileDepth(a.x, a.y)
+      (a, b) => this.tileDepth(b.x, b.y) - this.tileDepth(a.x, a.y)
     );
     for (const tile of frontToBack) {
-      const iso = gridToIso(tile.x, tile.y, tile.revealed ? tile.height : 0);
+      const iso = this.project(tile.x, tile.y, tile.revealed ? tile.height : 0);
       if (pointInDiamond(wx, wy, iso.x, iso.y)) {
         return tile;
       }
     }
-    const flat = isoToFlatGrid(wx, wy);
+    const flat = isoToFlatGrid(wx, wy, this.state.width, this.state.height, this.rotation);
     return this.state.tiles[coordKey(flat)] ?? null;
   }
 

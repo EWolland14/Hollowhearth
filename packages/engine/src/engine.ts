@@ -503,12 +503,56 @@ export function createGame(options: {
       cardsPlayed: 0,
       monumentsBuilt: 0,
       arcsEarnedTotal: 0,
-      arcsEarnedFromMonuments: 0
+      arcsEarnedFromMonuments: 0,
+      arcsEarnedFromDrops: 0
     }
   };
 
+  // Spawn starting monsters: 2 revealed small monsters within 4 tiles of Camp, in DIFFERENT biomes (not a discovery)
+  const targetStartCount = content.config.startingMonstersCount;
+  const maxDist = content.config.startingMonsterMaxDistanceFromCamp;
+  const nearWalkable = Object.values(state.tiles).filter(
+    (t) =>
+      !t.isCamp &&
+      !t.isBeastLair &&
+      t.biome !== 'camp' &&
+      !isObstacleBlockingMovement(t, content) &&
+      manhattanDistance(t, campPosition) >= 1 &&
+      manhattanDistance(t, campPosition) <= maxDist
+  );
+  const byBiome = new Map<BiomeId, TileState[]>();
+  for (const t of nearWalkable) {
+    const b = t.biome as BiomeId;
+    const list = byBiome.get(b) ?? [];
+    list.push(t);
+    byBiome.set(b, list);
+  }
+  const availableBiomes = withRng(state, (r) => r.shuffle(Array.from(byBiome.keys())));
+  for (let i = 0; i < Math.min(targetStartCount, availableBiomes.length); i++) {
+    const bId = availableBiomes[i];
+    const tile = withRng(state, (r) => r.pick(byBiome.get(bId)!));
+    const biomeMonsters = content.lists.monsters.filter((m) => m.biomeId === bId);
+    const monDef = withRng(state, (r) => r.pick(biomeMonsters));
+    tile.revealed = true;
+    tile.entered = true;
+    tile.discoveryOutcome = null;
+    state.monsters.push({
+      id: allocId(state, 'mon'),
+      defId: monDef.id,
+      name: monDef.name,
+      biomeId: monDef.biomeId,
+      position: { x: tile.x, y: tile.y },
+      health: monDef.maxHealth,
+      maxHealth: monDef.maxHealth,
+      attack: monDef.attack,
+      damageTag: monDef.damageTag,
+      slowedNextTurn: 0
+    });
+  }
+  state.stats.tilesRevealed = Object.values(state.tiles).filter((t) => t.revealed).length;
+
   const initEvents: GameEvent[] = [];
-  emitEvent(state, initEvents, 'game_started', `Expedition started with ${explorers.length} explorers.`);
+  emitEvent(state, initEvents, 'game_started', `Expedition started with ${explorers.length} explorer(s).`);
   startTurnInternal(state, content, initEvents);
   return state;
 }
@@ -851,6 +895,7 @@ function dealDamageToEnemyTarget(
   target: ActionTarget,
   amount: number,
   sourceName: string,
+  content: ContentBundle,
   events: GameEvent[]
 ): void {
   if (target.targetBeast) {
@@ -860,6 +905,7 @@ function dealDamageToEnemyTarget(
       data: { damage: amount, remainingHealth: state.beast.health }
     });
     if (state.beast.health === 0) {
+      // The Beast NEVER drops Arcs
       emitEvent(state, events, 'beast_defeated', `${attacker.name} slew ${state.beast.name}!`, {
         actorId: attacker.id
       });
@@ -878,12 +924,21 @@ function dealDamageToEnemyTarget(
       data: { monsterId: monster.id, damage: amount, remainingHealth: monster.health }
     });
     if (monster.health === 0) {
-      // Defeated monsters leave their tile empty; ZERO Arcs awarded for kills!
       state.monsters.splice(idx, 1);
       state.stats.monstersDefeated += 1;
-      emitEvent(state, events, 'monster_defeated', `${attacker.name} defeated ${monster.name}!`, {
+      // Small monster Arc drop (configured in /content, killing explorer ONLY, seeded RNG)
+      let droppedArcs = 0;
+      if (
+        content.config.monsterArcDropAmount > 0 &&
+        withRng(state, (r) => r.next()) < content.config.monsterArcDropChance
+      ) {
+        droppedArcs = addArcs(state, attacker, content.config.monsterArcDropAmount, content, false);
+        state.stats.arcsEarnedFromDrops += droppedArcs;
+      }
+      const dropText = droppedArcs > 0 ? ` (+${droppedArcs} Arc)` : '';
+      emitEvent(state, events, 'monster_defeated', `${attacker.name} defeated ${monster.name}!${dropText}`, {
         actorId: attacker.id,
-        data: { monsterId: monster.id, monsterDefId: monster.defId }
+        data: { monsterId: monster.id, monsterDefId: monster.defId, arcDrop: droppedArcs }
       });
     }
   }
@@ -1085,7 +1140,7 @@ export function playCard(
   if (eff.aoeAdjacent && eff.damage) {
     for (const enemyTarget of aoeEnemyTargets) {
       if (next.status !== 'active') break;
-      dealDamageToEnemyTarget(next, active, enemyTarget, eff.damage, cardDef.name, events);
+      dealDamageToEnemyTarget(next, active, enemyTarget, eff.damage, cardDef.name, content, events);
     }
   } else if (eff.damage && target) {
     const hits = eff.hits ?? 1;
@@ -1100,7 +1155,7 @@ export function playCard(
     for (let h = 0; h < hits; h++) {
       if (next.status !== 'active') break;
       if (target.monsterId && !next.monsters.some((m) => m.id === target.monsterId)) break;
-      dealDamageToEnemyTarget(next, active, target, perHitDamage, cardDef.name, events);
+      dealDamageToEnemyTarget(next, active, target, perHitDamage, cardDef.name, content, events);
     }
 
     if (eff.knockback && next.status === 'active') {
@@ -1217,8 +1272,8 @@ export function basicStrike(
   if (!check.ok) return { ok: false, state: next, events, error: check.error };
 
   active.usedBasicStrikeThisTurn = true;
-  emitEvent(next, events, 'basic_strike', `${active.name} used Basic Strike.`, { actorId: active.id });
-  dealDamageToEnemyTarget(next, active, target, content.config.basicStrikeDamage, 'Basic Strike', events);
+  emitEvent(next, events, 'basic_strike', `${active.name} used Basic Attack.`, { actorId: active.id });
+  dealDamageToEnemyTarget(next, active, target, content.config.basicStrikeDamage, 'Basic Attack', content, events);
 
   return { ok: true, state: next, events };
 }

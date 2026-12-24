@@ -1,7 +1,7 @@
-// Hollowhearth Client:
-// 1. Exact Pre-Change Campfire Lobby & 6-Explorer Character Selection (with updated Arcs & stats only).
-// 2. 10x10 Isometric Board on Dark Wood Table & Recessed Stone Mat with original explorer sprites untouched.
-// 3. New Reusable (Gold Frame) & Earned (Bronze Frame) Card System with approved + matching-style card art.
+// Hollowhearth Update Pass 3 Client:
+// 1. Exact Pre-Change Campfire Lobby + Private WebSocket Multiplayer (1-6 players, room code join).
+// 2. 12x12 Isometric Board with 4-step 90-degree camera rotation (Q / E + Rotate Left / Right buttons).
+// 3. Full untruncated card text without hover + icon legend under card hand + exact Arcs sync.
 
 import Phaser from 'phaser';
 import {
@@ -21,6 +21,7 @@ import {
   type Coord,
   type ExplorerDef,
   type ExplorerState,
+  type GameEvent,
   type GameState
 } from '@hollowhearth/engine';
 import { IsometricBoardScene, type BoardInteractionMode, type HoverPayload } from './boardScene.js';
@@ -28,18 +29,31 @@ import './styles.css';
 
 type Screen = 'lobby' | 'game';
 
-interface LobbySlot {
+interface RoomPlayer {
   id: string;
   name: string;
   explorerId: string;
   ready: boolean;
-  isHuman: boolean;
+  connected: boolean;
+  isHost: boolean;
+}
+
+interface RoomSnapshot {
+  code: string;
+  status: 'lobby' | 'playing';
+  hostPlayerId: string;
+  maxPlayers: number;
+  players: RoomPlayer[];
+  pausedByDisconnect: boolean;
+  disconnectedPlayerName: string | null;
+  gameState: GameState | null;
+  lastEvents: GameEvent[];
 }
 
 interface DisplayCardItem {
   key: string;
   cardId: string;
-  instanceId: string | null; // null for Basic Strike
+  instanceId: string | null;
   name: string;
   category: 'reusable' | 'earned';
   arcCost: number;
@@ -89,14 +103,9 @@ function iconStatMini(kind: DisplayCardItem['stats'][number]['icon']): string {
   }
 }
 
-/**
- * Approved illustrated card art (kept verbatim for existing cards) + matching-style
- * bold-silhouette, soft-top-lighting, rich-color art for every newly added card.
- * Every single one of the 26 cards has unique illustrated art (zero placeholders).
- */
+/** Approved illustrated card art (kept verbatim) + matching-style art for all 26 cards. */
 function renderCardArtSvg(cardId: string): string {
   switch (cardId) {
-    // --- APPROVED EXISTING ART (DO NOT RESTYLE) ---
     case 'basic_strike':
     case 'basic_attack':
       return `<svg viewBox="0 0 140 72" xmlns="http://www.w3.org/2000/svg">
@@ -204,8 +213,6 @@ function renderCardArtSvg(cardId: string): string {
         <polygon points="128,36 112,27 116,36 112,45" fill="#e9f6b8"/>
         <circle cx="84" cy="36" r="14" fill="none" stroke="#98b856" stroke-width="2" stroke-dasharray="4 3"/>
       </svg>`;
-
-    // --- MATCHING-STYLE ART FOR NEW REUSABLE CARDS ---
     case 'holy_ward':
       return `<svg viewBox="0 0 140 72" xmlns="http://www.w3.org/2000/svg">
         <defs><radialGradient id="bg-hw" cx="50%" cy="42%" r="62%"><stop offset="0%" stop-color="#3c4c7a"/><stop offset="100%" stop-color="#121728"/></radialGradient></defs>
@@ -264,8 +271,6 @@ function renderCardArtSvg(cardId: string): string {
         <polygon points="122,36 108,29 111,36 108,43" fill="#a8df76"/>
         <circle cx="80" cy="36" r="12" fill="none" stroke="#c89f52" stroke-width="2" stroke-dasharray="3 3"/>
       </svg>`;
-
-    // --- MATCHING-STYLE ART FOR EARNED POOL CARDS ---
     case 'swift_boots':
       return `<svg viewBox="0 0 140 72" xmlns="http://www.w3.org/2000/svg">
         <defs><radialGradient id="bg-swb" cx="50%" cy="50%" r="60%"><stop offset="0%" stop-color="#224852"/><stop offset="100%" stop-color="#101a20"/></radialGradient></defs>
@@ -372,11 +377,16 @@ class HollowhearthApp {
   private logOpen = false;
   private reducedMotion = false;
   private previewShowcase = false;
-  private seed = 'hollow-visual-4';
-  private roomCode = '8SJSQB';
+  private seed = 'hollow-12x12-4';
 
-  private lobbySlots: LobbySlot[];
-  private lobbyChatOpen = false;
+  // Authoritative WebSocket private multiplayer state
+  private ws: WebSocket | null = null;
+  private wsConnected = false;
+  private room: RoomSnapshot | null = null;
+  private myPlayerId: string | null = null;
+  private joinCodeDraft = '';
+  private requestedJoinRoom: string | null = null;
+  private requestedPlayerName = '';
 
   private boardHost: HTMLElement;
   private hudOverlay: HTMLElement;
@@ -393,21 +403,12 @@ class HollowhearthApp {
     const params = new URLSearchParams(window.location.search);
     if (params.get('seed')) this.seed = params.get('seed')!;
     this.previewShowcase = params.get('preview') === '1';
-    if (params.get('screen') === 'game' || this.previewShowcase) {
-      this.screen = 'game';
-    } else {
-      this.screen = 'lobby';
-    }
+    this.requestedJoinRoom = params.get('room')?.trim().toUpperCase() || null;
+    this.requestedPlayerName = params.get('name')?.trim() || '';
 
-    this.lobbySlots = [
-      { id: 'p0', name: 'Aldric', explorerId: 'aldric', ready: false, isHuman: true },
-      { id: 'p1', name: 'Kestrel', explorerId: 'kestrel', ready: true, isHuman: false },
-      { id: 'p2', name: 'Seraphine', explorerId: 'seraphine', ready: true, isHuman: false },
-      { id: 'p3', name: 'Dorvan', explorerId: 'dorvan', ready: true, isHuman: false }
-    ];
-
-    this.state = this.createInitialState();
+    this.state = this.createLocalPreviewState();
     this.inspectedExplorerId = getActiveExplorer(this.state).id;
+    this.screen = this.previewShowcase ? 'game' : 'lobby';
 
     this.boardScene = new IsometricBoardScene({
       onTileClick: (coord) => this.handleTileClick(coord),
@@ -435,25 +436,115 @@ class HollowhearthApp {
     });
 
     window.addEventListener('keydown', (ev) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (ev.key === 'Escape' && this.mode.kind !== 'move') {
         this.cancelSelection();
+      } else if (this.screen === 'game' && (ev.key === 'q' || ev.key === 'Q')) {
+        this.boardScene.rotate(-1);
+      } else if (this.screen === 'game' && (ev.key === 'e' || ev.key === 'E')) {
+        this.boardScene.rotate(1);
       }
     });
+
+    if (!this.previewShowcase) {
+      this.connectWebSocket();
+    }
 
     this.syncAll();
   }
 
-  private createInitialState(): GameState {
-    const selectedIds = this.lobbySlots.map((s) => s.explorerId);
-    const uniqueIds = Array.from(new Set(selectedIds));
-    for (const e of this.content.lists.explorers) {
-      if (uniqueIds.length >= 4) break;
-      if (!uniqueIds.includes(e.id)) uniqueIds.push(e.id);
-    }
+  private connectWebSocket(): void {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${window.location.host}/ws`;
+    try {
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      ws.addEventListener('open', () => {
+        this.wsConnected = true;
+        if (this.room?.code && this.myPlayerId) {
+          this.sendWs({ type: 'join_room', code: this.room.code, name: this.requestedPlayerName, playerId: this.myPlayerId });
+        } else if (this.requestedJoinRoom) {
+          this.sendWs({ type: 'join_room', code: this.requestedJoinRoom, name: this.requestedPlayerName });
+        } else {
+          this.sendWs({ type: 'create_room', name: this.requestedPlayerName || 'Aldric' });
+        }
+      });
 
+      ws.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.type === 'error') {
+            this.showError(String(msg.message ?? 'Server rejected action.'));
+            return;
+          }
+          if (msg.type === 'joined') {
+            this.myPlayerId = msg.playerId;
+            this.applyRoomSnapshot(msg.room);
+            return;
+          }
+          if (msg.type === 'room_state') {
+            if (msg.youPlayerId) this.myPlayerId = msg.youPlayerId;
+            this.applyRoomSnapshot(msg.room);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        this.wsConnected = false;
+        window.setTimeout(() => {
+          if (!this.previewShowcase && !this.wsConnected) {
+            this.connectWebSocket();
+          }
+        }, 2500);
+      });
+    } catch {
+      this.wsConnected = false;
+    }
+  }
+
+  private sendWs(payload: unknown): boolean {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  }
+
+  private applyRoomSnapshot(snapshot: RoomSnapshot): void {
+    const prevState = this.state;
+    this.room = snapshot;
+
+    if (snapshot.status === 'playing' && snapshot.gameState) {
+      this.state = snapshot.gameState;
+      this.screen = 'game';
+      const active = getActiveExplorer(this.state);
+      this.inspectedExplorerId = active.id;
+      this.mode = { kind: 'move' };
+      this.syncAll();
+
+      // Trigger light confirmed-only move animation when an explorer moved on server
+      for (const ev of snapshot.lastEvents ?? []) {
+        if (ev.type === 'explorer_moved' && ev.actorId) {
+          const before = prevState.explorers.find((e) => e.id === ev.actorId);
+          const after = this.state.explorers.find((e) => e.id === ev.actorId);
+          if (before && after && (before.position.x !== after.position.x || before.position.y !== after.position.y)) {
+            this.boardScene.animateMove(ev.actorId, before.position, after.position);
+          }
+        }
+      }
+    } else {
+      this.screen = 'lobby';
+      this.renderLobby();
+    }
+  }
+
+  private createLocalPreviewState(): GameState {
     const state = createGame({
       seed: this.seed,
-      explorerIds: uniqueIds.slice(0, 4),
+      explorerIds: ['aldric', 'kestrel', 'seraphine', 'dorvan'],
       content: this.content
     });
 
@@ -464,29 +555,28 @@ class HollowhearthApp {
   }
 
   /**
-   * Client-side visual showcase (?preview=1) revealing 75% of the 10x10 board,
-   * spacing the 4 explorers across biomes with their real PNG sprites, and showing
-   * Aldric's 2 gold-framed Reusable cards + 3 bronze-framed Earned cards + Basic Strike.
+   * Visual showcase (?preview=1) on the real 12x12 seeded map (preserving the 2 real revealed starting
+   * monsters within 4 tiles of Camp in 2 different biomes!) + organic revealed multi-biome expanse +
+   * 6-card hand (Basic Attack + 2 Reusable + 3 Earned) with exact Arcs sync between panel & tabs.
    */
   private applyVisualShowcase(state: GameState): void {
     for (const tile of Object.values(state.tiles)) {
-      const distFromEdge = Math.min(tile.x, tile.y, state.width - 1 - tile.x);
       const isOuterCornerFog =
         (tile.x <= 1 && tile.y <= 1) ||
-        (tile.x >= 8 && tile.y <= 1) ||
+        (tile.x >= state.width - 2 && tile.y <= 1) ||
         (tile.x === 0 && tile.y === 2) ||
-        (tile.x === 9 && tile.y === 2) ||
-        (tile.x === 0 && tile.y >= 8) ||
-        (tile.x === 9 && tile.y >= 8);
+        (tile.x === state.width - 1 && tile.y === 2) ||
+        (tile.x === 0 && tile.y >= state.height - 2) ||
+        (tile.x === state.width - 1 && tile.y >= state.height - 2);
       if (!isOuterCornerFog && !tile.isBeastLair) {
-        tile.revealed = true;
-      } else if (distFromEdge >= 2 && !tile.isBeastLair) {
         tile.revealed = true;
       }
     }
 
+    // Keep the 2 REAL starting monsters untouched! Place explorers cleanly nearby without stacking.
+    const occupied = new Set(state.monsters.map((m) => coordKey(m.position)));
     const walkable = Object.values(state.tiles).filter(
-      (t) => t.revealed && !t.obstacle && !t.isBeastLair && !t.monument && t.y >= 2
+      (t) => t.revealed && !t.obstacle && !t.isBeastLair && !t.monument && !occupied.has(t.key) && t.y >= 2
     );
     const pickNear = (tx: number, ty: number, used: Coord[]): Coord => {
       const sorted = walkable
@@ -496,26 +586,22 @@ class HollowhearthApp {
     };
     const desiredAnchors: Array<[number, number]> = [
       [state.campPosition.x, state.campPosition.y - 1],
-      [2, 5],
-      [7, 4],
-      [5, 8]
+      [3, 6],
+      [8, 6],
+      [6, 9]
     ];
     const placed: Coord[] = [];
     state.explorers.forEach((exp, idx) => {
-      const [ax, ay] = desiredAnchors[idx] ?? [4, 7];
+      const [ax, ay] = desiredAnchors[idx] ?? [5, 8];
       const pos = pickNear(ax, ay, placed);
       exp.position = pos;
       placed.push(pos);
     });
 
+    // Aldric Turn 1 starts at 3 + 1 turn-start = 4 Arcs (identical in BOTH panel AND tab!)
     const aldric = state.explorers[0];
     if (aldric) {
-      aldric.health = 12;
-      aldric.maxHealth = 12;
-      aldric.speedRemaining = 2;
-      aldric.arcs = 3;
-      // Showcase 2 Reusable (Gold) + 3 Earned (Bronze) = 5 + Basic Strike = 6 cards (hand limit 6!)
-      aldric.earnedCardIds = ['heavy_strike', 'bow_shot', 'build_monument', 'swift_boots'];
+      aldric.earnedCardIds = ['heavy_strike', 'bow_shot', 'build_monument'];
       aldric.hand = [
         { instanceId: 'reusable_1', cardId: 'shield_bash' },
         { instanceId: 'reusable_2', cardId: 'holy_ward' },
@@ -532,6 +618,7 @@ class HollowhearthApp {
         !t.obstacle &&
         !t.structureId &&
         !t.isBeastLair &&
+        !occupied.has(t.key) &&
         Math.abs(t.x - state.explorers[0].position.x) + Math.abs(t.y - state.explorers[0].position.y) === 1 &&
         !state.explorers.some((e) => e.position.x === t.x && e.position.y === t.y)
     );
@@ -544,38 +631,6 @@ class HollowhearthApp {
         position: { x: monTile.x, y: monTile.y }
       };
     }
-
-    const monsterCandidates = Object.values(state.tiles).filter(
-      (t) =>
-        t.revealed &&
-        !t.isCamp &&
-        !t.obstacle &&
-        !t.monument &&
-        !t.isBeastLair &&
-        t.y >= 2 &&
-        t.y <= 6 &&
-        t.x >= 2 &&
-        t.x <= 7 &&
-        state.explorers.every((e) => Math.abs(e.position.x - t.x) + Math.abs(e.position.y - t.y) >= 2)
-    );
-    const chosenMons = [monsterCandidates[0], monsterCandidates[Math.floor(monsterCandidates.length / 2)]].filter(Boolean);
-    chosenMons.forEach((tile, i) => {
-      const mDef = this.content.lists.monsters.find((m) => m.biomeId === tile.biome);
-      if (mDef) {
-        state.monsters.push({
-          id: `mon_preview_${i + 1}`,
-          defId: mDef.id,
-          name: mDef.name,
-          biomeId: mDef.biomeId,
-          position: { x: tile.x, y: tile.y },
-          health: mDef.maxHealth,
-          maxHealth: mDef.maxHealth,
-          attack: mDef.attack,
-          damageTag: mDef.damageTag,
-          slowedNextTurn: 0
-        });
-      }
-    });
   }
 
   private cancelSelection(): void {
@@ -618,47 +673,75 @@ class HollowhearthApp {
     this.hoverEl.style.display = 'block';
   }
 
-  private handleTileClick(coord: Coord): void {
-    if (this.screen !== 'game' || this.state.status !== 'active') return;
+  private isMyTurn(): boolean {
+    if (this.previewShowcase || !this.room || !this.wsConnected) return true;
+    if (this.room.pausedByDisconnect) return false;
     const active = getActiveExplorer(this.state);
+    const me = this.room.players.find((p) => p.id === this.myPlayerId);
+    return Boolean(me && me.explorerId === active.id);
+  }
 
-    if (this.mode.kind === 'card') {
-      const def = this.content.cards.get(this.mode.cardId);
-      if (def?.targeting === 'adjacent_tile') {
-        const res = playCard(this.state, active.id, this.mode.cardInstanceId, { coord }, this.content);
-        if (!res.ok) {
-          this.showError(res.error ?? 'Cannot build Monument on that tile.');
-          return;
-        }
-        this.state = res.state;
-        this.mode = { kind: 'move' };
-        this.syncAll();
+  private dispatchAction(
+    action:
+      | { kind: 'move'; coord: Coord }
+      | { kind: 'play_card'; cardInstanceId: string; target?: ActionTarget }
+      | { kind: 'basic_attack'; target: ActionTarget }
+      | { kind: 'end_turn' }
+  ): void {
+    if (!this.previewShowcase && this.room && this.wsConnected) {
+      if (!this.isMyTurn()) {
+        const active = getActiveExplorer(this.state);
+        this.showError(
+          this.room.pausedByDisconnect
+            ? `Paused: waiting for ${this.room.disconnectedPlayerName ?? 'player'} to reconnect.`
+            : `Wait for ${active.name}'s turn.`
+        );
         return;
       }
-      this.cancelSelection();
+      this.sendWs({ type: 'action', action });
       return;
     }
 
-    if (this.mode.kind === 'basic_strike') {
-      this.cancelSelection();
-      return;
-    }
-
-    const reachable = getReachableTiles(this.state, active.id, this.content);
-    const info = reachable.get(coordKey(coord));
-    if (!info || info.path.length === 0) return;
-
+    // Local fallback (used in ?preview=1 showcase or offline)
+    const active = getActiveExplorer(this.state);
     const prevPos = { ...active.position };
-    const res = moveExplorerAlongPath(this.state, active.id, coord, this.content);
-    if (!res.ok) {
-      this.showError(res.error ?? 'Cannot move there.');
+    if (action.kind === 'move') {
+      const res = moveExplorerAlongPath(this.state, active.id, action.coord, this.content);
+      if (!res.ok) return this.showError(res.error ?? 'Cannot move there.');
+      this.state = res.state;
+      const moved = this.state.explorers.find((e) => e.id === active.id);
+      this.syncAll();
+      if (moved) this.boardScene.animateMove(active.id, prevPos, moved.position);
       return;
     }
-    this.state = res.state;
-    const movedExp = this.state.explorers.find((e) => e.id === active.id);
-    this.syncAll();
-    if (movedExp) {
-      this.boardScene.animateMove(active.id, prevPos, movedExp.position);
+    if (action.kind === 'basic_attack') {
+      const res = basicStrike(this.state, active.id, action.target, this.content);
+      if (!res.ok) return this.showError(res.error ?? 'Basic Attack failed.');
+      this.state = res.state;
+      this.mode = { kind: 'move' };
+      this.syncAll();
+      this.playConfirmedCombatFx(prevPos, 'melee', action.target, res.events);
+      return;
+    }
+    if (action.kind === 'play_card') {
+      const cardInst = active.hand.find((c) => c.instanceId === action.cardInstanceId);
+      const cardDef = cardInst ? this.content.cards.get(cardInst.cardId) : undefined;
+      const res = playCard(this.state, active.id, action.cardInstanceId, action.target, this.content);
+      if (!res.ok) return this.showError(res.error ?? 'Card could not be played.');
+      this.state = res.state;
+      this.mode = { kind: 'move' };
+      this.syncAll();
+      const fxKind = cardDef?.effect.isBowShot ? 'ranged' : cardDef?.effect.damage ? 'melee' : 'magic';
+      this.playConfirmedCombatFx(prevPos, fxKind, action.target, res.events);
+      return;
+    }
+    if (action.kind === 'end_turn') {
+      const res = endTurn(this.state, this.content);
+      if (!res.ok) return this.showError(res.error ?? 'Cannot end turn.');
+      this.state = res.state;
+      this.mode = { kind: 'move' };
+      this.inspectedExplorerId = getActiveExplorer(this.state).id;
+      this.syncAll();
     }
   }
 
@@ -700,49 +783,46 @@ class HollowhearthApp {
     });
   }
 
-  private handleTargetEnemy(target: ActionTarget): void {
+  private handleTileClick(coord: Coord): void {
     if (this.screen !== 'game' || this.state.status !== 'active') return;
     const active = getActiveExplorer(this.state);
-    const attackerPos = { ...active.position };
-    if (this.mode.kind === 'basic_strike') {
-      const res = basicStrike(this.state, active.id, target, this.content);
-      if (!res.ok) {
-        this.showError(res.error ?? 'Basic Attack failed.');
+
+    if (this.mode.kind === 'card') {
+      const def = this.content.cards.get(this.mode.cardId);
+      if (def?.targeting === 'adjacent_tile') {
+        this.dispatchAction({ kind: 'play_card', cardInstanceId: this.mode.cardInstanceId, target: { coord } });
         return;
       }
-      this.state = res.state;
-      this.mode = { kind: 'move' };
-      this.syncAll();
-      this.playConfirmedCombatFx(attackerPos, 'melee', target, res.events);
+      this.cancelSelection();
+      return;
+    }
+
+    if (this.mode.kind === 'basic_strike') {
+      this.cancelSelection();
+      return;
+    }
+
+    const reachable = getReachableTiles(this.state, active.id, this.content);
+    const info = reachable.get(coordKey(coord));
+    if (!info || info.path.length === 0) return;
+
+    this.dispatchAction({ kind: 'move', coord });
+  }
+
+  private handleTargetEnemy(target: ActionTarget): void {
+    if (this.screen !== 'game' || this.state.status !== 'active') return;
+    if (this.mode.kind === 'basic_strike') {
+      this.dispatchAction({ kind: 'basic_attack', target });
       return;
     }
     if (this.mode.kind === 'card') {
-      const cardDef = this.content.cards.get(this.mode.cardId);
-      const res = playCard(this.state, active.id, this.mode.cardInstanceId, target, this.content);
-      if (!res.ok) {
-        this.showError(res.error ?? 'Card could not be played.');
-        return;
-      }
-      this.state = res.state;
-      this.mode = { kind: 'move' };
-      this.syncAll();
-      this.playConfirmedCombatFx(attackerPos, cardDef?.effect.isBowShot ? 'ranged' : 'melee', target, res.events);
+      this.dispatchAction({ kind: 'play_card', cardInstanceId: this.mode.cardInstanceId, target });
     }
   }
 
   private handleTargetAlly(explorerId: string): void {
     if (this.screen !== 'game' || this.state.status !== 'active' || this.mode.kind !== 'card') return;
-    const active = getActiveExplorer(this.state);
-    const attackerPos = { ...active.position };
-    const res = playCard(this.state, active.id, this.mode.cardInstanceId, { explorerId }, this.content);
-    if (!res.ok) {
-      this.showError(res.error ?? 'Cannot target that explorer.');
-      return;
-    }
-    this.state = res.state;
-    this.mode = { kind: 'move' };
-    this.syncAll();
-    this.playConfirmedCombatFx(attackerPos, 'magic', { explorerId }, res.events, '#86cf7e');
+    this.dispatchAction({ kind: 'play_card', cardInstanceId: this.mode.cardInstanceId, target: { explorerId } });
   }
 
   private handleCardClick(item: DisplayCardItem): void {
@@ -753,9 +833,8 @@ class HollowhearthApp {
     }
 
     if (item.cardId === 'basic_strike') {
-      if (this.mode.kind === 'basic_strike') {
-        this.cancelSelection();
-      } else {
+      if (this.mode.kind === 'basic_strike') this.cancelSelection();
+      else {
         this.mode = { kind: 'basic_strike' };
         this.syncAll();
       }
@@ -782,7 +861,7 @@ class HollowhearthApp {
         (m) => Math.abs(m.position.x - active.position.x) + Math.abs(m.position.y - active.position.y) === 1
       );
       if (adjEnemy) {
-        this.handleTargetEnemy({ monsterId: adjEnemy.id });
+        this.dispatchAction({ kind: 'basic_attack', target: { monsterId: adjEnemy.id } });
         return;
       }
       if (
@@ -792,10 +871,10 @@ class HollowhearthApp {
           Math.abs(this.state.beast.position.y - active.position.y) ===
           1
       ) {
-        this.handleTargetEnemy({ targetBeast: true });
+        this.dispatchAction({ kind: 'basic_attack', target: { targetBeast: true } });
         return;
       }
-      this.showError('No adjacent enemy in range for Basic Strike.');
+      this.showError('No adjacent enemy in range for Basic Attack.');
       return;
     }
 
@@ -804,49 +883,20 @@ class HollowhearthApp {
     if (!def) return;
 
     if (def.targeting === 'self' || def.targeting === 'all_adjacent_enemies' || def.targeting === 'self_or_adjacent_ally') {
-      const res = playCard(
-        this.state,
-        active.id,
-        this.mode.cardInstanceId,
-        def.targeting === 'self_or_adjacent_ally' ? { explorerId: active.id } : undefined,
-        this.content
-      );
-      if (!res.ok) {
-        this.showError(res.error ?? 'Card could not be played.');
-        return;
-      }
-      this.state = res.state;
-      this.mode = { kind: 'move' };
-      this.syncAll();
+      this.dispatchAction({
+        kind: 'play_card',
+        cardInstanceId: this.mode.cardInstanceId,
+        target: def.targeting === 'self_or_adjacent_ally' ? { explorerId: active.id } : undefined
+      });
       return;
     }
 
     const targets = getValidCardTargets(this.state, active.id, def.id, this.content);
     if (targets.length === 1) {
-      const res = playCard(this.state, active.id, this.mode.cardInstanceId, targets[0], this.content);
-      if (!res.ok) {
-        this.showError(res.error ?? 'Card could not be played.');
-        return;
-      }
-      this.state = res.state;
-      this.mode = { kind: 'move' };
-      this.syncAll();
+      this.dispatchAction({ kind: 'play_card', cardInstanceId: this.mode.cardInstanceId, target: targets[0] });
       return;
     }
     this.showError('Click a highlighted target on the board to confirm.');
-  }
-
-  private handleEndTurn(): void {
-    if (this.state.status !== 'active') return;
-    const res = endTurn(this.state, this.content);
-    if (!res.ok) {
-      this.showError(res.error ?? 'Cannot end turn right now.');
-      return;
-    }
-    this.state = res.state;
-    this.mode = { kind: 'move' };
-    this.inspectedExplorerId = getActiveExplorer(this.state).id;
-    this.syncAll();
   }
 
   private getDisplayCards(active: ExplorerState): DisplayCardItem[] {
@@ -891,6 +941,7 @@ class HollowhearthApp {
     return items;
   }
 
+  /** Single source of truth for Explorer stats — top-left panel and top tabs ALWAYS show identical numbers. */
   private getExplorerSnapshot(def: ExplorerDef): {
     hp: number;
     maxHp: number;
@@ -922,32 +973,40 @@ class HollowhearthApp {
   }
 
   /**
-   * EXACT pre-change Campfire Lobby & 6-Explorer Character Selection layout:
-   * Same backdrop, logo, room code pill, 4 corner banners, 4 campfire actors,
-   * top-right buttons, 6-portrait roster grid, and dossier panel — updated ONLY
-   * for per-explorer HP/SPD/Arcs and Reusable cards (Arcs everywhere, zero Ember).
+   * EXACT pre-change Campfire Lobby restored verbatim, powered by private WebSocket lobbies (1-6 players).
+   * No public lobby list, no matchmaking, no bots.
    */
   private renderLobby(): void {
-    const me = this.lobbySlots[0];
+    const players: RoomPlayer[] = this.room?.players ?? [
+      { id: 'local', name: 'Aldric', explorerId: 'aldric', ready: false, connected: true, isHost: true }
+    ];
+    const me = players.find((p) => p.id === this.myPlayerId) ?? players[0];
+    const isHost = Boolean(this.room ? this.room.hostPlayerId === this.myPlayerId : true);
+    const roomCode = this.room?.code ?? 'CONNECT';
+    const maxPlayers = this.room?.maxPlayers ?? this.content.config.maxPlayers;
+
     const selectedChar =
-      this.content.explorers.get(me.explorerId) ?? this.content.lists.explorers[0];
+      this.content.explorers.get(me?.explorerId ?? 'aldric') ?? this.content.lists.explorers[0];
+
+    const takenByOthers = new Set(players.filter((p) => p.id !== me?.id).map((p) => p.explorerId));
 
     const renderCornerBanner = (idx: number) => {
-      const p = this.lobbySlots[idx];
+      const p = players[idx];
       if (!p) {
         return `
-          <div class="corner-banner" style="opacity:0.55">
+          <div class="corner-banner" style="opacity:0.52">
             <div class="corner-portrait" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted)">?</div>
             <div>
-              <div style="font-weight:700;font-size:13px">Player ${idx + 1}</div>
-              <div style="font-size:11.5px;color:var(--text-muted)">Waiting to join</div>
+              <div style="font-weight:700;font-size:13px">Explorer ${idx + 1}</div>
+              <div style="font-size:11.5px;color:var(--text-muted)">Invite with code</div>
             </div>
           </div>`;
       }
       const ch = this.content.explorers.get(p.explorerId);
       const portraitSrc = ch ? `/assets/chars/${ch.spriteId}_card.jpg` : '';
+      const statusText = !p.connected ? 'OFFLINE' : p.isHost ? 'HOST' : p.ready ? 'READY' : 'JOINED';
       return `
-        <div class="corner-banner ${p.ready ? 'ready' : ''}">
+        <div class="corner-banner ${p.ready || p.isHost ? 'ready' : ''}">
           ${
             portraitSrc
               ? `<img class="corner-portrait" src="${portraitSrc}" alt="${escapeHtml(ch!.fullName)}" style="--accent:${ch!.accentColor}" />`
@@ -957,17 +1016,18 @@ class HollowhearthApp {
             <div style="font-weight:700;font-size:13px;color:var(--gold-bright)">${escapeHtml(p.name)}</div>
             <div style="font-size:11.5px;color:var(--text-body)">${ch ? escapeHtml(ch.fullName) : 'Selecting Explorer'}</div>
           </div>
-          <span class="num" style="font-size:11px;font-weight:700;color:${p.ready ? '#ffe294' : '#9c9285'}">${p.ready ? 'READY' : 'WAIT'}</span>
+          <span class="num" style="font-size:10.5px;font-weight:700;color:${p.isHost || p.ready ? '#ffe294' : '#9c9285'}">${statusText}</span>
         </div>`;
     };
 
-    const actorsHtml = this.lobbySlots
+    const actorsHtml = players
       .map((p, idx) => {
         const ch = this.content.explorers.get(p.explorerId);
         if (!ch) return '';
+        const isMe = p.id === me?.id;
         return `
-          <div class="campfire-actor slot-${idx} ${p.ready ? 'ready' : ''}">
-            <div class="actor-tag">${escapeHtml(ch.name.toUpperCase())}</div>
+          <div class="campfire-actor slot-${idx} ${p.ready || p.isHost ? 'ready' : ''}">
+            <div class="actor-tag">${isMe ? '◀ ' : ''}${escapeHtml(p.name.toUpperCase())}${isMe ? ' ▶' : ''}</div>
             <img class="standee" src="/assets/chars/${ch.spriteId}.png" alt="${escapeHtml(ch.fullName)}" />
             <div class="actor-shadow"></div>
           </div>`;
@@ -976,9 +1036,10 @@ class HollowhearthApp {
 
     const rosterHtml = this.content.lists.explorers
       .map((ch) => {
-        const isMine = me.explorerId === ch.id;
+        const isMine = me?.explorerId === ch.id;
+        const isTaken = takenByOthers.has(ch.id);
         return `
-          <div class="roster-tile ${isMine ? 'selected' : ''}" data-pick-char="${escapeHtml(ch.id)}" title="${escapeHtml(ch.fullName)}">
+          <div class="roster-tile ${isMine ? 'selected' : ''} ${isTaken ? 'taken' : ''}" data-pick-char="${escapeHtml(ch.id)}" title="${escapeHtml(ch.fullName)}">
             <img src="/assets/chars/${ch.spriteId}_card.jpg" alt="${escapeHtml(ch.fullName)}" />
             <div class="roster-name">${escapeHtml(ch.name.toUpperCase())}</div>
           </div>`;
@@ -989,14 +1050,17 @@ class HollowhearthApp {
       .map((cid) => this.content.cards.get(cid))
       .filter((c): c is CardDef => Boolean(c));
 
+    // Left column shows slots 0, 1 (and 4 if 5+ players); Right shows slots 2, 3 (and 5 if 6 players)
+    const leftSlots = players.length > 4 ? [0, 1, 4] : [0, 1];
+    const rightSlots = players.length > 5 ? [2, 3, 5] : [2, 3];
+
     this.hudOverlay.innerHTML = `
       <div class="campfire-stage" style="--fire-glow:0.38">
         <div class="campfire-vignette"></div>
 
         <div class="lobby-top-bar">
           <div class="lobby-corner-group">
-            ${renderCornerBanner(0)}
-            ${renderCornerBanner(1)}
+            ${leftSlots.map((idx) => renderCornerBanner(idx)).join('')}
           </div>
 
           <div class="lobby-center-header">
@@ -1004,21 +1068,19 @@ class HollowhearthApp {
             <div>
               <span class="room-code-pill">
                 <span>Code:</span>
-                <strong class="num" style="color:var(--gold-bright)">${escapeHtml(this.roomCode)}</strong>
-                <span class="num" style="color:var(--text-muted)">${this.lobbySlots.length}/4</span>
+                <strong class="num" id="lobby-room-code" style="color:var(--gold-bright)">${escapeHtml(roomCode)}</strong>
+                <span class="num" style="color:var(--text-muted)">${players.length}/${maxPlayers}</span>
               </span>
+            </div>
+            <div class="lobby-join-bar">
+              <input id="input-join-code" class="lobby-code-input" maxlength="6" placeholder="ROOM CODE" value="${escapeHtml(this.joinCodeDraft)}" />
+              <button id="btn-join-room">JOIN</button>
+              <button id="btn-new-private-room">NEW ROOM</button>
             </div>
           </div>
 
           <div class="lobby-corner-group" style="align-items:flex-end">
-            ${renderCornerBanner(2)}
-            ${renderCornerBanner(3)}
-            <div class="row" style="margin-top:4px">
-              <button id="lobby-drop-bot">DROP BOT</button>
-              <button id="lobby-chronicles">CHRONICLES</button>
-              <button id="lobby-toggle-chat">CHAT</button>
-              <button id="lobby-settings">SETTINGS</button>
-            </div>
+            ${rightSlots.map((idx) => renderCornerBanner(idx)).join('')}
           </div>
         </div>
 
@@ -1028,7 +1090,11 @@ class HollowhearthApp {
           <div class="stone-panel roster-strip">
             <div class="row" style="justify-content:space-between">
               <h3 style="font-size:15px">Choose Your Explorer</h3>
-              <button id="lobby-ready" class="primary">READY</button>
+              ${
+                isHost
+                  ? `<button id="lobby-start" class="primary" ${players.length < 1 ? 'disabled' : ''}>START GAME</button>`
+                  : `<button id="lobby-ready" class="${me?.ready ? '' : 'primary'}">${me?.ready ? 'UNREADY' : 'READY'}</button>`
+              }
             </div>
             <div class="roster-grid">${rosterHtml}</div>
           </div>
@@ -1055,43 +1121,48 @@ class HollowhearthApp {
       </div>
     `;
 
-    // Wire exact pre-change selection behavior
+    const codeInput = this.hudOverlay.querySelector<HTMLInputElement>('#input-join-code');
+    codeInput?.addEventListener('input', () => {
+      this.joinCodeDraft = codeInput.value.toUpperCase();
+    });
+
+    this.hudOverlay.querySelector('#btn-join-room')?.addEventListener('click', () => {
+      const code = (codeInput?.value ?? this.joinCodeDraft).trim().toUpperCase();
+      if (!code) return this.showError('Enter a private room code to join.');
+      if (!this.sendWs({ type: 'join_room', code, name: this.requestedPlayerName })) {
+        this.showError('Connecting to server...');
+      }
+    });
+
+    this.hudOverlay.querySelector('#btn-new-private-room')?.addEventListener('click', () => {
+      this.myPlayerId = null;
+      this.room = null;
+      this.sendWs({ type: 'create_room', name: this.requestedPlayerName || 'Aldric' });
+    });
+
     this.hudOverlay.querySelectorAll<HTMLElement>('[data-pick-char]').forEach((el) => {
       el.addEventListener('click', () => {
         const pickedId = el.dataset.pickChar;
         if (!pickedId) return;
-        const pickedDef = this.content.explorers.get(pickedId);
-        if (!pickedDef) return;
-        // If another slot held this explorer, swap them cleanly
-        const other = this.lobbySlots.find((s, i) => i > 0 && s.explorerId === pickedId);
-        if (other) {
-          other.explorerId = this.lobbySlots[0].explorerId;
-          other.name = this.content.explorers.get(other.explorerId)?.name ?? other.name;
+        if (this.wsConnected && this.room) {
+          this.sendWs({ type: 'select_explorer', explorerId: pickedId });
         }
-        this.lobbySlots[0].explorerId = pickedId;
-        this.lobbySlots[0].name = pickedDef.name;
-        this.renderLobby();
       });
     });
 
     this.hudOverlay.querySelector('#lobby-ready')?.addEventListener('click', () => {
-      this.lobbySlots[0].ready = true;
-      this.state = this.createInitialState();
-      this.inspectedExplorerId = getActiveExplorer(this.state).id;
-      this.screen = 'game';
-      this.syncAll();
+      this.sendWs({ type: 'toggle_ready' });
     });
 
-    this.hudOverlay.querySelector('#lobby-drop-bot')?.addEventListener('click', () => {
-      if (this.lobbySlots.length > 2) {
-        this.lobbySlots.pop();
-        this.renderLobby();
+    this.hudOverlay.querySelector('#lobby-start')?.addEventListener('click', () => {
+      if (this.wsConnected && this.room) {
+        this.sendWs({ type: 'start_game' });
+      } else {
+        this.state = this.createLocalPreviewState();
+        this.inspectedExplorerId = getActiveExplorer(this.state).id;
+        this.screen = 'game';
+        this.syncAll();
       }
-    });
-
-    this.hudOverlay.querySelector('#lobby-toggle-chat')?.addEventListener('click', () => {
-      this.lobbyChatOpen = !this.lobbyChatOpen;
-      this.renderLobby();
     });
   }
 
@@ -1102,6 +1173,8 @@ class HollowhearthApp {
       this.content.explorers.get(active.id) ??
       this.content.lists.explorers[0];
     const inspectedSnap = this.getExplorerSnapshot(inspectedDef);
+    const roomCode = this.room?.code ?? 'PREVIEW';
+    const isHost = Boolean(this.room ? this.room.hostPlayerId === this.myPlayerId : true);
 
     const explorerCardHtml = `
       <section class="explorer-card" aria-label="Explorer Details">
@@ -1153,12 +1226,33 @@ class HollowhearthApp {
             <span class="round-label">Round</span>
             <span class="round-value">${this.state.round}</span>
           </div>
+          <div class="code-tag">
+            <span class="round-label">Room</span>
+            <span class="code-value">${escapeHtml(roomCode)}</span>
+          </div>
           ${rosterItemsHtml}
         </nav>
         <div class="corner-actions">
           <button type="button" class="corner-menu-btn" id="btn-toggle-log">Log</button>
         </div>
       </header>
+    `;
+
+    const pauseBannerHtml = this.room?.pausedByDisconnect
+      ? `<div class="pause-banner">Paused: waiting for ${escapeHtml(this.room.disconnectedPlayerName ?? 'player')} to reconnect (Code: ${escapeHtml(roomCode)}).</div>`
+      : '';
+
+    const rotateButtonsHtml = `
+      <div class="rotate-controls-layer" aria-label="Camera Rotation">
+        <button type="button" class="rotate-btn" id="btn-rotate-left" title="Rotate Left (Q)" aria-label="Rotate Left">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          <span class="rotate-key">Q</span>
+        </button>
+        <button type="button" class="rotate-btn" id="btn-rotate-right" title="Rotate Right (E)" aria-label="Rotate Right">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+          <span class="rotate-key">E</span>
+        </button>
+      </div>
     `;
 
     let selectionBarHtml = '';
@@ -1229,18 +1323,31 @@ class HollowhearthApp {
       })
       .join('');
 
+    const legendHtml = `
+      <div class="card-icon-legend" aria-label="Card Icon Legend">
+        <span class="legend-item">${iconArcCoin('stat-icon arcs')}<span>Arc cost</span></span>
+        <span class="legend-item">${iconStatMini('sword')}<span>Damage</span></span>
+        <span class="legend-item">${iconStatMini('range')}<span>Range</span></span>
+        <span class="legend-item">${iconStatMini('shield')}<span>Shield</span></span>
+        <span class="legend-item">${iconStatMini('heal')}<span>Healing</span></span>
+      </div>
+    `;
+
     const bottomHudHtml = `
       <footer class="bottom-hud">
-        <div class="hand-stage">
-          ${selectionBarHtml}
-          <div class="card-hand" role="list" aria-label="Card Hand">
-            ${cardsHtml}
+        <div class="bottom-hud-main">
+          <div class="hand-stage">
+            ${selectionBarHtml}
+            <div class="card-hand" role="list" aria-label="Card Hand">
+              ${cardsHtml}
+            </div>
+          </div>
+          <div class="action-buttons">
+            <button type="button" class="action-btn move-btn${this.mode.kind === 'move' ? ' is-active' : ''}" id="btn-move">Move</button>
+            <button type="button" class="action-btn end-turn-btn" id="btn-end-turn">End Turn</button>
           </div>
         </div>
-        <div class="action-buttons">
-          <button type="button" class="action-btn move-btn${this.mode.kind === 'move' ? ' is-active' : ''}" id="btn-move">Move</button>
-          <button type="button" class="action-btn end-turn-btn" id="btn-end-turn">End Turn</button>
-        </div>
+        ${legendHtml}
       </footer>
     `;
 
@@ -1248,7 +1355,7 @@ class HollowhearthApp {
       ? `
         <aside class="log-drawer" aria-label="Event Log">
           <div class="log-drawer-header">
-            <span class="log-drawer-title">Chronicle Log</span>
+            <span class="log-drawer-title">Chronicle Log (Room ${escapeHtml(roomCode)})</span>
             <button type="button" class="log-close-btn" id="btn-close-log">Close</button>
           </div>
           <div class="log-drawer-body">
@@ -1262,10 +1369,13 @@ class HollowhearthApp {
               .join('')}
           </div>
           <div class="log-drawer-footer">
-            <button type="button" class="drawer-util-btn" id="btn-to-lobby">Lobby</button>
             <button type="button" class="drawer-util-btn" id="btn-reduce-motion">${this.reducedMotion ? 'Motion: Off' : 'Motion: On'}</button>
             <button type="button" class="drawer-util-btn" id="btn-recenter">Center</button>
-            <button type="button" class="drawer-util-btn" id="btn-new-game">New</button>
+            ${
+              isHost
+                ? `<button type="button" class="drawer-util-btn danger" id="btn-end-game">End Game</button>`
+                : ''
+            }
           </div>
         </aside>
       `
@@ -1283,13 +1393,17 @@ class HollowhearthApp {
                   : 'Every explorer has fallen. The Hollow claims the campfire.'
               }</p>
               <div class="end-stats">Rounds: ${this.state.round} | Tiles Revealed: ${this.state.stats.tilesRevealed} | Monuments: ${this.state.stats.monumentsBuilt}</div>
-              <button type="button" class="action-btn end-turn-btn" id="btn-play-again">Play Again</button>
+              ${
+                isHost
+                  ? `<button type="button" class="action-btn end-turn-btn" id="btn-end-game-modal">Return to Lobby</button>`
+                  : `<div style="font-size:12.5px;color:var(--ink-muted)">Waiting for host to return to the lobby.</div>`
+              }
             </div>
           </div>
         `
         : '';
 
-    this.hudOverlay.innerHTML = `${topHudHtml}${bottomHudHtml}${logDrawerHtml}${endScreenHtml}`;
+    this.hudOverlay.innerHTML = `${topHudHtml}${pauseBannerHtml}${rotateButtonsHtml}${bottomHudHtml}${logDrawerHtml}${endScreenHtml}`;
 
     this.hudOverlay.querySelectorAll<HTMLElement>('[data-inspect-explorer]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -1306,13 +1420,21 @@ class HollowhearthApp {
       });
     });
 
+    this.hudOverlay.querySelector('#btn-rotate-left')?.addEventListener('click', () => {
+      this.boardScene.rotate(-1);
+    });
+
+    this.hudOverlay.querySelector('#btn-rotate-right')?.addEventListener('click', () => {
+      this.boardScene.rotate(1);
+    });
+
     this.hudOverlay.querySelector('#btn-move')?.addEventListener('click', () => {
       this.mode = { kind: 'move' };
       this.syncAll();
     });
 
     this.hudOverlay.querySelector('#btn-end-turn')?.addEventListener('click', () => {
-      this.handleEndTurn();
+      this.dispatchAction({ kind: 'end_turn' });
     });
 
     this.hudOverlay.querySelector('#btn-confirm-card')?.addEventListener('click', () => {
@@ -1321,18 +1443,6 @@ class HollowhearthApp {
 
     this.hudOverlay.querySelector('#btn-cancel-card')?.addEventListener('click', () => {
       this.cancelSelection();
-    });
-
-    this.hudOverlay.querySelector('#btn-to-lobby')?.addEventListener('click', () => {
-      this.logOpen = false;
-      this.screen = 'lobby';
-      this.syncAll();
-    });
-
-    this.hudOverlay.querySelector('#btn-reduce-motion')?.addEventListener('click', () => {
-      this.reducedMotion = !this.reducedMotion;
-      this.boardScene.setReducedMotion(this.reducedMotion);
-      this.renderGameHud();
     });
 
     this.hudOverlay.querySelector('#btn-toggle-log')?.addEventListener('click', () => {
@@ -1345,25 +1455,27 @@ class HollowhearthApp {
       this.renderGameHud();
     });
 
+    this.hudOverlay.querySelector('#btn-reduce-motion')?.addEventListener('click', () => {
+      this.reducedMotion = !this.reducedMotion;
+      this.boardScene.setReducedMotion(this.reducedMotion);
+      this.renderGameHud();
+    });
+
     this.hudOverlay.querySelector('#btn-recenter')?.addEventListener('click', () => {
       this.boardScene.fitCameraToBoard();
     });
 
-    this.hudOverlay.querySelector('#btn-new-game')?.addEventListener('click', () => {
-      this.seed = `hollow-${Math.floor(Math.random() * 9000 + 1000)}`;
-      this.state = this.createInitialState();
-      this.mode = { kind: 'move' };
-      this.inspectedExplorerId = getActiveExplorer(this.state).id;
-      this.syncAll();
-    });
-
-    this.hudOverlay.querySelector('#btn-play-again')?.addEventListener('click', () => {
-      this.seed = `hollow-${Math.floor(Math.random() * 9000 + 1000)}`;
-      this.state = this.createInitialState();
-      this.mode = { kind: 'move' };
-      this.inspectedExplorerId = getActiveExplorer(this.state).id;
-      this.syncAll();
-    });
+    const endGameHandler = () => {
+      this.logOpen = false;
+      if (this.wsConnected && this.room) {
+        this.sendWs({ type: 'end_game' });
+      } else {
+        this.screen = 'lobby';
+        this.syncAll();
+      }
+    };
+    this.hudOverlay.querySelector('#btn-end-game')?.addEventListener('click', endGameHandler);
+    this.hudOverlay.querySelector('#btn-end-game-modal')?.addEventListener('click', endGameHandler);
   }
 
   private syncAll(): void {

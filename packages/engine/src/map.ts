@@ -358,8 +358,8 @@ export function generateMap(
   const quadrantSeeds = [
     { minX: 1, maxX: midX - 2, minY: 1, maxY: midY - 2 },
     { minX: midX + 1, maxX: width - 2, minY: 1, maxY: midY - 2 },
-    { minX: 1, maxX: midX - 2, minY: midY + 1, maxY: height - 2 },
-    { minX: midX + 1, maxX: width - 2, minY: midY + 1, maxY: height - 2 }
+    { minX: Math.max(1, campPosition.x - 3), maxX: Math.max(1, campPosition.x - 1), minY: Math.max(midY + 1, campPosition.y - 3), maxY: height - 2 },
+    { minX: Math.min(width - 2, campPosition.x + 1), maxX: Math.min(width - 2, campPosition.x + 3), minY: Math.max(midY + 1, campPosition.y - 3), maxY: height - 2 }
   ];
 
   const assigned = new Map<string, BiomeId>();
