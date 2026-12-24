@@ -1,37 +1,17 @@
-// M2: Map System — isometric coordinates, organic Voronoi biome regions, fog of war, cliffs/walls, LOS, dangerous tiles, locations.
+// Milestone M2: Full Seeded 10x10 Map Generator + Cardinal Grid, Height, Obstacle, Monument & LOS Engine Helpers.
 
+import type { SeededRng } from './rng.js';
 import type {
   BiomeId,
-  BiomeTransitionKind,
   ContentBundle,
   Coord,
   GameState,
-  GroundSurface,
-  StructureType,
-  Tile
+  HeightLevel,
+  TileState
 } from './types.js';
-import type { SeededRng } from './rng.js';
 
 export function coordKey(c: Coord): string {
   return `${c.x},${c.y}`;
-}
-
-export function blockKey(bx: number, by: number): string {
-  return `${bx},${by}`;
-}
-
-export function parseCoordKey(key: string): Coord {
-  const [x, y] = key.split(',').map(Number);
-  return { x, y };
-}
-
-/** 8-directional Chebyshev distance (Section 6: adjacent = 1 tile away in 8 directions). */
-export function chebyshevDistance(a: Coord, b: Coord): number {
-  return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
-}
-
-export function isAdjacent(a: Coord, b: Coord): boolean {
-  return chebyshevDistance(a, b) === 1;
 }
 
 export function sameCoord(a: Coord, b: Coord): boolean {
@@ -42,613 +22,794 @@ export function manhattanDistance(a: Coord, b: Coord): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
 
-/** Strict 4-directional cardinal adjacency along grid edges (NO diagonal movement). */
-export function isCardinalAdjacent(a: Coord, b: Coord): boolean {
-  return manhattanDistance(a, b) === 1;
-}
-
-export function getNeighbors4(c: Coord): Coord[] {
-  return [
+/** Strictly cardinal 4-neighbors (grid axes only; zero diagonal movement). */
+export function getCardinalNeighbors(c: Coord, width: number, height: number): Coord[] {
+  const dirs: Coord[] = [
     { x: c.x + 1, y: c.y },
     { x: c.x - 1, y: c.y },
     { x: c.x, y: c.y + 1 },
     { x: c.x, y: c.y - 1 }
   ];
+  return dirs.filter((n) => n.x >= 0 && n.x < width && n.y >= 0 && n.y < height);
 }
 
-export function getNeighbors8(c: Coord): Coord[] {
-  const out: Coord[] = [];
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      if (dx === 0 && dy === 0) continue;
-      out.push({ x: c.x + dx, y: c.y + dy });
+/** True if target lies on a strict cardinal straight line from origin within maxRange. */
+export function isInStraightLine(origin: Coord, target: Coord, maxRange: number): boolean {
+  if (sameCoord(origin, target)) return false;
+  if (origin.x !== target.x && origin.y !== target.y) return false;
+  return manhattanDistance(origin, target) <= maxRange;
+}
+
+/** True if the tile's obstacle blocks movement (accounting for crossings like bridges). */
+export function isObstacleBlockingMovement(tile: TileState, content: ContentBundle): boolean {
+  if (!tile.obstacle) return false;
+  const obs = content.obstacles.get(tile.obstacle);
+  if (!obs || !obs.blocksMovement) return false;
+  if (obs.crossableWith && tile.crossing === obs.crossableWith) {
+    return false;
+  }
+  return true;
+}
+
+/** True if the tile's obstacle blocks Bow Shot line of sight (Monuments do NOT block Bow Shot). */
+export function isObstacleBlockingLineOfSight(tile: TileState, content: ContentBundle): boolean {
+  if (!tile.obstacle) return false;
+  const obs = content.obstacles.get(tile.obstacle);
+  return Boolean(obs?.blocksLineOfSight);
+}
+
+/** True if a tile can be crossed from `fromTile` to `toTile` respecting cliffs, ramps, obstacles, bridges, and Monuments. */
+export function canStepBetweenTiles(
+  fromTile: TileState,
+  toTile: TileState,
+  content: ContentBundle
+): { ok: true; moveCost: number } | { ok: false; reason: string } {
+  if (manhattanDistance(fromTile, toTile) !== 1) {
+    return { ok: false, reason: 'Movement follows grid edges only (no diagonal moves).' };
+  }
+  if (toTile.monument) {
+    return { ok: false, reason: 'A Monument blocks movement on that tile.' };
+  }
+  if (isObstacleBlockingMovement(toTile, content)) {
+    const obsName = content.obstacles.get(toTile.obstacle!)?.name ?? 'Obstacle';
+    return { ok: false, reason: `${obsName} blocks movement.` };
+  }
+
+  // Height & cliff check: drop/climb of 2 levels is a cliff unless a ramp connects them
+  const dh = toTile.height - fromTile.height;
+  const absDh = Math.abs(dh);
+  if (absDh >= content.config.cliffHeightDifference) {
+    const hasRamp =
+      (fromTile.crossing && content.crossings.get(fromTile.crossing)?.allowsCliffCrossing) ||
+      (toTile.crossing && content.crossings.get(toTile.crossing)?.allowsCliffCrossing);
+    if (!hasRamp) {
+      return { ok: false, reason: 'A 2-level cliff cannot be crossed without a ramp.' };
     }
   }
-  return out;
+
+  // Base cost (thicket = 2, normal = 1) + uphill height cost (+1 if climbing higher, 0 if level or downhill)
+  const baseCost = toTile.obstacle ? (content.obstacles.get(toTile.obstacle)?.moveCost ?? 1) : 1;
+  const uphillCost = dh > 0 ? content.config.uphillExtraSpeedCost : 0;
+  return { ok: true, moveCost: baseCost + uphillCost };
 }
 
-export function gridToIso(c: Coord, tileWidth = 64, tileHeight = 32): { isoX: number; isoY: number } {
-  return {
-    isoX: (c.x - c.y) * (tileWidth / 2),
-    isoY: (c.x + c.y) * (tileHeight / 2)
-  };
-}
-
-export function isoToGrid(isoX: number, isoY: number, tileWidth = 64, tileHeight = 32): Coord {
-  const halfW = tileWidth / 2;
-  const halfH = tileHeight / 2;
-  const x = Math.round((isoX / halfW + isoY / halfH) / 2);
-  const y = Math.round((isoY / halfH - isoX / halfW) / 2);
-  return { x, y };
-}
-
-export function coordToBlock(c: Coord, blockSize: number): { blockX: number; blockY: number } {
-  const half = Math.floor(blockSize / 2);
-  const blockX = Math.floor((c.x + half) / blockSize);
-  const blockY = Math.floor((c.y + half) / blockSize);
-  return { blockX, blockY };
-}
-
-export function blockOrigin(bx: number, by: number, blockSize: number): Coord {
-  const half = Math.floor(blockSize / 2);
-  return {
-    x: bx * blockSize - half,
-    y: by * blockSize - half
-  };
-}
-
-export function isTilePassableForPlayer(tile: Tile | undefined, canPhaseCliff = false): boolean {
-  if (!tile) return false;
-  if (tile.isWall) return false;
-  if (tile.isCliff && !canPhaseCliff) return false;
-  return true;
-}
-
-export function isTilePassableForMonster(tile: Tile | undefined, monsterTrait?: string): boolean {
-  if (!tile) return false;
-  if (tile.isCliff || tile.isWall) return false;
-  if (tile.barrier && tile.barrier.roundsRemaining > 0) return false;
-  if (tile.building) {
-    const bId = tile.building.buildingId;
-    if (bId === 'barricade' || bId === 'thornfence') return false;
-    if (bId === 'ice_wall' && monsterTrait !== 'phase_ice_walls') return false;
+/**
+ * Checks Bow Shot / Piercing Shot line of sight along a cardinal straight line:
+ * - Blocked by obstacles with blocksLineOfSight (walls, tall trees, outcrops).
+ * - Low tiles directly behind a higher tile are blocked (intervening tile.height > targetTile.height).
+ * - Monuments do NOT block Bow Shot.
+ */
+export function hasBowLineOfSight(
+  state: GameState,
+  origin: Coord,
+  target: Coord,
+  content: ContentBundle
+): { ok: true } | { ok: false; reason: string } {
+  if (sameCoord(origin, target)) return { ok: true };
+  if (origin.x !== target.x && origin.y !== target.y) {
+    return { ok: false, reason: 'Bow Shot must fire along a straight grid line.' };
   }
-  return true;
+  const targetTile = state.tiles[coordKey(target)];
+  if (!targetTile) return { ok: false, reason: 'Target tile is out of bounds.' };
+
+  const dx = Math.sign(target.x - origin.x);
+  const dy = Math.sign(target.y - origin.y);
+  const dist = manhattanDistance(origin, target);
+
+  for (let step = 1; step < dist; step++) {
+    const midCoord = { x: origin.x + dx * step, y: origin.y + dy * step };
+    const midTile = state.tiles[coordKey(midCoord)];
+    if (!midTile) return { ok: false, reason: 'Line of sight leaves map bounds.' };
+    if (isObstacleBlockingLineOfSight(midTile, content)) {
+      const obsName = content.obstacles.get(midTile.obstacle!)?.name ?? 'Obstacle';
+      return { ok: false, reason: `Line of sight blocked by ${obsName}.` };
+    }
+    if (midTile.height > targetTile.height) {
+      return { ok: false, reason: 'Target is blocked behind higher ground.' };
+    }
+  }
+  return { ok: true };
 }
 
-export function tileBlocksLineOfSight(tile: Tile | undefined): boolean {
-  if (!tile) return true;
-  if (tile.isCliff || tile.isWall) return true;
-  if (tile.barrier && tile.barrier.roundsRemaining > 0) return true;
-  if (tile.building && tile.building.buildingId === 'barricade' && tile.building.stage >= 2) {
+export function isTileOccupiedByEnemy(state: GameState, coord: Coord): boolean {
+  if (state.beast.awakened && state.beast.health > 0 && sameCoord(state.beast.position, coord)) {
     return true;
+  }
+  return state.monsters.some((m) => sameCoord(m.position, coord));
+}
+
+export function isTileOccupiedByExplorer(state: GameState, coord: Coord): boolean {
+  return state.explorers.some((e) => sameCoord(e.position, coord));
+}
+
+export interface ReachableTileInfo {
+  coord: Coord;
+  cost: number;
+  path: Coord[];
+}
+
+/** Computes all cardinally reachable tiles for an explorer within their current speedRemaining. */
+export function getReachableTiles(
+  state: GameState,
+  explorerId: string,
+  content: ContentBundle
+): Map<string, ReachableTileInfo> {
+  const result = new Map<string, ReachableTileInfo>();
+  const explorer = state.explorers.find((e) => e.id === explorerId);
+  if (!explorer || explorer.knockedOut || explorer.speedRemaining <= 0) return result;
+
+  const startKey = coordKey(explorer.position);
+  const bestCost = new Map<string, number>([[startKey, 0]]);
+  const queue: Array<{ coord: Coord; cost: number; path: Coord[] }> = [
+    { coord: explorer.position, cost: 0, path: [] }
+  ];
+
+  while (queue.length > 0) {
+    queue.sort((a, b) => a.cost - b.cost);
+    const cur = queue.shift()!;
+    const curKey = coordKey(cur.coord);
+    const curTile = state.tiles[curKey];
+    if (!curTile || cur.cost > (bestCost.get(curKey) ?? Infinity)) continue;
+
+    // Stop pathing through unentered face-down tiles (entering triggers discovery)
+    if (cur.path.length > 0 && !curTile.revealed) continue;
+
+    for (const next of getCardinalNeighbors(cur.coord, state.width, state.height)) {
+      const nk = coordKey(next);
+      const nextTile = state.tiles[nk];
+      if (!nextTile) continue;
+      if (isTileOccupiedByEnemy(state, next)) continue;
+
+      const stepCheck = canStepBetweenTiles(curTile, nextTile, content);
+      if (!stepCheck.ok) continue;
+
+      const stepCost = nextTile.revealed ? stepCheck.moveCost : 1;
+      const nextCost = cur.cost + stepCost;
+      if (nextCost > explorer.speedRemaining) continue;
+
+      if (nextCost < (bestCost.get(nk) ?? Infinity)) {
+        bestCost.set(nk, nextCost);
+        const nextPath = [...cur.path, next];
+        result.set(nk, { coord: next, cost: nextCost, path: nextPath });
+        queue.push({ coord: next, cost: nextCost, path: nextPath });
+      }
+    }
+  }
+
+  return result;
+}
+
+/** Checks whether a biome forms a single 4-connected component across the map. */
+export function isBiomeConnected(
+  tiles: Record<string, TileState>,
+  biomeId: BiomeId,
+  width: number,
+  height: number
+): boolean {
+  const biomeTiles = Object.values(tiles).filter((t) => t.biome === biomeId);
+  if (biomeTiles.length === 0) return false;
+  const set = new Set(biomeTiles.map((t) => t.key));
+  const visited = new Set<string>([biomeTiles[0].key]);
+  const queue: Coord[] = [{ x: biomeTiles[0].x, y: biomeTiles[0].y }];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const n of getCardinalNeighbors(cur, width, height)) {
+      const nk = coordKey(n);
+      if (set.has(nk) && !visited.has(nk)) {
+        visited.add(nk);
+        queue.push(n);
+      }
+    }
+  }
+  return visited.size === biomeTiles.length;
+}
+
+interface BiomeBorderPair {
+  a: BiomeId;
+  b: BiomeId;
+  edges: Array<{ tileA: TileState; tileB: TileState }>;
+}
+
+function getBiomeBorderPairs(tiles: Record<string, TileState>, width: number, height: number): BiomeBorderPair[] {
+  const map = new Map<string, BiomeBorderPair>();
+  for (const t of Object.values(tiles)) {
+    if (t.biome === 'camp') continue;
+    for (const n of getCardinalNeighbors(t, width, height)) {
+      const nt = tiles[coordKey(n)];
+      if (!nt || nt.biome === 'camp' || nt.biome === t.biome) continue;
+      if (t.biome > nt.biome) continue; // Deduplicate unordered biome pairs
+      const pairKey = `${t.biome}|${nt.biome}`;
+      let pair = map.get(pairKey);
+      if (!pair) {
+        pair = { a: t.biome, b: nt.biome, edges: [] };
+        map.set(pairKey, pair);
+      }
+      pair.edges.push({ tileA: t, tileB: nt });
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Returns true if any pair of touching biomes meets exclusively along a single straight grid line
+ * (all shared boundary edges aligned on the exact same constant x or y axis with length >= 2).
+ */
+export function hasStraightLineBiomeBorder(
+  tiles: Record<string, TileState>,
+  width: number,
+  height: number
+): boolean {
+  const pairs = getBiomeBorderPairs(tiles, width, height);
+  for (const pair of pairs) {
+    if (pair.edges.length < 2) continue;
+    const allVerticalSameX = pair.edges.every(
+      (e) => e.tileA.y === e.tileB.y && e.tileA.x === pair.edges[0].tileA.x && e.tileB.x === pair.edges[0].tileB.x
+    );
+    const allHorizontalSameY = pair.edges.every(
+      (e) => e.tileA.x === e.tileB.x && e.tileA.y === pair.edges[0].tileA.y && e.tileB.y === pair.edges[0].tileB.y
+    );
+    if (allVerticalSameX || allHorizontalSameY) {
+      return true;
+    }
   }
   return false;
 }
 
-export function hasLineOfSight(
-  tiles: Record<string, Tile>,
-  from: Coord,
-  to: Coord,
-  ignoreCover = false
-): boolean {
-  if (ignoreCover) return true;
-  if (sameCoord(from, to)) return true;
-
-  let x0 = from.x;
-  let y0 = from.y;
-  const x1 = to.x;
-  const y1 = to.y;
-
-  const dx = Math.abs(x1 - x0);
-  const dy = Math.abs(y1 - y0);
-  const sx = x0 < x1 ? 1 : -1;
-  const sy = y0 < y1 ? 1 : -1;
-  let err = dx - dy;
-
-  while (true) {
-    const e2 = 2 * err;
-    if (e2 > -dy) {
-      err -= dy;
-      x0 += sx;
+/** Returns all tile keys reachable from `origin` via legal cardinal steps (heights, cliffs, ramps, obstacles, bridges). */
+export function getReachableTileKeysFrom(
+  tiles: Record<string, TileState>,
+  origin: Coord,
+  width: number,
+  height: number,
+  content: ContentBundle
+): Set<string> {
+  const startKey = coordKey(origin);
+  const visited = new Set<string>([startKey]);
+  const queue: Coord[] = [origin];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const curTile = tiles[coordKey(cur)];
+    if (!curTile) continue;
+    for (const n of getCardinalNeighbors(cur, width, height)) {
+      const nk = coordKey(n);
+      if (visited.has(nk)) continue;
+      const nt = tiles[nk];
+      if (!nt) continue;
+      if (canStepBetweenTiles(curTile, nt, content).ok) {
+        visited.add(nk);
+        queue.push(n);
+      }
     }
-    if (e2 < dx) {
-      err += dx;
-      y0 += sy;
-    }
-    if (x0 === x1 && y0 === y1) return true;
-    const mid = tiles[coordKey({ x: x0, y: y0 })];
-    if (tileBlocksLineOfSight(mid)) return false;
   }
+  return visited;
 }
 
-function tileJitter(x: number, y: number): number {
-  const h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
-  return (h - Math.floor(h)) * 1.45 - 0.725;
-}
-
-/** Smooth multi-tile patch noise so terrain surfaces cover natural multi-tile patches rather than single tiles. */
-function patchNoise(x: number, y: number, salt: number): number {
-  const v =
-    Math.sin(x * 0.62 + y * 0.44 + salt * 1.7) * 0.55 +
-    Math.cos(x * 0.41 - y * 0.68 + salt * 3.1) * 0.45;
-  return (v + 1) * 0.5; // 0..1
-}
-
-/** At least 4 distinct ground surfaces per biome, grouped in natural multi-tile patches. */
-export function pickBiomeSurface(biome: BiomeId, x: number, y: number, seedSalt = 0): GroundSurface {
-  const n = patchNoise(x, y, seedSalt + biome.length * 0.9);
-  switch (biome) {
-    case 'campsite':
-      if (x === 0 && y === 0) return 'stone_paving';
-      if (n < 0.28) return 'stone_paving';
-      if (n < 0.56) return 'dirt';
-      if (n < 0.8) return 'cobble';
-      return 'grass';
-    case 'sunken_ruins':
-      if (n < 0.28) return 'stone_paving';
-      if (n < 0.54) return 'moss';
-      if (n < 0.78) return 'water';
-      return 'rubble';
-    case 'frozen_span':
-      if (n < 0.32) return 'snow';
-      if (n < 0.6) return 'ice';
-      if (n < 0.82) return 'cobble';
-      return 'rubble';
-    case 'lava_depths':
-      if (n < 0.32) return 'basalt';
-      if (n < 0.58) return 'lava';
-      if (n < 0.8) return 'rubble';
-      return 'dirt';
-    default:
-      return 'stone_paving';
-  }
-}
-
-function chooseTransitionBetween(a: BiomeId, b: BiomeId): BiomeTransitionKind {
-  const pair = new Set([a, b]);
-  if (pair.has('sunken_ruins')) return 'shoreline';
-  if (pair.has('frozen_span')) return 'frost_creep';
-  if (pair.has('lava_depths')) return 'ash_border';
-  if (pair.has('campsite')) return 'road';
-  return 'bridge';
-}
-
-function stampStructure(
-  tiles: Record<string, Tile>,
-  structureId: string,
-  structureType: StructureType,
-  structureName: string,
-  cells: Array<{ x: number; y: number; role: 'entrance' | 'interior' }>,
-  explored = false
+function isBiomeAssignedConnected(
+  assigned: Map<string, BiomeId>,
+  biomeId: BiomeId,
+  width: number,
+  height: number
 ): boolean {
-  const resolved: Tile[] = [];
-  for (const c of cells) {
-    const t = tiles[coordKey(c)];
-    if (!t || t.structureId || t.isBossTerritory) return false;
-    resolved.push(t);
+  const keys: string[] = [];
+  for (const [k, b] of assigned.entries()) {
+    if (b === biomeId) keys.push(k);
   }
-  for (let i = 0; i < cells.length; i++) {
-    const t = resolved[i];
-    t.structureId = structureId;
-    t.structureType = structureType;
-    t.structureRole = cells[i].role;
-    t.structureName = structureName;
-    t.surface = 'interior_flagstone';
-    t.isCliff = false;
-    t.isWall = false;
-    t.isDangerous = false;
-    if (explored) t.explored = true;
+  if (keys.length === 0) return false;
+  const set = new Set(keys);
+  const visited = new Set<string>([keys[0]]);
+  const [sx, sy] = keys[0].split(',').map(Number);
+  const queue: Coord[] = [{ x: sx, y: sy }];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const n of getCardinalNeighbors(cur, width, height)) {
+      const nk = coordKey(n);
+      if (set.has(nk) && !visited.has(nk)) {
+        visited.add(nk);
+        queue.push(n);
+      }
+    }
   }
-  return true;
+  return visited.size === keys.length;
 }
 
 /**
- * Priority 0 World Map with Purposeful Opening Moves:
- * - 3 launch biomes (Frozen Span, Sunken Ruins, Lava Depths) forming organic connected regions
- * - Central Campsite enclosed by cliff walls EXCEPT exactly 3 marked cardinal worn-stone exit roads:
- *     1. West Exit  (-2, 0) -> Frozen Span  -> Healing Shrine (2 tiles, Low threat)
- *     2. East Exit  ( 2, 0) -> Sunken Ruins -> Market         (3 tiles, Moderate threat)
- *     3. South Exit ( 0, 2) -> Lava Depths  -> Scriptorium    (4 tiles, High threat — unlocks Wizard)
- * - Natural transition features wherever two biomes meet, 4+ multi-tile surfaces per biome,
- *   walkable multi-tile structures, and Boss Territory outline visible from Turn 1.
+ * Full Milestone M2 Seeded 10x10 Map Generator:
+ * - Fixed Camp on bottom edge (4, 9), starts revealed & clear.
+ * - 4 connected biome regions with organic irregular boundaries (ZERO straight-line borders!) & transition features.
+ * - Natural multi-tile surface patches using all 4 surface types per biome.
+ * - Coherent height levels (0, 1, 2) with guaranteed ramps connecting low & high ground.
+ * - Biome-authentic obstacles, crossings (bridges & ramps), special features, and walkable multi-tile structures.
+ * - Beast's lair placed at random >= 6 tiles from Camp on a legally reachable non-obstacle tile.
  */
-export function initializeMap(
+export function generateMap(
   content: ContentBundle,
   rng: SeededRng
-): {
-  tiles: Record<string, Tile>;
-  exploredBlocks: string[];
-  bossTerritoryBlock: { blockX: number; blockY: number };
-} {
-  const { dangerousTileBaseChance, cliffChance, crystalChance } = content.config.map;
-  const radius = 5;
-  const tiles: Record<string, Tile> = {};
-  const seedSalt = rng.next() * 10;
+): { tiles: Record<string, TileState>; campPosition: Coord; beastLairPosition: Coord } {
+  const width = content.config.gridWidth;
+  const height = content.config.gridHeight;
+  const campPosition: Coord = { ...content.config.campPosition };
+  const campKey = coordKey(campPosition);
 
-  // 3 organic biome region anchors aligned cleanly with the 3 cardinal Campsite exits
-  const regionAnchors: Array<{ id: string; x: number; y: number; biome: BiomeId }> = [
-    { id: 'reg_frozen_span', x: -3.6, y: -1.1, biome: 'frozen_span' },
-    { id: 'reg_sunken_ruins', x: 3.6, y: -0.6, biome: 'sunken_ruins' },
-    { id: 'reg_lava_depths', x: 0.2, y: 3.8, biome: 'lava_depths' }
+  // 1. Seeded randomized 4-region biome growth (organic, connected, non-straight boundaries)
+  const biomeIds = rng.shuffle(content.lists.biomes.map((b) => b.id));
+  const midX = Math.floor(width / 2);
+  const midY = Math.floor(height / 2);
+  const quadrantSeeds = [
+    { minX: 1, maxX: midX - 2, minY: 1, maxY: midY - 2 },
+    { minX: midX + 1, maxX: width - 2, minY: 1, maxY: midY - 2 },
+    { minX: 1, maxX: midX - 2, minY: midY + 1, maxY: height - 2 },
+    { minX: midX + 1, maxX: width - 2, minY: midY + 1, maxY: height - 2 }
   ];
 
-  // Place Boss Territory in the outer perimeter (distance >= 4 from Campsite, clear of the 3 immediate opening roads)
-  const bossCandidates: Coord[] = [
-    { x: -4, y: -4 },
-    { x: 4, y: -4 },
-    { x: 4, y: 4 },
-    { x: -4, y: 4 }
-  ];
-  const bossCenter: Coord = rng.pick(bossCandidates);
+  const assigned = new Map<string, BiomeId>();
+  const frontiers = new Map<BiomeId, Coord[]>();
 
-  for (let x = -radius; x <= radius; x++) {
-    for (let y = -radius; y <= radius; y++) {
-      const isCampsite = Math.abs(x) <= 1 && Math.abs(y) <= 1;
-      const distToBoss = Math.hypot(x - bossCenter.x, y - bossCenter.y);
-      const isBossTerritory = !isCampsite && distToBoss <= 1.35;
+  for (let i = 0; i < biomeIds.length; i++) {
+    const bId = biomeIds[i];
+    const q = quadrantSeeds[i % quadrantSeeds.length];
+    let sx = q.minX + rng.nextInt(Math.max(1, q.maxX - q.minX + 1));
+    let sy = q.minY + rng.nextInt(Math.max(1, q.maxY - q.minY + 1));
+    if (sx === campPosition.x && sy === campPosition.y) sy = Math.max(0, sy - 1);
+    const seedCoord = { x: sx, y: sy };
+    assigned.set(coordKey(seedCoord), bId);
+    frontiers.set(bId, [seedCoord]);
+  }
 
-      let biome: BiomeId = 'campsite';
-      let regionId = 'reg_campsite';
-      if (!isCampsite) {
-        let best = regionAnchors[0];
-        let bestScore = Infinity;
-        for (const anchor of regionAnchors) {
-          const warp = Math.sin(x * 0.72 + seedSalt) * 0.65 + Math.cos(y * 0.72 - seedSalt) * 0.65;
-          const d = Math.hypot(x - anchor.x, y - anchor.y) + warp + tileJitter(x + anchor.x, y + anchor.y) * 0.35;
-          if (d < bestScore) {
-            bestScore = d;
-            best = anchor;
+  let unassignedCount = width * height - 1 - assigned.size;
+  let guard = 0;
+  while (unassignedCount > 0 && guard < width * height * 25) {
+    guard += 1;
+    const order = rng.shuffle(biomeIds);
+    let grew = false;
+    for (const bId of order) {
+      const frontier = frontiers.get(bId)!;
+      if (frontier.length === 0) continue;
+      // Pick randomly from frontier to create jagged, organic tendrils rather than straight edges
+      const idx = rng.nextInt(frontier.length);
+      const cell = frontier[idx];
+      const openNeighbors = getCardinalNeighbors(cell, width, height).filter((n) => {
+        const nk = coordKey(n);
+        return nk !== campKey && !assigned.has(nk);
+      });
+      if (openNeighbors.length === 0) {
+        frontier.splice(idx, 1);
+        continue;
+      }
+      const next = rng.pick(openNeighbors);
+      assigned.set(coordKey(next), bId);
+      frontier.push(next);
+      unassignedCount -= 1;
+      grew = true;
+      if (unassignedCount <= 0) break;
+    }
+    if (!grew) {
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const k = coordKey({ x, y });
+          if (k === campKey || assigned.has(k)) continue;
+          const adj = getCardinalNeighbors({ x, y }, width, height).find((n) => assigned.has(coordKey(n)));
+          if (adj) {
+            const bId = assigned.get(coordKey(adj))!;
+            assigned.set(k, bId);
+            frontiers.get(bId)!.push({ x, y });
+            unassignedCount -= 1;
           }
         }
-        biome = best.biome;
-        regionId = best.id;
       }
+    }
+  }
 
+  // 2. Build TileState shell
+  const tiles: Record<string, TileState> = {};
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
       const key = coordKey({ x, y });
-      const isCenter = x === 0 && y === 0;
-      const isBossCenter = x === bossCenter.x && y === bossCenter.y;
-      const canHaveObstacle = !isCampsite && !isBossCenter;
-
-      const isCliff = canHaveObstacle && rng.chance(cliffChance * 0.7);
-      const isWall = !isCliff && canHaveObstacle && biome === 'sunken_ruins' && rng.chance(0.05);
-      const isDangerous = !isCampsite && !isCliff && !isWall && !isBossCenter && rng.chance(dangerousTileBaseChance);
-      const hasCrystal = !isCampsite && !isCliff && !isWall && !isDangerous && rng.chance(crystalChance);
-      const surface = pickBiomeSurface(biome, x, y, seedSalt);
-
+      const isCamp = key === campKey;
+      const biome = isCamp ? 'camp' : assigned.get(key)!;
+      const bDef = biome !== 'camp' ? content.biomes.get(biome)! : undefined;
       tiles[key] = {
         key,
         x,
         y,
-        blockX: x,
-        blockY: y,
         biome,
-        regionId,
-        surface,
+        height: 0,
+        surface: isCamp ? 'camp_stone' : bDef!.surfaces[0],
+        obstacle: null,
+        feature: null,
+        crossing: null,
         transition: null,
-        exitInfo: null,
         structureId: null,
         structureType: null,
         structureRole: null,
-        structureName: null,
-        explored: isCampsite,
-        isCliff,
-        isWall,
-        isDangerous,
-        dangerRevealed: false,
-        hasCrystal,
-        crystalHarvested: false,
-        hasRubble: surface === 'rubble',
-        hasLavaPatch: surface === 'lava',
-        isBossTerritory,
-        locationId: isCenter ? 'campsite' : null,
-        building: null,
-        barrier: null,
-        droppedItems: [],
-        locationVisitedThisRoundBy: []
+        isCamp,
+        isBeastLair: false,
+        revealed: isCamp,
+        entered: isCamp,
+        herbConsumed: false,
+        discoveryOutcome: null,
+        monument: null
       };
     }
   }
 
-  // Enclose Campsite perimeter ring (Chebyshev dist 2 from origin) with cliffs EXCEPT the 3 marked cardinal exits!
-  const exitCoords = new Set(['-2,0', '2,0', '0,2']);
-  for (let x = -2; x <= 2; x++) {
-    for (let y = -2; y <= 2; y++) {
-      if (Math.max(Math.abs(x), Math.abs(y)) !== 2) continue;
-      const k = coordKey({ x, y });
-      const t = tiles[k];
-      if (!t) continue;
-      if (!exitCoords.has(k)) {
-        t.isCliff = true;
-        t.isWall = false;
-        t.isDangerous = false;
-        t.hasCrystal = false;
+  // 3. Enforce irregular boundaries: break any straight-line border between two biomes while preserving 4-connectivity
+  for (let pass = 0; pass < 12 && hasStraightLineBiomeBorder(tiles, width, height); pass++) {
+    const pairs = getBiomeBorderPairs(tiles, width, height);
+    for (const pair of pairs) {
+      if (pair.edges.length < 2) continue;
+      const allV = pair.edges.every(
+        (e) => e.tileA.y === e.tileB.y && e.tileA.x === pair.edges[0].tileA.x && e.tileB.x === pair.edges[0].tileB.x
+      );
+      const allH = pair.edges.every(
+        (e) => e.tileA.x === e.tileB.x && e.tileA.y === pair.edges[0].tileA.y && e.tileB.y === pair.edges[0].tileB.y
+      );
+      if (!allV && !allH) continue;
+
+      // Try swapping one tile on the straight edge to create a jog, ensuring both biomes stay 4-connected and >= 8 tiles
+      const shuffledEdges = rng.shuffle(pair.edges);
+      for (const edge of shuffledEdges) {
+        const candidates: Array<{ tile: TileState; from: BiomeId; to: BiomeId }> = [
+          { tile: edge.tileA, from: pair.a, to: pair.b },
+          { tile: edge.tileB, from: pair.b, to: pair.a }
+        ];
+        let swapped = false;
+        for (const cand of candidates) {
+          const prevCount = Array.from(assigned.values()).filter((b) => b === cand.from).length;
+          if (prevCount <= 8) continue;
+          assigned.set(cand.tile.key, cand.to);
+          if (
+            isBiomeAssignedConnected(assigned, cand.from, width, height) &&
+            isBiomeAssignedConnected(assigned, cand.to, width, height)
+          ) {
+            cand.tile.biome = cand.to;
+            swapped = true;
+            break;
+          } else {
+            assigned.set(cand.tile.key, cand.from);
+          }
+        }
+        if (swapped) break;
       }
     }
   }
 
-  // Carve the 3 purposeful cardinal opening roads + their visible launch destinations:
-  // Path 1 (West): Close & Low-Risk -> Frozen Span -> Healing Shrine (distance 2 from exit)
-  const carveRoad = (coords: Coord[], biome: BiomeId, regionId: string) => {
-    for (const c of coords) {
-      const t = tiles[coordKey(c)];
-      if (!t) continue;
-      t.biome = biome;
-      t.regionId = regionId;
-      t.isCliff = false;
-      t.isWall = false;
-      t.isDangerous = false;
-      t.transition = 'road';
-      t.surface = 'stone_paving';
+  // 4. Paint natural multi-tile surface patches (all 4 surface types per biome!)
+  for (const biomeDef of content.lists.biomes) {
+    const bTiles = Object.values(tiles).filter((t) => t.biome === biomeDef.id);
+    if (bTiles.length === 0) continue;
+    const shuffled = rng.shuffle(bTiles);
+    const seedCenters = biomeDef.surfaces.map((surf, idx) => ({
+      surface: surf,
+      anchor: shuffled[idx % shuffled.length]
+    }));
+    for (const tile of bTiles) {
+      let bestSurf = seedCenters[0].surface;
+      let bestDist = Infinity;
+      for (const sc of seedCenters) {
+        const d = manhattanDistance(tile, sc.anchor);
+        if (d < bestDist) {
+          bestDist = d;
+          bestSurf = sc.surface;
+        }
+      }
+      tile.surface = bestSurf;
     }
+    // Guarantee every single one of the 4 surfaces appears on at least its anchor tile
+    for (const sc of seedCenters) {
+      sc.anchor.surface = sc.surface;
+    }
+  }
+
+  // 5. Assign coherent height plateaus (0 = low, 1 = mid, 2 = high)
+  // Keep Camp (4,9) and its immediate north/side apron at height 0 for clean starting footing
+  const campSafeKeys = new Set<string>([
+    campKey,
+    coordKey({ x: campPosition.x, y: Math.max(0, campPosition.y - 1) }),
+    coordKey({ x: Math.max(0, campPosition.x - 1), y: campPosition.y }),
+    coordKey({ x: Math.min(width - 1, campPosition.x + 1), y: campPosition.y })
+  ]);
+
+  // Seed 2 high-ground (level 2) plateaus and 2 mid-ground (level 1) plateaus across the map
+  const plateauAnchors: Array<{ coord: Coord; level: HeightLevel; radius: number }> = [];
+  const frozenTiles = Object.values(tiles).filter((t) => t.biome === 'frozen_span' && !campSafeKeys.has(t.key));
+  const overgrownTiles = Object.values(tiles).filter((t) => t.biome === 'overgrown_terraces' && !campSafeKeys.has(t.key));
+  const ruinsTiles = Object.values(tiles).filter((t) => t.biome === 'sunken_ruins' && !campSafeKeys.has(t.key));
+  const lavaTiles = Object.values(tiles).filter((t) => t.biome === 'lava_depths' && !campSafeKeys.has(t.key));
+
+  if (frozenTiles.length > 0) {
+    const a = rng.pick(frozenTiles);
+    plateauAnchors.push({ coord: { x: a.x, y: a.y }, level: 2, radius: 1 });
+  }
+  if (overgrownTiles.length > 0) {
+    const a = rng.pick(overgrownTiles);
+    plateauAnchors.push({ coord: { x: a.x, y: a.y }, level: 2, radius: 1 });
+  }
+  if (ruinsTiles.length > 0) {
+    const a = rng.pick(ruinsTiles);
+    plateauAnchors.push({ coord: { x: a.x, y: a.y }, level: 1, radius: 2 });
+  }
+  if (lavaTiles.length > 0) {
+    const a = rng.pick(lavaTiles);
+    plateauAnchors.push({ coord: { x: a.x, y: a.y }, level: 1, radius: 2 });
+  }
+
+  for (const anchor of plateauAnchors) {
+    for (const tile of Object.values(tiles)) {
+      if (campSafeKeys.has(tile.key)) continue;
+      const d = manhattanDistance(tile, anchor.coord);
+      if (d <= anchor.radius && tile.height < anchor.level) {
+        tile.height = anchor.level;
+      } else if (anchor.level === 2 && d === anchor.radius + 1 && tile.height === 0 && rng.next() < 0.45) {
+        tile.height = 1;
+      }
+    }
+  }
+
+  // Guarantee at least one level-2 high tile adjacent to a level-0 low tile, bridged by a Ramp!
+  let rampCount = 0;
+  const highTiles = Object.values(tiles).filter((t) => t.height === 2 && !campSafeKeys.has(t.key));
+  if (highTiles.length === 0) {
+    const fallback = Object.values(tiles).find((t) => !campSafeKeys.has(t.key) && t.y <= 5);
+    if (fallback) {
+      fallback.height = 2;
+      highTiles.push(fallback);
+    }
+  }
+
+  for (const ht of rng.shuffle(highTiles)) {
+    const lowNeighbors = getCardinalNeighbors(ht, width, height)
+      .map((n) => tiles[coordKey(n)])
+      .filter((nt) => nt && nt.height === 0 && !nt.isCamp && !nt.crossing);
+    if (lowNeighbors.length > 0 && rampCount < 3) {
+      const target = rng.pick(lowNeighbors);
+      target.crossing = 'ramp';
+      rampCount += 1;
+    }
+  }
+  // If every level-2 plateau was wrapped completely in level-1 tiles, create one crisp cliff-and-ramp connection
+  if (rampCount === 0 && highTiles.length > 0) {
+    const ht = highTiles[0];
+    const adj = getCardinalNeighbors(ht, width, height)
+      .map((n) => tiles[coordKey(n)])
+      .find((nt) => nt && !nt.isCamp);
+    if (adj) {
+      adj.height = 0;
+      adj.crossing = 'ramp';
+      rampCount += 1;
+    }
+  }
+
+  // 6. Stamp biome boundary transitions on every border tile
+  const borderPairs = getBiomeBorderPairs(tiles, width, height);
+  for (const pair of borderPairs) {
+    const transitionType: TileState['transition'] =
+      pair.a === 'frozen_span' || pair.b === 'frozen_span'
+        ? 'frost_creep'
+        : pair.a === 'sunken_ruins' || pair.b === 'sunken_ruins'
+          ? 'road'
+          : 'shoreline';
+    for (const edge of pair.edges) {
+      if (!edge.tileA.transition) edge.tileA.transition = transitionType;
+      if (!edge.tileB.transition) edge.tileB.transition = transitionType;
+    }
+  }
+
+  // 7. Stamp walkable multi-tile structures (Ruined Temple 2x2 in Overgrown/Ruins, Gatehouse 2x1 in Ruins)
+  const tryStampTemple = () => {
+    const candidates = rng.shuffle(
+      Object.values(tiles).filter(
+        (t) =>
+          (t.biome === 'overgrown_terraces' || t.biome === 'sunken_ruins') &&
+          t.x < width - 1 &&
+          t.y < height - 1 &&
+          !campSafeKeys.has(t.key)
+      )
+    );
+    for (const tl of candidates) {
+      const cells = [
+        tiles[coordKey({ x: tl.x, y: tl.y })],
+        tiles[coordKey({ x: tl.x + 1, y: tl.y })],
+        tiles[coordKey({ x: tl.x, y: tl.y + 1 })],
+        tiles[coordKey({ x: tl.x + 1, y: tl.y + 1 })]
+      ];
+      if (cells.some((c) => !c || c.isCamp || campSafeKeys.has(c.key) || c.crossing || c.structureId)) continue;
+      const baseH = tl.height;
+      cells.forEach((c, i) => {
+        c.height = baseH;
+        c.structureId = 'ruined_temple_1';
+        c.structureType = 'ruined_temple';
+        c.structureRole = i === 2 ? 'entrance' : 'interior';
+        c.surface = 'mossy_blocks';
+      });
+      return true;
+    }
+    return false;
   };
 
-  carveRoad([{ x: -2, y: 0 }, { x: -3, y: 0 }, { x: -4, y: 0 }], 'frozen_span', 'reg_frozen_span');
-  tiles['-2,0'].explored = true;
-  tiles['-2,0'].exitInfo = { biome: 'frozen_span', locationId: 'healing_shrine', distance: 2, threat: 'Low', revealed: false };
-  tiles['-4,0'].locationId = 'healing_shrine';
-  tiles['-4,0'].hasCrystal = false;
+  const tryStampGatehouse = () => {
+    const candidates = rng.shuffle(
+      Object.values(tiles).filter(
+        (t) => t.biome === 'sunken_ruins' && t.x < width - 1 && !campSafeKeys.has(t.key) && !t.structureId
+      )
+    );
+    for (const left of candidates) {
+      const right = tiles[coordKey({ x: left.x + 1, y: left.y })];
+      if (!right || right.isCamp || campSafeKeys.has(right.key) || right.structureId || right.crossing) continue;
+      const baseH = left.height;
+      left.height = baseH;
+      right.height = baseH;
+      left.structureId = 'gatehouse_1';
+      left.structureType = 'gatehouse';
+      left.structureRole = 'entrance';
+      right.structureId = 'gatehouse_1';
+      right.structureType = 'gatehouse';
+      right.structureRole = 'entrance';
+      return true;
+    }
+    return false;
+  };
+  tryStampTemple();
+  tryStampGatehouse();
 
-  // Path 2 (East): Medium Distance & Moderate Risk -> Sunken Ruins -> Market (distance 3 from exit)
-  carveRoad([{ x: 2, y: 0 }, { x: 3, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 1 }], 'sunken_ruins', 'reg_sunken_ruins');
-  tiles['2,0'].explored = true;
-  tiles['2,0'].exitInfo = { biome: 'sunken_ruins', locationId: 'market', distance: 3, threat: 'Moderate', revealed: false };
-  tiles['4,1'].locationId = 'market';
-  tiles['4,1'].hasCrystal = false;
+  // 8. Place biome-specific features, obstacles, and bridge crossings (never on Camp, camp apron, ramps, or structures)
+  const canPlaceTerrainOn = (t: TileState) =>
+    !t.isCamp && !campSafeKeys.has(t.key) && !t.crossing && !t.structureId && !t.obstacle && !t.feature;
 
-  // Path 3 (South): Far & High-Risk -> Lava Depths -> Scriptorium (distance 4 from exit, unlocks Wizard!)
-  carveRoad([{ x: 0, y: 2 }, { x: 0, y: 3 }, { x: 0, y: 4 }, { x: 0, y: 5 }, { x: -1, y: 5 }], 'lava_depths', 'reg_lava_depths');
-  tiles['0,2'].explored = true;
-  tiles['0,2'].exitInfo = { biome: 'lava_depths', locationId: 'scriptorium', distance: 4, threat: 'High', revealed: false };
-  tiles['-1,5'].locationId = 'scriptorium';
-  tiles['-1,5'].hasCrystal = false;
+  // Frozen Span: frost_ridge features on height 2, ice_wall + frozen_lake obstacles
+  const frozenOpen = rng.shuffle(Object.values(tiles).filter((t) => t.biome === 'frozen_span' && canPlaceTerrainOn(t)));
+  const frozenHigh = frozenOpen.filter((t) => t.height === 2);
+  for (const t of frozenHigh.slice(0, 3)) {
+    t.feature = 'frost_ridge';
+    t.surface = 'glacier_ridge';
+  }
+  const frozenRest = frozenOpen.filter((t) => !t.feature);
+  for (const t of frozenRest.slice(0, 2)) t.obstacle = 'ice_wall';
+  for (const t of frozenRest.slice(2, 4)) t.obstacle = 'frozen_lake';
 
-  // Natural Biome Transitions wherever two different biomes meet along cardinal edges
-  for (const tile of Object.values(tiles)) {
-    if (tile.biome === 'campsite' || tile.transition === 'road') continue;
-    for (const n of getNeighbors4(tile)) {
-      const nt = tiles[coordKey(n)];
-      if (nt && nt.biome !== tile.biome) {
-        tile.transition = chooseTransitionBetween(tile.biome, nt.biome);
-        if (tile.transition === 'road' || tile.transition === 'bridge') {
-          tile.isCliff = false;
-          tile.isWall = false;
+  // Sunken Ruins: relic_site spiral carvings, stone_wall, deep_water (+ 1 bridge crossing!)
+  const ruinsOpen = rng.shuffle(Object.values(tiles).filter((t) => t.biome === 'sunken_ruins' && canPlaceTerrainOn(t)));
+  for (const t of ruinsOpen.slice(0, 2)) {
+    t.feature = 'relic_site';
+    t.surface = 'relic_spiral';
+  }
+  for (const t of ruinsOpen.slice(2, 4)) t.obstacle = 'stone_wall';
+  if (ruinsOpen[4]) {
+    ruinsOpen[4].obstacle = 'deep_water';
+    ruinsOpen[4].crossing = 'bridge';
+    ruinsOpen[4].transition = 'bridge';
+  }
+  if (ruinsOpen[5]) ruinsOpen[5].obstacle = 'deep_water';
+
+  // Lava Depths: vents (+1 Arc), lava seams (1 dmg unless Shield), lava_river, rock_wall
+  const lavaOpen = rng.shuffle(Object.values(tiles).filter((t) => t.biome === 'lava_depths' && canPlaceTerrainOn(t)));
+  for (const t of lavaOpen.slice(0, 2)) t.feature = 'vent';
+  for (const t of lavaOpen.slice(2, 5)) {
+    t.feature = 'lava';
+    t.surface = 'magma_seam';
+  }
+  for (const t of lavaOpen.slice(5, 7)) t.obstacle = 'lava_river';
+  for (const t of lavaOpen.slice(7, 9)) t.obstacle = 'rock_wall';
+
+  // Overgrown Terraces: herb patches (+2 HP), thickets (2 Speed), tall_tree, mountain_outcrop
+  const overOpen = rng.shuffle(
+    Object.values(tiles).filter((t) => t.biome === 'overgrown_terraces' && canPlaceTerrainOn(t))
+  );
+  for (const t of overOpen.slice(0, 2)) t.feature = 'herb';
+  for (const t of overOpen.slice(2, 5)) t.obstacle = 'thicket';
+  for (const t of overOpen.slice(5, 7)) t.obstacle = 'tall_tree';
+  if (overOpen[7]) {
+    overOpen[7].obstacle = 'mountain_outcrop';
+    overOpen[7].height = 2;
+  }
+
+  // 8b. Guarantee all 4 surface types per biome remain present after structures & special features are stamped
+  for (const biomeDef of content.lists.biomes) {
+    const bTiles = Object.values(tiles).filter((t) => t.biome === biomeDef.id);
+    const present = new Set(bTiles.map((t) => t.surface));
+    const editable = bTiles.filter((t) => !t.structureId && !t.feature);
+    for (const reqSurf of biomeDef.surfaces) {
+      if (!present.has(reqSurf)) {
+        const candidate = editable.find((t) => {
+          const countOfItsSurf = bTiles.filter((x) => x.surface === t.surface).length;
+          return countOfItsSurf > 1;
+        }) ?? editable[0];
+        if (candidate) {
+          candidate.surface = reqSurf;
+          present.add(reqSurf);
         }
-        break;
       }
     }
   }
 
-  // Walkable Multi-Tile Structures:
-  // 1. Hearth Gatehouse (2x1 pass-through gatehouse on East Exit road — arches on both sides)
-  stampStructure(
-    tiles,
-    'struct_hearth_gatehouse',
-    'gatehouse',
-    'Hearth Gatehouse',
-    [
-      { x: 2, y: 0, role: 'entrance' },
-      { x: 3, y: 0, role: 'entrance' }
-    ],
-    true
-  );
+  // 9. Connectivity safety pass: ensure Camp reaches all major regions & place Beast's Lair >= 6 tiles from Camp
+  let reachable = getReachableTileKeysFrom(tiles, campPosition, width, height, content);
 
-  // 2. Ruined Temple (2x2 walkable ruin around the Scriptorium in Lava Depths)
-  stampStructure(
-    tiles,
-    'struct_sunken_temple',
-    'ruined_temple',
-    'Ashen Scriptorium',
-    [
-      { x: 0, y: 4, role: 'entrance' },
-      { x: -1, y: 4, role: 'interior' },
-      { x: 0, y: 5, role: 'interior' },
-      { x: -1, y: 5, role: 'interior' }
-    ],
-    false
+  // If fewer than 65% of walkable tiles are reachable (due to a lucky wall/cliff ring), bridge or ramp into unreachable zones
+  for (let fixPass = 0; fixPass < 8; fixPass++) {
+    const unreachableWalkable = Object.values(tiles).filter(
+      (t) => !reachable.has(t.key) && !isObstacleBlockingMovement(t, content)
+    );
+    if (unreachableWalkable.length <= 4) break;
+    let bridged = false;
+    for (const ut of unreachableWalkable) {
+      for (const n of getCardinalNeighbors(ut, width, height)) {
+        const nt = tiles[coordKey(n)];
+        if (!nt || !reachable.has(nt.key)) continue;
+        if (Math.abs(ut.height - nt.height) >= content.config.cliffHeightDifference) {
+          ut.crossing = 'ramp';
+          bridged = true;
+          break;
+        }
+      }
+      if (bridged) break;
+    }
+    if (!bridged) {
+      // Bridge or clear one blocking obstacle adjacent to reachable area
+      for (const rtKey of reachable) {
+        const rt = tiles[rtKey];
+        const blocker = getCardinalNeighbors(rt, width, height)
+          .map((n) => tiles[coordKey(n)])
+          .find((nt) => nt && isObstacleBlockingMovement(nt, content));
+        if (blocker) {
+          const obsDef = content.obstacles.get(blocker.obstacle!);
+          if (obsDef?.crossableWith) {
+            blocker.crossing = obsDef.crossableWith;
+          } else {
+            blocker.obstacle = null;
+          }
+          bridged = true;
+          break;
+        }
+      }
+    }
+    if (!bridged) break;
+    reachable = getReachableTileKeysFrom(tiles, campPosition, width, height, content);
+  }
+
+  // Pick Beast's lair randomly from reachable, non-Camp, non-obstacle, non-structure tiles at distance >= 6 from Camp
+  let lairCandidates = Object.values(tiles).filter(
+    (t) =>
+      !t.isCamp &&
+      !t.obstacle &&
+      !t.structureId &&
+      !t.crossing &&
+      reachable.has(t.key) &&
+      manhattanDistance(t, campPosition) >= content.config.beastLairMinDistance
   );
+  if (lairCandidates.length === 0) {
+    lairCandidates = Object.values(tiles).filter(
+      (t) => !t.isCamp && !t.obstacle && manhattanDistance(t, campPosition) >= content.config.beastLairMinDistance
+    );
+  }
+  const lairTile = rng.pick(lairCandidates);
+  lairTile.isBeastLair = true;
+  lairTile.feature = null;
+  lairTile.obstacle = null;
 
   return {
     tiles,
-    exploredBlocks: ['0,0'],
-    bossTerritoryBlock: { blockX: bossCenter.x, blockY: bossCenter.y }
+    campPosition,
+    beastLairPosition: { x: lairTile.x, y: lairTile.y }
   };
-}
-
-/** Reroll a single explored tile cleanly (for 2-arc Explore reroll). */
-export function rerollSingleTile(
-  state: GameState,
-  content: ContentBundle,
-  rng: SeededRng,
-  target: Coord,
-  excludeBiome?: BiomeId
-): BiomeId {
-  const tile = state.tiles[coordKey(target)];
-  const newBiome = chooseAdjacentBiome(state, content, rng, target.x, target.y, excludeBiome);
-  if (tile) {
-    tile.biome = newBiome;
-    tile.isCliff = false;
-    tile.isWall = false;
-    tile.isDangerous = rng.chance(content.config.map.dangerousTileBaseChance);
-    tile.dangerRevealed = false;
-    tile.hasCrystal = !tile.isDangerous && rng.chance(content.config.map.crystalChance * 1.5);
-    tile.crystalHarvested = false;
-  }
-  return newBiome;
-}
-
-export function generateBlockTiles(
-  tiles: Record<string, Tile>,
-  content: ContentBundle,
-  rng: SeededRng,
-  bx: number,
-  by: number,
-  biome: BiomeId,
-  explored: boolean,
-  isBossTerritory: boolean
-): Tile[] {
-  const key = coordKey({ x: bx, y: by });
-  const existing = tiles[key];
-  if (existing) {
-    existing.biome = biome;
-    existing.explored = explored;
-    existing.isBossTerritory = isBossTerritory;
-    return [existing];
-  }
-  const tile: Tile = {
-    key,
-    x: bx,
-    y: by,
-    blockX: bx,
-    blockY: by,
-    biome,
-    regionId: `reg_${biome}`,
-    surface: pickBiomeSurface(biome, bx, by, 1),
-    transition: null,
-    structureId: null,
-    structureType: null,
-    structureRole: null,
-    structureName: null,
-    explored,
-    isCliff: false,
-    isWall: false,
-    isDangerous: rng.chance(content.config.map.dangerousTileBaseChance),
-    dangerRevealed: false,
-    hasCrystal: rng.chance(content.config.map.crystalChance),
-    crystalHarvested: false,
-    hasRubble: false,
-    hasLavaPatch: false,
-    isBossTerritory,
-    locationId: null,
-    building: null,
-    barrier: null,
-    droppedItems: [],
-    locationVisitedThisRoundBy: []
-  };
-  tiles[key] = tile;
-  return [tile];
-}
-
-export function chooseAdjacentBiome(
-  state: GameState,
-  content: ContentBundle,
-  rng: SeededRng,
-  x: number,
-  y: number,
-  excludeBiome?: BiomeId
-): BiomeId {
-  const neighborBiomes: BiomeId[] = [];
-  for (const n of getNeighbors8({ x, y })) {
-    const tile = state.tiles[coordKey(n)];
-    if (tile && tile.explored && tile.biome !== 'campsite' && tile.biome !== excludeBiome) {
-      neighborBiomes.push(tile.biome);
-    }
-  }
-  const allExplorable = content.lists.explorableBiomes
-    .map((b) => b.id)
-    .filter((id) => id !== excludeBiome);
-
-  if (neighborBiomes.length > 0 && rng.chance(0.5)) {
-    return rng.pick(neighborBiomes);
-  }
-  return rng.pick(allExplorable.length > 0 ? allExplorable : content.lists.explorableBiomes.map((b) => b.id));
-}
-
-export function isAdjacentToExplored(tiles: Record<string, Tile>, c: Coord): boolean {
-  return getNeighbors4(c).some((n) => tiles[coordKey(n)]?.explored === true);
-}
-
-/** Reveal 1 targeted tile (single-tile Explore instead of revealing 9 tiles at once). */
-export function revealTile(state: GameState, target: Coord): Tile[] {
-  const t = state.tiles[coordKey(target)];
-  if (!t) return [];
-  t.explored = true;
-  if (!state.exploredBlocks.includes(t.key)) {
-    state.exploredBlocks.push(t.key);
-  }
-  return [t];
-}
-
-export function revealBlock(
-  state: GameState,
-  _content: ContentBundle,
-  bx: number,
-  by: number
-): Tile[] {
-  return revealTile(state, { x: bx, y: by });
-}
-
-export function findNextStepToward(
-  state: GameState,
-  from: Coord,
-  to: Coord,
-  isPassable: (tile: Tile | undefined) => boolean,
-  allowUnexplored = false
-): Coord | null {
-  if (sameCoord(from, to)) return null;
-
-  const startKey = coordKey(from);
-  const goalKey = coordKey(to);
-  const queue: Coord[] = [from];
-  const cameFrom = new Map<string, Coord | null>();
-  cameFrom.set(startKey, null);
-
-  let foundGoal = false;
-  let closestCoord = from;
-  let closestDist = chebyshevDistance(from, to);
-
-  let head = 0;
-  while (head < queue.length && head < 300) {
-    const cur = queue[head++];
-    if (coordKey(cur) === goalKey) {
-      foundGoal = true;
-      break;
-    }
-    const neighbors = getNeighbors4(cur).sort((a, b) => {
-      const da = manhattanDistance(a, to);
-      const db = manhattanDistance(b, to);
-      if (da !== db) return da - db;
-      if (a.x !== b.x) return a.x - b.x;
-      return a.y - b.y;
-    });
-    for (const n of neighbors) {
-      const nk = coordKey(n);
-      if (cameFrom.has(nk)) continue;
-      const tile = state.tiles[nk];
-      if (!tile) continue;
-      if (!allowUnexplored && !tile.explored) continue;
-      if (nk !== goalKey && !isPassable(tile)) continue;
-      cameFrom.set(nk, cur);
-      queue.push(n);
-      const d = chebyshevDistance(n, to);
-      if (d < closestDist) {
-        closestDist = d;
-        closestCoord = n;
-      }
-    }
-  }
-
-  const endNode = foundGoal ? to : closestCoord;
-  if (sameCoord(endNode, from)) return null;
-
-  let step: Coord = endNode;
-  while (true) {
-    const prev = cameFrom.get(coordKey(step));
-    if (!prev || sameCoord(prev, from)) break;
-    step = prev;
-  }
-  const stepTile = state.tiles[coordKey(step)];
-  if (!stepTile || !isPassable(stepTile)) return null;
-  return step;
-}
-
-export function revealDangerousTilesInRange(state: GameState, center: Coord, range: number): number {
-  let count = 0;
-  for (const tile of Object.values(state.tiles)) {
-    if (tile.explored && tile.isDangerous && !tile.dangerRevealed && chebyshevDistance(center, tile) <= range) {
-      tile.dangerRevealed = true;
-      count++;
-    }
-  }
-  return count;
 }

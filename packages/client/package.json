@@ -9,8 +9,7 @@
   },
   "dependencies": {
     "@hollowhearth/engine": "*",
-    "phaser": "^3.88.2",
-    "socket.io-client": "^4.8.1"
+    "phaser": "^3.88.2"
   },
   "devDependencies": {
     "typescript": "^5.7.3",

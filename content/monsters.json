@@ -2,86 +2,85 @@
   {
     "id": "frost_wolf",
     "name": "Frost Wolf",
-    "biome": "frozen_span",
-    "starter": true,
-    "health": 3,
-    "damageType": "physical",
-    "weakness": "fire",
-    "attack": 1,
-    "range": 1,
-    "trait": "fast",
-    "traitDescription": "Fast: moves 2 tiles",
-    "movement": 2
-  },
-  {
-    "id": "glacier_brute",
-    "name": "Glacier Brute",
-    "biome": "frozen_span",
-    "starter": false,
-    "health": 6,
-    "damageType": "physical",
-    "weakness": "fire",
+    "biomeId": "frozen_span",
+    "maxHealth": 6,
     "attack": 2,
-    "range": 1,
-    "trait": "knockback",
-    "traitDescription": "Knocks back adjacent players 1 tile",
-    "movement": 1
+    "damageTag": null,
+    "onHitEffect": null
   },
   {
-    "id": "ruin_sentry",
-    "name": "Ruin Sentry",
-    "biome": "sunken_ruins",
-    "starter": true,
-    "health": 4,
-    "damageType": "physical",
-    "weakness": "arcane",
+    "id": "ice_wraith",
+    "name": "Ice Wraith",
+    "biomeId": "frozen_span",
+    "maxHealth": 5,
     "attack": 1,
-    "range": 1,
-    "trait": "block_tile",
-    "traitDescription": "Blocks one tile",
-    "movement": 1
+    "damageTag": null,
+    "onHitEffect": {
+      "kind": "slow",
+      "amount": 1,
+      "durationRounds": 1
+    }
+  },
+  {
+    "id": "bone_crawler",
+    "name": "Bone Crawler",
+    "biomeId": "sunken_ruins",
+    "maxHealth": 6,
+    "attack": 2,
+    "damageTag": null,
+    "onHitEffect": null
   },
   {
     "id": "drowned_knight",
     "name": "Drowned Knight",
-    "biome": "sunken_ruins",
-    "starter": false,
-    "health": 6,
-    "damageType": "physical",
-    "weakness": "arcane",
-    "attack": 2,
-    "range": 1,
-    "trait": "armored",
-    "traitDescription": "Stalwart ruin guardian",
-    "movement": 1
+    "biomeId": "sunken_ruins",
+    "maxHealth": 9,
+    "attack": 3,
+    "damageTag": null,
+    "onHitEffect": null
   },
   {
     "id": "ember_imp",
     "name": "Ember Imp",
-    "biome": "lava_depths",
-    "starter": true,
-    "health": 3,
-    "damageType": "fire",
-    "weakness": "physical",
-    "attack": 1,
-    "range": 1,
-    "trait": "fly_lava",
-    "traitDescription": "Flies over lava",
-    "movement": 1
+    "biomeId": "lava_depths",
+    "maxHealth": 4,
+    "attack": 2,
+    "damageTag": "Fire",
+    "onHitEffect": null
   },
   {
-    "id": "ashen_golem",
-    "name": "Ashen Golem",
-    "biome": "lava_depths",
-    "starter": false,
-    "health": 6,
-    "damageType": "physical",
-    "weakness": "arcane",
-    "immunity": "fire",
+    "id": "magma_brute",
+    "name": "Magma Brute",
+    "biomeId": "lava_depths",
+    "maxHealth": 11,
+    "attack": 4,
+    "damageTag": null,
+    "onHitEffect": null
+  },
+  {
+    "id": "thornback",
+    "name": "Thornback",
+    "biomeId": "overgrown_terraces",
+    "maxHealth": 7,
     "attack": 2,
-    "range": 1,
-    "trait": "immune_fire",
-    "traitDescription": "Immune to Fire",
-    "movement": 1
+    "damageTag": null,
+    "onHitEffect": {
+      "kind": "poison",
+      "amount": 1,
+      "durationRounds": 1
+    }
+  },
+  {
+    "id": "mire_spider",
+    "name": "Mire Spider",
+    "biomeId": "overgrown_terraces",
+    "maxHealth": 5,
+    "attack": 1,
+    "damageTag": null,
+    "onHitEffect": {
+      "kind": "web",
+      "amount": 1,
+      "durationRounds": 1
+    }
   }
 ]

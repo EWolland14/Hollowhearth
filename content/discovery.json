@@ -1,0 +1,35 @@
+[
+  {
+    "id": "empty",
+    "name": "Empty",
+    "weight": 35
+  },
+  {
+    "id": "monster",
+    "name": "Monster",
+    "weight": 30
+  },
+  {
+    "id": "arc_cache",
+    "name": "Arc Cache",
+    "weight": 15,
+    "arcGain": 3
+  },
+  {
+    "id": "healing_herb",
+    "name": "Healing Herb",
+    "weight": 10,
+    "healAmount": 3
+  },
+  {
+    "id": "relic",
+    "name": "Relic",
+    "weight": 5
+  },
+  {
+    "id": "trap",
+    "name": "Trap",
+    "weight": 5,
+    "damage": 2
+  }
+]

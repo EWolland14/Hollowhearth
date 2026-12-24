@@ -1,201 +1,362 @@
 [
   {
-    "id": "basic_attack",
-    "name": "Basic Attack",
-    "type": "action",
-    "rarity": "common",
-    "arcCost": 0,
+    "id": "shield_bash",
+    "name": "Shield Bash",
+    "category": "reusable",
     "reusable": true,
-    "alwaysInHand": true,
-    "damageType": "physical",
-    "description": "Deal your character's basic attack damage to a target in range.",
-    "effect": { "kind": "basic_attack", "range": 1, "damageType": "physical" }
-  },
-  {
-    "id": "explore_region",
-    "name": "Explore",
-    "type": "action",
-    "rarity": "common",
+    "ownerId": "aldric",
     "arcCost": 1,
-    "reusable": true,
-    "description": "Reveal hidden monsters, items, and dangers in an adjacent region.",
-    "effect": { "kind": "explore_region", "range": 1 }
+    "targeting": "adjacent_enemy",
+    "range": 1,
+    "effect": {
+      "damage": 2,
+      "hits": 1,
+      "shield": 2
+    },
+    "description": "Deal 2 damage to an adjacent target and gain 2 Shield."
   },
   {
-    "id": "market_visit",
-    "name": "Market Visit",
-    "type": "action",
-    "rarity": "common",
-    "arcCost": 0,
+    "id": "holy_ward",
+    "name": "Holy Ward",
+    "category": "reusable",
     "reusable": true,
-    "description": "Open the Market shop while standing on a Market tile to buy items.",
-    "effect": { "kind": "market_visit" }
-  },
-  {
-    "id": "build_barricade",
-    "name": "Barricade",
-    "type": "action",
-    "rarity": "common",
+    "ownerId": "aldric",
     "arcCost": 2,
-    "reusable": true,
-    "description": "Build or upgrade a Barricade on your tile or an adjacent tile.",
-    "effect": { "kind": "place_building", "buildingId": "barricade", "range": 1 }
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "shield": 3,
+      "heal": 1
+    },
+    "description": "Gain 3 Shield and heal 1 Health."
   },
   {
-    "id": "build_lookout",
-    "name": "Lookout",
-    "type": "action",
-    "rarity": "common",
+    "id": "quick_step",
+    "name": "Quick Step",
+    "category": "reusable",
+    "reusable": true,
+    "ownerId": "kestrel",
+    "arcCost": 1,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "speedBonus": 2
+    },
+    "description": "Gain 2 Speed for this turn."
+  },
+  {
+    "id": "hunters_mark",
+    "name": "Hunter's Mark",
+    "category": "reusable",
+    "reusable": true,
+    "ownerId": "kestrel",
+    "arcCost": 1,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "nextBowShotBonusDamage": 2
+    },
+    "description": "Your next Bow Shot this turn deals +2 damage."
+  },
+  {
+    "id": "twin_strike",
+    "name": "Twin Strike",
+    "category": "reusable",
+    "reusable": true,
+    "ownerId": "seraphine",
     "arcCost": 2,
-    "reusable": true,
-    "description": "Build or upgrade a Lookout to reveal adjacent tiles each round.",
-    "effect": { "kind": "place_building", "buildingId": "lookout", "range": 1 }
+    "targeting": "adjacent_enemy",
+    "range": 1,
+    "effect": {
+      "damage": 2,
+      "hits": 2
+    },
+    "description": "Strike an adjacent target twice for 2 damage each."
   },
   {
-    "id": "build_hearth_turret",
-    "name": "Hearth Turret",
-    "type": "action",
-    "rarity": "rare",
-    "arcCost": 3,
+    "id": "whirlwind_blades",
+    "name": "Whirlwind Blades",
+    "category": "reusable",
     "reusable": true,
-    "description": "Build or upgrade a Hearth Turret that fires at adjacent enemies.",
-    "effect": { "kind": "place_building", "buildingId": "hearth_turret", "range": 1 }
-  },
-  {
-    "id": "holy_bulwark",
-    "name": "Holy Bulwark",
-    "type": "character",
-    "owner": "aldric_goldvane",
-    "rarity": "rare",
-    "arcCost": 1,
-    "reusable": true,
-    "description": "Place a Barrier on an adjacent tile blocking monsters for 2 rounds.",
-    "effect": { "kind": "place_barrier", "durationRounds": 2, "range": 1 }
-  },
-  {
-    "id": "radiant_oath",
-    "name": "Radiant Oath",
-    "type": "character",
-    "owner": "aldric_goldvane",
-    "rarity": "rare",
-    "arcCost": 1,
-    "reusable": true,
-    "description": "Restore 2 health to Aldric and allies on his tile.",
-    "effect": { "kind": "heal_tile_allies", "amount": 2 }
-  },
-  {
-    "id": "crusaders_charge",
-    "name": "Crusader's Charge",
-    "type": "character",
-    "owner": "aldric_goldvane",
-    "rarity": "rare",
+    "ownerId": "seraphine",
     "arcCost": 2,
-    "reusable": true,
-    "damageType": "physical",
-    "description": "Move up to 2 tiles, then deal Physical 3 to an adjacent enemy.",
-    "effect": { "kind": "charge_attack", "moveRange": 2, "amount": 3, "damageType": "physical" }
+    "targeting": "all_adjacent_enemies",
+    "range": 1,
+    "effect": {
+      "damage": 2,
+      "hits": 1,
+      "aoeAdjacent": true
+    },
+    "description": "Deal 2 damage to every adjacent enemy."
   },
   {
-    "id": "silent_step",
-    "name": "Silent Step",
-    "type": "character",
-    "owner": "kestrel_ravenshade",
-    "rarity": "rare",
-    "arcCost": 1,
+    "id": "mend",
+    "name": "Mend",
+    "category": "reusable",
     "reusable": true,
-    "description": "Move up to 2 tiles and reveal hidden contents where you land.",
-    "effect": { "kind": "move_and_reveal", "range": 2 }
-  },
-  {
-    "id": "shadow_veil",
-    "name": "Shadow Veil",
-    "type": "character",
-    "owner": "kestrel_ravenshade",
-    "rarity": "rare",
-    "arcCost": 1,
-    "reusable": true,
-    "description": "Hide from monster targeting for 1 round and gain +1 Speed.",
-    "effect": { "kind": "stealth_self", "durationRounds": 1, "speedBonus": 1 }
-  },
-  {
-    "id": "hidden_pouch",
-    "name": "Hidden Pouch",
-    "type": "character",
-    "owner": "kestrel_ravenshade",
-    "rarity": "rare",
-    "arcCost": 0,
-    "reusable": true,
-    "description": "Gain 2 arcs and add 1 extra item carry slot.",
-    "effect": { "kind": "gain_arcs", "amount": 2, "bonusItemSlot": 1 }
-  },
-  {
-    "id": "riposte",
-    "name": "Riposte",
-    "type": "character",
-    "owner": "seraphine_bladewind",
-    "rarity": "rare",
-    "arcCost": 1,
-    "reusable": true,
-    "damageType": "physical",
-    "description": "Enter counter stance: strike back with Physical 2 when attacked in melee.",
-    "effect": { "kind": "counter_stance", "damageType": "physical", "amount": 2 }
-  },
-  {
-    "id": "flurry",
-    "name": "Flurry",
-    "type": "character",
-    "owner": "seraphine_bladewind",
-    "rarity": "rare",
+    "ownerId": "brenna",
     "arcCost": 2,
-    "reusable": true,
-    "damageType": "physical",
-    "description": "Three Physical 1 strikes on one adjacent enemy.",
-    "effect": { "kind": "multi_damage", "hits": 3, "amount": 1, "range": 1, "damageType": "physical" }
+    "targeting": "adjacent_ally",
+    "range": 1,
+    "effect": {
+      "heal": 3,
+      "canRevive": true
+    },
+    "description": "Heal an adjacent explorer for 3 Health, or revive a knocked-out adjacent explorer to 3 Health."
   },
   {
-    "id": "feint",
-    "name": "Feint",
-    "type": "character",
-    "owner": "seraphine_bladewind",
-    "rarity": "rare",
-    "arcCost": 1,
+    "id": "natures_grace",
+    "name": "Nature's Grace",
+    "category": "reusable",
     "reusable": true,
-    "description": "Stun one monster within range 2 so it skips its next action.",
-    "effect": { "kind": "stun_monster", "durationRounds": 1, "range": 2 }
+    "ownerId": "brenna",
+    "arcCost": 1,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "heal": 2
+    },
+    "description": "Heal yourself for 2 Health."
   },
   {
     "id": "stone_strike",
     "name": "Stone Strike",
-    "type": "character",
-    "owner": "dorvan_stonefist",
-    "rarity": "rare",
-    "arcCost": 2,
+    "category": "reusable",
     "reusable": true,
-    "damageType": "physical",
-    "description": "Deal Physical 3 to an adjacent enemy and knock it back 1 tile.",
-    "effect": { "kind": "damage_and_knockback", "damageType": "physical", "amount": 3, "knockback": 1, "range": 1 }
+    "ownerId": "dorvan",
+    "arcCost": 2,
+    "targeting": "adjacent_enemy",
+    "range": 1,
+    "effect": {
+      "damage": 4,
+      "hits": 1,
+      "knockback": 1
+    },
+    "description": "Deal 4 damage to an adjacent target and push it back 1 tile."
   },
   {
-    "id": "breath_of_stone",
-    "name": "Breath of Stone",
-    "type": "character",
-    "owner": "dorvan_stonefist",
-    "rarity": "rare",
+    "id": "iron_stance",
+    "name": "Iron Stance",
+    "category": "reusable",
+    "reusable": true,
+    "ownerId": "dorvan",
     "arcCost": 1,
-    "reusable": true,
-    "description": "Restore 3 health to Dorvan.",
-    "effect": { "kind": "heal_self", "amount": 3 }
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "shield": 3,
+      "pushImmune": true
+    },
+    "description": "Gain 3 Shield, and you cannot be pushed this turn."
   },
   {
-    "id": "earthshaker",
-    "name": "Earthshaker",
-    "type": "character",
-    "owner": "dorvan_stonefist",
-    "rarity": "rare",
-    "arcCost": 2,
+    "id": "piercing_shot",
+    "name": "Piercing Shot",
+    "category": "reusable",
     "reusable": true,
-    "damageType": "physical",
-    "description": "Deal Physical 2 to all adjacent enemies.",
-    "effect": { "kind": "aoe_damage", "amount": 2, "range": 1, "damageType": "physical" }
+    "ownerId": "corin",
+    "arcCost": 2,
+    "targeting": "line_enemy",
+    "range": 4,
+    "effect": {
+      "damage": 4,
+      "hits": 1,
+      "isBowShot": true
+    },
+    "description": "Bow Shot with range 4 for 4 damage in a straight line (5 from high ground)."
+  },
+  {
+    "id": "snare_arrow",
+    "name": "Snare Arrow",
+    "category": "reusable",
+    "reusable": true,
+    "ownerId": "corin",
+    "arcCost": 1,
+    "targeting": "line_enemy",
+    "range": 3,
+    "effect": {
+      "isBowShot": true,
+      "slowTargetNextTurn": 1
+    },
+    "description": "Target enemy in a straight line loses 1 Speed next turn."
+  },
+  {
+    "id": "heavy_strike",
+    "name": "Heavy Strike",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 3,
+    "targeting": "adjacent_enemy",
+    "range": 1,
+    "effect": {
+      "damage": 6,
+      "hits": 1
+    },
+    "description": "Deal 6 damage to an adjacent target."
+  },
+  {
+    "id": "bow_shot",
+    "name": "Bow Shot",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 2,
+    "targeting": "line_enemy",
+    "range": 3,
+    "effect": {
+      "damage": 3,
+      "hits": 1,
+      "isBowShot": true
+    },
+    "description": "Deal 3 damage to a target up to 3 tiles away in a straight line (4 from high ground)."
+  },
+  {
+    "id": "shield",
+    "name": "Shield",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 1,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "shield": 4
+    },
+    "description": "Block 4 damage until your next turn."
+  },
+  {
+    "id": "heal",
+    "name": "Heal",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 2,
+    "targeting": "self_or_adjacent_ally",
+    "range": 1,
+    "effect": {
+      "heal": 4,
+      "canRevive": true
+    },
+    "description": "Restore 4 Health to yourself or an adjacent explorer, or revive a knocked-out adjacent explorer to 3 Health."
+  },
+  {
+    "id": "rally",
+    "name": "Rally",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 0,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "draw": 1
+    },
+    "description": "Draw 1 card."
+  },
+  {
+    "id": "speed_tonic",
+    "name": "Speed Tonic",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 1,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "speedBonus": 1
+    },
+    "description": "Gain 1 Speed for this turn. Stacks with Quick Step."
+  },
+  {
+    "id": "build_monument",
+    "name": "Build Monument",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 3,
+    "targeting": "adjacent_tile",
+    "range": 1,
+    "effect": {
+      "buildMonument": true
+    },
+    "description": "Build a permanent Monument on an adjacent revealed tile (at most 2 per explorer). Grants 1 Arc at turn start while adjacent."
+  },
+  {
+    "id": "swift_boots",
+    "name": "Swift Boots",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 0,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "passive": "permanent_speed",
+      "amount": 1
+    },
+    "description": "Permanently gain +1 Speed."
+  },
+  {
+    "id": "sharpened_edge",
+    "name": "Sharpened Edge",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 0,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "passive": "heavy_strike_bonus_damage",
+      "amount": 1
+    },
+    "description": "Heavy Strike deals +1 damage."
+  },
+  {
+    "id": "warm_cloak",
+    "name": "Warm Cloak",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 0,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "passive": "shield_bonus",
+      "amount": 2
+    },
+    "description": "Shield grants +2 additional Shield."
+  },
+  {
+    "id": "lucky_coin",
+    "name": "Lucky Coin",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 0,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "passive": "turn_start_arcs",
+      "amount": 1
+    },
+    "description": "Gain +1 Arc at the start of your turn."
+  },
+  {
+    "id": "long_bow",
+    "name": "Long Bow",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 0,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "passive": "bow_shot_bonus_range",
+      "amount": 1
+    },
+    "description": "Bow Shot gains +1 range."
+  },
+  {
+    "id": "herbal_pouch",
+    "name": "Herbal Pouch",
+    "category": "earned",
+    "reusable": false,
+    "arcCost": 0,
+    "targeting": "self",
+    "range": 0,
+    "effect": {
+      "passive": "heal_bonus",
+      "amount": 2
+    },
+    "description": "Heal restores +2 additional Health."
   }
 ]

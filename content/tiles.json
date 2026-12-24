@@ -1,0 +1,114 @@
+{
+  "obstacles": [
+    {
+      "id": "ice_wall",
+      "name": "Ice Wall",
+      "blocksMovement": true,
+      "blocksLineOfSight": true,
+      "moveCost": 1,
+      "crossableWith": null
+    },
+    {
+      "id": "frozen_lake",
+      "name": "Frozen Lake",
+      "blocksMovement": true,
+      "blocksLineOfSight": false,
+      "moveCost": 1,
+      "crossableWith": "bridge"
+    },
+    {
+      "id": "stone_wall",
+      "name": "Broken Stone Wall",
+      "blocksMovement": true,
+      "blocksLineOfSight": true,
+      "moveCost": 1,
+      "crossableWith": null
+    },
+    {
+      "id": "deep_water",
+      "name": "Deep Water",
+      "blocksMovement": true,
+      "blocksLineOfSight": false,
+      "moveCost": 1,
+      "crossableWith": "bridge"
+    },
+    {
+      "id": "lava_river",
+      "name": "Lava River",
+      "blocksMovement": true,
+      "blocksLineOfSight": false,
+      "moveCost": 1,
+      "crossableWith": "bridge"
+    },
+    {
+      "id": "rock_wall",
+      "name": "Raised Rock Wall",
+      "blocksMovement": true,
+      "blocksLineOfSight": true,
+      "moveCost": 1,
+      "crossableWith": null
+    },
+    {
+      "id": "thicket",
+      "name": "Thicket",
+      "blocksMovement": false,
+      "blocksLineOfSight": false,
+      "moveCost": 2,
+      "crossableWith": null
+    },
+    {
+      "id": "tall_tree",
+      "name": "Tall Tree",
+      "blocksMovement": true,
+      "blocksLineOfSight": true,
+      "moveCost": 1,
+      "crossableWith": null
+    },
+    {
+      "id": "mountain_outcrop",
+      "name": "Mountain Outcrop",
+      "blocksMovement": true,
+      "blocksLineOfSight": true,
+      "moveCost": 1,
+      "crossableWith": null
+    }
+  ],
+  "features": [
+    {
+      "id": "frost_ridge",
+      "name": "Frost Ridge",
+      "startOfTurnShield": 2
+    },
+    {
+      "id": "vent",
+      "name": "Thermal Vent",
+      "startOfTurnArcs": 1
+    },
+    {
+      "id": "lava",
+      "name": "Lava Seam",
+      "startOfTurnDamageIfNoShield": 1
+    },
+    {
+      "id": "herb",
+      "name": "Wild Herb Patch",
+      "onEnterHeal": 2
+    },
+    {
+      "id": "relic_site",
+      "name": "Spiral Relic Site"
+    }
+  ],
+  "crossings": [
+    {
+      "id": "ramp",
+      "name": "Stone Ramp",
+      "allowsCliffCrossing": true
+    },
+    {
+      "id": "bridge",
+      "name": "Stone Bridge",
+      "allowsObstacleCrossing": true
+    }
+  ]
+}

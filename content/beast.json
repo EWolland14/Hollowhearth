@@ -1,0 +1,10 @@
+{
+  "id": "the_beast",
+  "name": "The Beast",
+  "maxHealth": 40,
+  "attack": 6,
+  "moveSteps": 1,
+  "roarThreshold": 20,
+  "roarDamage": 2,
+  "roarIgnoresShield": true
+}

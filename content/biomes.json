@@ -1,38 +1,53 @@
 [
   {
-    "id": "campsite",
-    "name": "Campsite",
-    "palette": ["#e6a553", "#a85d2d", "#fff1d0"],
-    "monsters": [],
-    "buildings": ["barricade", "lookout", "hearth_turret"],
-    "modifier": { "kind": "hearth", "effect": "Safe starting ground with warm firelight." },
-    "decor": { "kind": "campfire", "harvest": null }
-  },
-  {
     "id": "frozen_span",
     "name": "Frozen Span",
-    "palette": ["#9fc7d6", "#3d6f85", "#e6f2f7"],
-    "monsters": ["frost_wolf", "glacier_brute"],
-    "buildings": ["barricade", "lookout", "hearth_turret"],
-    "modifier": { "kind": "cold", "effect": "Exposed icy fractures chill careless explorers." },
-    "decor": { "kind": "crystal", "harvest": "arcs" }
+    "baseColor": "#5b89a6",
+    "sideColor": "#2a465e",
+    "accentColor": "#9cc8e0",
+    "surfaces": ["cracked_ice", "packed_snow", "frost_slate", "glacier_ridge"],
+    "obstacles": ["ice_wall", "frozen_lake"],
+    "specialFeature": "frost_ridge",
+    "discoveryModifiers": null,
+    "description": "Cracked blue ice and frost. Frost ridge tiles grant 2 Shield at the start of your turn."
   },
   {
     "id": "sunken_ruins",
     "name": "Sunken Ruins",
-    "palette": ["#3e6b68", "#6f8a83", "#243b3a"],
-    "monsters": ["ruin_sentry", "drowned_knight"],
-    "buildings": ["barricade", "lookout", "hearth_turret"],
-    "modifier": { "kind": "swamp", "effect": "Flooded flagstones conceal ancient relics and ambushes." },
-    "decor": { "kind": "crystal", "harvest": "arcs" }
+    "baseColor": "#8b9296",
+    "sideColor": "#4c5358",
+    "accentColor": "#c9cfd4",
+    "surfaces": ["broken_paving", "mossy_flagstone", "weathered_marble", "relic_spiral"],
+    "obstacles": ["stone_wall", "deep_water"],
+    "specialFeature": "relic_site",
+    "discoveryModifiers": {
+      "relicMultiplier": 3,
+      "trapMultiplier": 2
+    },
+    "description": "Broken white and grey stone paving. Relics are 3x as likely and traps are 2x as likely here."
   },
   {
     "id": "lava_depths",
     "name": "Lava Depths",
-    "palette": ["#4a3f55", "#d95d24", "#27212e"],
-    "monsters": ["ember_imp", "ashen_golem"],
-    "buildings": ["barricade", "lookout", "hearth_turret"],
-    "modifier": { "kind": "lava", "effect": "Runic vents and magma fissures scorch unshielded ground." },
-    "decor": { "kind": "crystal", "harvest": "arcs" }
+    "baseColor": "#b8b0a8",
+    "sideColor": "#423734",
+    "accentColor": "#ff5a26",
+    "surfaces": ["cracked_slag", "basalt_slab", "ash_crust", "magma_seam"],
+    "obstacles": ["lava_river", "rock_wall"],
+    "specialFeature": "vent",
+    "discoveryModifiers": null,
+    "description": "Cracked white slabs over glowing lava. Vent tiles grant 1 Arc at turn start; lava tiles deal 1 damage unless you have Shield."
+  },
+  {
+    "id": "overgrown_terraces",
+    "name": "Overgrown Terraces",
+    "baseColor": "#5a854b",
+    "sideColor": "#5c4532",
+    "accentColor": "#8ec26d",
+    "surfaces": ["grass_platform", "mossy_blocks", "packed_earth", "fern_glade"],
+    "obstacles": ["thicket", "tall_tree"],
+    "specialFeature": "herb",
+    "discoveryModifiers": null,
+    "description": "Pale stone blocks and grassy terraces with mossy seams. Herb tiles heal 2 Health on entry; thickets cost 2 Speed."
   }
 ]

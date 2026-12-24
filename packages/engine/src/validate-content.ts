@@ -1,0 +1,36 @@
+// Build-time content validation script: validates every /content/*.json file against schemas and exits 1 on failure.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { validateAndBuildContent } from './schema.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const contentDir = path.resolve(here, '../../../content');
+
+function readJson(filename: string): unknown {
+  const fullPath = path.join(contentDir, filename);
+  if (!fs.existsSync(fullPath)) {
+    throw new Error(`Missing required content file: ${fullPath}`);
+  }
+  return JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+}
+
+try {
+  const bundle = validateAndBuildContent({
+    config: readJson('config.json'),
+    biomes: readJson('biomes.json'),
+    tiles: readJson('tiles.json'),
+    explorers: readJson('explorers.json'),
+    monsters: readJson('monsters.json'),
+    cards: readJson('cards.json'),
+    discovery: readJson('discovery.json'),
+    beast: readJson('beast.json')
+  });
+  console.log(
+    `[validate:content] OK - ${bundle.lists.biomes.length} biomes, ${bundle.lists.obstacles.length} obstacles, ${bundle.lists.features.length} features, ${bundle.lists.explorers.length} explorers, ${bundle.lists.monsters.length} monsters, ${bundle.lists.cards.length} cards (${bundle.lists.reusableCards.length} reusable, ${bundle.lists.earnedCards.length} earned), ${bundle.discoveryTable.length} discovery entries, beast="${bundle.beast.name}".`
+  );
+} catch (err) {
+  console.error('[validate:content] FAILED:', err instanceof Error ? err.message : String(err));
+  process.exit(1);
+}

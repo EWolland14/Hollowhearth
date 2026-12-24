@@ -1,505 +1,766 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyIntent,
-  canPlaceBuilding,
+  basicStrike,
   coordKey,
   createGame,
-  damageBoss,
-  damagePlayer,
-  getActivePlayer,
-  getGameSummary,
-  getPlayerView,
-  gridToIso,
-  growMonsterStat,
-  hasLineOfSight,
-  isoToGrid,
-  loadDefaultContent,
-  runBotGame,
-  runBotSimulation,
-  setPlayerConnection,
-  spawnBoss,
-  spawnMonster,
-  tickTimers
+  endTurn,
+  getActiveExplorer,
+  getEffectiveDiscoveryTable,
+  getExplorerEffectiveSpeed,
+  loadContent,
+  moveExplorer,
+  playCard,
+  resolveDiscovery,
+  runBeastTurn,
+  runMonstersTurn,
+  startTurn,
+  validateAndBuildContent
 } from './index.js';
-import type { PlayerSetup } from './types.js';
+import type { DiscoveryId } from './types.js';
 
-const FOUR_PLAYERS: PlayerSetup[] = [
-  { id: 'p1', name: 'Aldric', characterId: 'aldric_goldvane' },
-  { id: 'p2', name: 'Kestrel', characterId: 'kestrel_ravenshade' },
-  { id: 'p3', name: 'Seraphine', characterId: 'seraphine_bladewind' },
-  { id: 'p4', name: 'Dorvan', characterId: 'dorvan_stonefist' }
-];
+describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
+  const content = loadContent();
 
-const THREE_PLAYERS: PlayerSetup[] = [
-  { id: 'p1', name: 'Aldric', characterId: 'aldric_goldvane' },
-  { id: 'p2', name: 'Kestrel', characterId: 'kestrel_ravenshade' },
-  { id: 'p3', name: 'Seraphine', characterId: 'seraphine_bladewind' }
-];
+  it('Content schema validation succeeds on /content and fails on broken content', () => {
+    expect(content.lists.biomes.length).toBe(4);
+    expect(content.lists.explorers.length).toBe(6);
+    expect(content.lists.monsters.length).toBe(8);
+    expect(content.lists.reusableCards.length).toBe(12);
+    expect(content.lists.earnedCards.length).toBe(13);
+    expect(content.beast.maxHealth).toBe(40);
 
-describe('Hollowhearth Rules Engine (Priority 0 Card-Only Core & Acceptance Tests)', () => {
-  const content = loadDefaultContent();
+    // Fails when discovery weights do not sum to 100
+    expect(() =>
+      validateAndBuildContent({
+        config: content.config,
+        biomes: [...content.lists.biomes],
+        tiles: {
+          obstacles: [...content.lists.obstacles],
+          features: [...content.lists.features],
+          crossings: [...content.lists.crossings]
+        },
+        explorers: [...content.lists.explorers],
+        monsters: [...content.lists.monsters],
+        cards: [...content.lists.cards],
+        discovery: [{ id: 'empty', name: 'Empty', weight: 50 }],
+        beast: content.beast
+      })
+    ).toThrow(/sum to 100/i);
 
-  it('Scenario 1: Seeded game reproducibility - same seed produces identical outcome & state', () => {
-    const repA = runBotGame('repro-seed-42', 4, content);
-    const repB = runBotGame('repro-seed-42', 4, content);
-    expect(repA).toEqual(repB);
-    expect(repA.stalled).toBe(false);
-    expect(repA.error).toBeUndefined();
+    // Fails when an explorer references an unknown reusable card
+    expect(() =>
+      validateAndBuildContent({
+        config: content.config,
+        biomes: [...content.lists.biomes],
+        tiles: {
+          obstacles: [...content.lists.obstacles],
+          features: [...content.lists.features],
+          crossings: [...content.lists.crossings]
+        },
+        explorers: [
+          { ...content.lists.explorers[0], reusableCardIds: ['does_not_exist', 'holy_ward'] },
+          ...content.lists.explorers.slice(1)
+        ],
+        monsters: [...content.lists.monsters],
+        cards: [...content.lists.cards],
+        discovery: [...content.discoveryTable],
+        beast: content.beast
+      })
+    ).toThrow(/reusableCardId/i);
   });
 
-  it('Scenario 2: Traitor distribution - ~25% in 1,000 4-player games, 0% in 1,000 3-player games', () => {
-    let traitors4P = 0;
-    for (let i = 0; i < 1000; i++) {
-      const s = createGame({ seed: `t4-${i}`, players: FOUR_PLAYERS, content });
-      if (s.traitorPresent) traitors4P += 1;
-    }
-    expect(traitors4P).toBeGreaterThanOrEqual(200);
-    expect(traitors4P).toBeLessThanOrEqual(300);
+  it('All 6 explorers have exact starting stats from /content and Health never exceeds Max Health', () => {
+    const expected: Record<string, { hp: number; spd: number; arcs: number }> = {
+      aldric: { hp: 12, spd: 2, arcs: 3 },
+      kestrel: { hp: 10, spd: 3, arcs: 2 },
+      seraphine: { hp: 11, spd: 2, arcs: 3 },
+      brenna: { hp: 13, spd: 2, arcs: 4 },
+      dorvan: { hp: 14, spd: 2, arcs: 2 },
+      corin: { hp: 10, spd: 3, arcs: 3 }
+    };
 
-    let traitors3P = 0;
-    for (let i = 0; i < 1000; i++) {
-      const s = createGame({ seed: `t3-${i}`, players: THREE_PLAYERS, content });
-      if (s.traitorPresent) traitors3P += 1;
-    }
-    expect(traitors3P).toBe(0);
-  });
+    // Check first 4 explorers (note: active explorer 0 gains +1 Arc on Turn 1 startTurn)
+    const g1 = createGame({ seed: 'stats-1', explorerIds: ['aldric', 'kestrel', 'seraphine', 'brenna'], content });
+    expect(g1.explorers[0].maxHealth).toBe(expected.aldric.hp);
+    expect(g1.explorers[0].health).toBe(expected.aldric.hp);
+    expect(g1.explorers[0].baseSpeed).toBe(expected.aldric.spd);
+    expect(g1.explorers[0].arcs).toBe(expected.aldric.arcs + 1); // +1 Turn 1 start-of-turn Arc
 
-  it('Priority 0 Economy & Boss Balance Acceptance: 1,000 4P + 1,000 3P games hit stability, idle, exit variety & win rate targets', () => {
-    const sim4P = runBotSimulation(1000, 4, 'accept-p0-4p', content);
-    const sim3P = runBotSimulation(1000, 3, 'accept-p0-3p', content);
-    console.log('[PRIORITY 0 SIM 4P]', JSON.stringify(sim4P));
-    console.log('[PRIORITY 0 SIM 3P]', JSON.stringify(sim3P));
-
-    // Zero crashes, zero stalls
-    expect(sim4P.crashes).toBe(0);
-    expect(sim4P.stalls).toBe(0);
-    expect(sim4P.completedGames).toBe(1000);
-    expect(sim3P.crashes).toBe(0);
-    expect(sim3P.stalls).toBe(0);
-    expect(sim3P.completedGames).toBe(1000);
-
-    // Economy target: no player goes more than 5 consecutive turns with no playable option
-    expect(sim4P.maxConsecutiveNoCardTurns).toBeLessThanOrEqual(5);
-    expect(sim3P.maxConsecutiveNoCardTurns).toBeLessThanOrEqual(5);
-
-    // Purposeful Opening Moves: players/bots choose different exits in >= 60% of games
-    expect(sim4P.variedExitGameRate).toBeGreaterThanOrEqual(60);
-
-    // Boss balance target: 40-55% explorer win rate in 4P with traitor, 50-65% in 3P
-    expect(sim4P.explorerWinRateWithTraitor).toBeGreaterThanOrEqual(40);
-    expect(sim4P.explorerWinRateWithTraitor).toBeLessThanOrEqual(55);
-    expect(sim3P.explorerWinRate).toBeGreaterThanOrEqual(50);
-    expect(sim3P.explorerWinRate).toBeLessThanOrEqual(65);
-  });
-
-  it('Priority 0 Cards Are The Only Mechanic: Basic Attack always in hand, 1 card/turn, auto-draw, Hand full at 6, Items-only Market', () => {
-    const s = createGame({ seed: 'p0-cards', players: FOUR_PLAYERS, content });
-    const active = getActivePlayer(s);
-
-    // Hand starts with 3 cards + Turn 1 start-of-turn draw = 4 cards, including pinned Basic Attack
-    expect(active.hand.length).toBe(4);
-    const basicCard = active.hand.find((c) => c.cardId === 'basic_attack');
-    expect(basicCard).toBeDefined();
-    expect(basicCard!.alwaysInHand).toBe(true);
-
-    // Even if all other cards are removed, player can still Move and Basic Attack at 0 arcs
-    active.hand = [basicCard!];
-    active.arcs = 0;
-    const mob = spawnMonster(s, 'frost_wolf', { x: active.position.x, y: active.position.y }, content, [])!;
-    const atkRes = applyIntent(
-      s,
-      { type: 'play_card', playerId: active.id, cardInstanceId: basicCard!.instanceId, targetMonsterId: mob.id },
-      content
-    );
-    expect(atkRes.ok).toBe(true);
-    // Basic Attack never leaves hand
-    expect(active.hand.some((c) => c.cardId === 'basic_attack')).toBe(true);
-    expect(active.usedCardThisTurn).toBe(true);
-
-    // Second card play in same turn is rejected
-    active.hand.push({ instanceId: 'extra_card', cardId: 'explore_region', kind: 'action', reusable: true });
-    active.arcs = 5;
-    const secondPlay = applyIntent(
-      s,
-      { type: 'play_card', playerId: active.id, cardInstanceId: 'extra_card', target: { x: -2, y: 0 } },
-      content
-    );
-    expect(secondPlay.ok).toBe(false);
-
-    // Hand limit 6: next turn's auto-draw discards extra card and emits "Hand full."
-    const nextPlayerId = s.turnOrder[(s.activeTurnIndex + 1) % s.turnOrder.length];
-    const nextPlayer = s.players[nextPlayerId];
-    while (nextPlayer.hand.length < 6) {
-      nextPlayer.hand.push({
-        instanceId: `pad_${nextPlayer.hand.length}`,
-        cardId: 'build_barricade',
-        kind: 'action',
-        reusable: true
-      });
-    }
-    const endRes = applyIntent(s, { type: 'end_turn', playerId: active.id }, content);
-    expect(endRes.ok).toBe(true);
-    expect(nextPlayer.hand.length).toBe(6);
-    expect(endRes.events.some((e) => e.type === 'hand_full' && e.message.includes('Hand full.'))).toBe(true);
-
-    // Market stocks items ONLY, and requires Market Visit card to open
-    expect(s.marketStock.length).toBeGreaterThan(0);
-    expect(s.marketStock.every((entry) => entry.kind === 'item')).toBe(true);
-
-    const marketTile = Object.values(s.tiles).find((t) => t.locationId === 'market')!;
-    marketTile.explored = true;
-    nextPlayer.position = { x: marketTile.x, y: marketTile.y };
-    nextPlayer.arcs = 10;
-
-    // Buying without Market Visit fails
-    expect(
-      applyIntent(s, { type: 'visit_location', playerId: nextPlayer.id, marketBuyId: s.marketStock[0].id }, content).ok
-    ).toBe(false);
-
-    // Playing Market Visit opens Market and allows purchase
-    const marketVisitInst = { instanceId: 'mv_1', cardId: 'market_visit', kind: 'action' as const, reusable: true };
-    nextPlayer.hand[nextPlayer.hand.length - 1] = marketVisitInst;
-    const mvRes = applyIntent(s, { type: 'play_card', playerId: nextPlayer.id, cardInstanceId: 'mv_1' }, content);
-    expect(mvRes.ok).toBe(true);
-    expect(nextPlayer.marketOpenThisTurn).toBe(true);
-    const buyRes = applyIntent(
-      s,
-      { type: 'visit_location', playerId: nextPlayer.id, marketBuyId: s.marketStock[0].id },
-      content
-    );
-    expect(buyRes.ok).toBe(true);
-  });
-
-  it('Priority 0 Purposeful Opening Moves: Exactly 3 cardinal Campsite exits with metadata, varied destinations & Speed tradeoff', () => {
-    const s = createGame({ seed: 'p0-exits', players: FOUR_PLAYERS, content });
-    const view = getPlayerView(s, 'p1', content);
-
-    // Exactly 3 marked exit gates on the Campsite perimeter (Chebyshev distance 2 from 0,0)
-    const exits = view.tiles.filter(
-      (t) => Math.max(Math.abs(t.x), Math.abs(t.y)) === 2 && t.exitInfo !== null
-    );
-    expect(exits.length).toBe(3);
-
-    // No diagonal exits: every exit lies on a cardinal axis from (0, 0)
-    for (const ex of exits) {
-      expect(ex.x === 0 || ex.y === 0).toBe(true);
-      expect(ex.exitInfo!.biome).toBeTruthy();
-      expect(ex.exitInfo!.locationId).toBeTruthy();
-      expect(ex.exitInfo!.distance).toBeGreaterThanOrEqual(2);
-      expect(['Low', 'Moderate', 'High']).toContain(ex.exitInfo!.threat);
+    for (const exp of g1.explorers.slice(1)) {
+      expect(exp.health).toBe(expected[exp.id].hp);
+      expect(exp.maxHealth).toBe(expected[exp.id].hp);
+      expect(exp.baseSpeed).toBe(expected[exp.id].spd);
+      expect(exp.arcs).toBe(expected[exp.id].arcs);
     }
 
-    // All 3 exits lead to distinct biomes & locations
-    const biomes = new Set(exits.map((e) => e.exitInfo!.biome));
-    const locations = new Set(exits.map((e) => e.exitInfo!.locationId));
-    expect(biomes.size).toBe(3);
-    expect(locations.size).toBe(3);
+    // Check Dorvan and Corin
+    const g2 = createGame({ seed: 'stats-2', explorerIds: ['dorvan', 'corin'], content });
+    expect(g2.explorers[0].health).toBe(expected.dorvan.hp);
+    expect(g2.explorers[0].baseSpeed).toBe(expected.dorvan.spd);
+    expect(g2.explorers[0].arcs).toBe(expected.dorvan.arcs + 1);
+    expect(g2.explorers[1].health).toBe(expected.corin.hp);
+    expect(g2.explorers[1].baseSpeed).toBe(expected.corin.spd);
+    expect(g2.explorers[1].arcs).toBe(expected.corin.arcs);
 
-    // All other Campsite perimeter ring tiles (chebyshev distance 2 from 0,0) are cliffs/blocked
-    const perimeterPassable = view.tiles.filter(
-      (t) => Math.max(Math.abs(t.x), Math.abs(t.y)) === 2 && !t.isCliff && !t.isWall
-    );
-    expect(perimeterPassable.length).toBe(3);
-
-    // Speed 2 character (Aldric) needs more turns than Speed 4 character (Kestrel) to reach the far exit (Scriptorium at (-1,5))
-    const aldric = content.characters.get('aldric_goldvane')!;
-    const kestrel = content.characters.get('kestrel_ravenshade')!;
-    const farDist = Math.abs(-1 - 0) + Math.abs(5 - 0); // Manhattan distance = 6
-    expect(Math.ceil(farDist / aldric.speed)).toBeGreaterThan(Math.ceil(farDist / kestrel.speed));
-
-    // Stepping onto an exit reveals its path and spawns a small biome monster
-    expect(s.monsters.length).toBe(0);
-    s.turnOrder = ['p1', 'p2', 'p3', 'p4'];
-    s.activeTurnIndex = 0;
-    s.players.p1.position = { x: -1, y: 0 };
-    const stepRes = applyIntent(s, { type: 'move', playerId: 'p1', target: { x: -2, y: 0 } }, content);
-    expect(stepRes.ok).toBe(true);
-    expect(s.monsters.length).toBeGreaterThanOrEqual(1);
+    // Health cannot exceed Max Health even when healed at full HP
+    g1.explorers[0].arcs = 5;
+    g1.explorers[0].hand = [{ instanceId: 'c_heal', cardId: 'heal' }];
+    const healRes = playCard(g1, 'aldric', 'c_heal', { explorerId: 'aldric' }, content);
+    expect(healRes.ok).toBe(true);
+    expect(healRes.state.explorers[0].health).toBe(expected.aldric.hp);
   });
 
-  it('Scenario 3: Boss spawns at Round 10 OR immediately upon entering Boss Territory', () => {
-    const s1 = createGame({ seed: 'boss-r10', players: THREE_PLAYERS, content });
-    s1.monsters = [];
-    while (s1.round < 10 && s1.phase === 'active') {
-      const active = getActivePlayer(s1);
-      applyIntent(s1, { type: 'end_turn', playerId: active.id }, content);
-      for (const p of Object.values(s1.players)) p.health = p.maxHealth;
+  it('Height rules: uphill +1 extra Speed, downhill free, 2-level cliff blocked, ramp allowed, high-ground reveals neighbors', () => {
+    let state = createGame({ seed: 'height-rules', explorerIds: ['kestrel', 'aldric'], content });
+    // Clear tiles around (4,9) -> (4,8) -> (4,7) -> (4,6) -> (5,6)
+    const setTile = (x: number, y: number, patch: Partial<(typeof state.tiles)[string]>) => {
+      const t = state.tiles[coordKey({ x, y })];
+      Object.assign(t, { revealed: true, entered: true, obstacle: null, feature: null, crossing: null, isBeastLair: false }, patch);
+    };
+
+    setTile(4, 9, { height: 0 });
+    setTile(4, 8, { height: 1 }); // uphill (+1 extra => cost 2)
+    setTile(4, 7, { height: 0 }); // downhill (0 extra => cost 1)
+    setTile(4, 6, { height: 2 }); // 2-level cliff from (4,7) -> BLOCKED!
+    setTile(5, 7, { height: 2, crossing: 'ramp' }); // ramp bridges 0 -> 2!
+    // Keep neighbors of (5,7) face-down to verify high-ground Explore reveal
+    state.tiles[coordKey({ x: 6, y: 7 })].revealed = false;
+    state.tiles[coordKey({ x: 5, y: 6 })].revealed = false;
+
+    // Kestrel starts with Speed 3
+    expect(getActiveExplorer(state).speedRemaining).toBe(3);
+
+    // Diagonal rejected
+    expect(moveExplorer(state, 'kestrel', { x: 5, y: 8 }, content).ok).toBe(false);
+
+    // Uphill (4,9 h=0 -> 4,8 h=1) costs 2 Speed -> 1 remaining
+    const up = moveExplorer(state, 'kestrel', { x: 4, y: 8 }, content);
+    expect(up.ok).toBe(true);
+    state = up.state;
+    expect(getActiveExplorer(state).speedRemaining).toBe(1);
+
+    // Downhill (4,8 h=1 -> 4,7 h=0) costs 1 Speed (0 extra height cost) -> 0 remaining
+    const down = moveExplorer(state, 'kestrel', { x: 4, y: 7 }, content);
+    expect(down.ok).toBe(true);
+    state = down.state;
+    expect(getActiveExplorer(state).speedRemaining).toBe(0);
+
+    // Restore Speed to test cliff vs ramp
+    state.explorers[0].speedRemaining = 3;
+    // 2-level cliff (4,7 h=0 -> 4,6 h=2) without ramp is BLOCKED
+    expect(moveExplorer(state, 'kestrel', { x: 4, y: 6 }, content).ok).toBe(false);
+
+    // Ramp tile (4,7 h=0 -> 5,7 h=2 with ramp) is ALLOWED and reveals surrounding face-down tiles!
+    const rampMove = moveExplorer(state, 'kestrel', { x: 5, y: 7 }, content);
+    expect(rampMove.ok).toBe(true);
+    state = rampMove.state;
+    expect(state.tiles[coordKey({ x: 6, y: 7 })].revealed).toBe(true);
+    expect(state.tiles[coordKey({ x: 5, y: 6 })].revealed).toBe(true);
+  });
+
+  it('Bow Shot high-ground +1 range, blocked LOS behind higher tile & walls/tall trees, and NOT blocked by Monuments', () => {
+    let state = createGame({ seed: 'bow-los', explorerIds: ['aldric', 'kestrel'], content });
+    for (let y = 2; y <= 9; y++) {
+      const t = state.tiles[coordKey({ x: 4, y })];
+      t.revealed = true;
+      t.entered = true;
+      t.height = 0;
+      t.obstacle = null;
+      t.monument = null;
     }
-    expect(s1.round).toBe(10);
-    expect(s1.boss.spawned).toBe(true);
-    expect(s1.boss.spawnedOnRound).toBe(10);
 
-    const s2 = createGame({ seed: 'boss-enter', players: THREE_PLAYERS, content });
-    expect(s2.boss.spawned).toBe(false);
-    const bossTile = Object.values(s2.tiles).find((t) => t.isBossTerritory && !t.isCliff && !t.isWall)!;
-    bossTile.explored = true;
-    const adjTile = Object.values(s2.tiles).find(
-      (t) =>
-        !t.isBossTerritory &&
-        !t.isCliff &&
-        !t.isWall &&
-        Math.abs(t.x - bossTile.x) + Math.abs(t.y - bossTile.y) === 1
-    )!;
-    adjTile.explored = true;
-    const active = getActivePlayer(s2);
-    active.position = { x: adjTile.x, y: adjTile.y };
-    const res = applyIntent(s2, { type: 'move', playerId: active.id, target: { x: bossTile.x, y: bossTile.y } }, content);
-    expect(res.ok).toBe(true);
-    expect(s2.boss.spawned).toBe(true);
-    expect(s2.boss.spawnedOnRound).toBe(1);
+    state.explorers[0].arcs = 10;
+    state.explorers[0].position = { x: 4, y: 9 };
+    state.explorers[0].hand = [
+      { instanceId: 'b1', cardId: 'bow_shot' },
+      { instanceId: 'b2', cardId: 'bow_shot' },
+      { instanceId: 'b3', cardId: 'bow_shot' },
+      { instanceId: 'b4', cardId: 'bow_shot' }
+    ];
+    state.monsters = [
+      { id: 'm1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 4, y: 5 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+    ];
+
+    // Distance 4 from height 0 -> out of base Bow Shot range (3)
+    expect(playCard(state, 'aldric', 'b1', { monsterId: 'm1' }, content).ok).toBe(false);
+
+    // Place Aldric on high ground (height 2) -> Bow Shot gains +1 range (4) -> HITS!
+    state.tiles[coordKey({ x: 4, y: 9 })].height = 2;
+    const highShot = playCard(state, 'aldric', 'b1', { monsterId: 'm1' }, content);
+    expect(highShot.ok).toBe(true);
+    state = highShot.state;
+    expect(state.monsters[0].health).toBe(3);
+
+    // Low tile (4,5 h=0) directly behind a higher tile (4,7 h=1) -> BLOCKED!
+    state.tiles[coordKey({ x: 4, y: 7 })].height = 1;
+    expect(playCard(state, 'aldric', 'b2', { monsterId: 'm1' }, content).ok).toBe(false);
+    state.tiles[coordKey({ x: 4, y: 7 })].height = 0;
+
+    // Tall tree / rock wall on (4,7) blocks Bow Shot
+    state.tiles[coordKey({ x: 4, y: 7 })].obstacle = 'tall_tree';
+    expect(playCard(state, 'aldric', 'b2', { monsterId: 'm1' }, content).ok).toBe(false);
+    state.tiles[coordKey({ x: 4, y: 7 })].obstacle = null;
+
+    // Monument on (4,7) does NOT block Bow Shot!
+    state.tiles[coordKey({ x: 4, y: 7 })].monument = {
+      id: 'mon_1',
+      ownerId: 'aldric',
+      ownerName: 'Aldric',
+      accentColor: '#d4a84f',
+      position: { x: 4, y: 7 }
+    };
+    const throughMonument = playCard(state, 'aldric', 'b2', { monsterId: 'm1' }, content);
+    expect(throughMonument.ok).toBe(true);
+    expect(throughMonument.state.monsters.length).toBe(0); // killed!
   });
 
-  it('Scenario 4: Fixed Boss template half-health shift triggers once and updates Hunter Overview (zero Soul Drain healing)', () => {
-    const s = createGame({ seed: 'boss-half', players: THREE_PLAYERS, content });
-    const events: any[] = [];
-    spawnBoss(s, content, events, 'test');
-    const initialWeakness = s.boss.weakness;
-    const initialOverview = getPlayerView(s, 'p1', content).boss;
-    expect(initialOverview.weakness).toBe(initialWeakness);
-    expect(initialOverview.halfHealthTransformed).toBe(false);
-    expect(s.boss.abilityIds.length).toBeLessThanOrEqual(2);
+  it('Terrain effects: Frost Shield, Lava with/without Shield, Vent Arc gain, Herb heal, Thicket cost, Water/Wall blocking & Bridge crossing', () => {
+    let state = createGame({ seed: 'terrain-fx', explorerIds: ['aldric', 'kestrel'], content });
+    const exp = state.explorers[0];
 
-    const halfDmg = Math.ceil(s.boss.maxHealth / 2);
-    damageBoss(s, s.players.p1, halfDmg, 'physical', content, events, 'test');
-    expect(s.boss.halfHealthTransformed).toBe(true);
-    const shiftedWeakness = s.boss.weakness;
-    expect(shiftedWeakness).not.toBe(initialWeakness);
+    // 1. Frost Ridge gives +2 Shield at turn start
+    const frostTile = state.tiles[coordKey({ x: 4, y: 8 })];
+    frostTile.revealed = true;
+    frostTile.entered = true;
+    frostTile.biome = 'frozen_span';
+    frostTile.feature = 'frost_ridge';
+    exp.position = { x: 4, y: 8 };
+    exp.shield = 0;
+    const frostTurn = startTurn(state, content);
+    expect(frostTurn.state.explorers[0].shield).toBe(2);
 
-    const updatedOverview = getPlayerView(s, 'p1', content).boss;
-    expect(updatedOverview.weakness).toBe(shiftedWeakness);
-    expect(updatedOverview.halfHealthTransformed).toBe(true);
+    // 2. Lava tile deals 1 damage without Shield, 0 with Shield
+    const lavaTile = state.tiles[coordKey({ x: 3, y: 8 })];
+    lavaTile.revealed = true;
+    lavaTile.entered = true;
+    lavaTile.biome = 'lava_depths';
+    lavaTile.feature = 'lava';
+    exp.position = { x: 3, y: 8 };
+    exp.health = 10;
+    exp.shield = 0;
+    expect(startTurn(state, content).state.explorers[0].health).toBe(9);
+    exp.shield = 2;
+    expect(startTurn(state, content).state.explorers[0].health).toBe(10);
 
-    damageBoss(s, s.players.p1, 2, 'physical', content, events, 'test');
-    expect(s.boss.weakness).toBe(shiftedWeakness);
+    // 3. Vent tile gives +1 extra Arc at turn start (on top of +1 base = +2)
+    const ventTile = state.tiles[coordKey({ x: 2, y: 8 })];
+    ventTile.revealed = true;
+    ventTile.entered = true;
+    ventTile.biome = 'lava_depths';
+    ventTile.feature = 'vent';
+    exp.position = { x: 2, y: 8 };
+    exp.arcs = 2;
+    expect(startTurn(state, content).state.explorers[0].arcs).toBe(4);
+
+    // 4. Overgrown Herb tile heals 2 Health on entry
+    const herbTile = state.tiles[coordKey({ x: 2, y: 7 })];
+    herbTile.revealed = true;
+    herbTile.entered = true;
+    herbTile.biome = 'overgrown_terraces';
+    herbTile.feature = 'herb';
+    herbTile.herbConsumed = false;
+    exp.health = 8;
+    exp.speedRemaining = 3;
+    const herbMove = moveExplorer(state, 'aldric', { x: 2, y: 7 }, content);
+    expect(herbMove.ok).toBe(true);
+    expect(herbMove.state.explorers[0].health).toBe(10);
+
+    // 5. Thicket costs 2 Speed to enter
+    state = herbMove.state;
+    const thicketTile = state.tiles[coordKey({ x: 3, y: 7 })];
+    thicketTile.revealed = true;
+    thicketTile.entered = true;
+    thicketTile.obstacle = 'thicket';
+    state.explorers[0].speedRemaining = 1;
+    expect(moveExplorer(state, 'aldric', { x: 3, y: 7 }, content).ok).toBe(false);
+    state.explorers[0].speedRemaining = 2;
+    const thickOk = moveExplorer(state, 'aldric', { x: 3, y: 7 }, content);
+    expect(thickOk.ok).toBe(true);
+    expect(thickOk.state.explorers[0].speedRemaining).toBe(0);
+
+    // 6. Stone wall blocks movement; deep water blocks without bridge, allows with bridge
+    state = thickOk.state;
+    state.explorers[0].speedRemaining = 3;
+    const wallTile = state.tiles[coordKey({ x: 3, y: 6 })];
+    wallTile.revealed = true;
+    wallTile.obstacle = 'stone_wall';
+    expect(moveExplorer(state, 'aldric', { x: 3, y: 6 }, content).ok).toBe(false);
+
+    const waterTile = state.tiles[coordKey({ x: 4, y: 7 })];
+    waterTile.revealed = true;
+    waterTile.entered = true;
+    waterTile.obstacle = 'deep_water';
+    waterTile.crossing = null;
+    expect(moveExplorer(state, 'aldric', { x: 4, y: 7 }, content).ok).toBe(false);
+
+    waterTile.crossing = 'bridge';
+    expect(moveExplorer(state, 'aldric', { x: 4, y: 7 }, content).ok).toBe(true);
   });
 
-  it('Scenario 5: Elimination turns character into uncontrollable Fallen monster (2 HP, 1 ATK) and drops items', () => {
-    const s = createGame({ seed: 'elim-test', players: THREE_PLAYERS, content });
-    const victim = s.players.p1;
-    const initialItemsCount = victim.items.length;
-    expect(initialItemsCount).toBeGreaterThan(0);
+  it('Discovery outcomes are deterministic from seed and Sunken Ruins applies 3x Relic and 2x Trap re-normalized to 100%', () => {
+    const baseTable = getEffectiveDiscoveryTable('frozen_span', content);
+    expect(baseTable.reduce((s, d) => s + d.weight, 0)).toBeCloseTo(100, 6);
 
-    const events: any[] = [];
-    damagePlayer(s, victim, 99, 'physical', content, events, 'Fatal Blow');
-    expect(victim.eliminated).toBe(true);
-    expect(victim.health).toBe(0);
-    expect(victim.items.length).toBe(0);
-    expect(victim.arcs).toBe(0);
+    const sunkenTable = getEffectiveDiscoveryTable('sunken_ruins', content);
+    expect(sunkenTable.reduce((s, d) => s + d.weight, 0)).toBeCloseTo(100, 6);
+    expect(sunkenTable.find((d) => d.id === 'relic')!.weight).toBe(15); // 3 * 5
+    expect(sunkenTable.find((d) => d.id === 'trap')!.weight).toBe(10); // 2 * 5
 
-    const fallen = s.monsters.find((m) => m.isFallen && m.fallenPlayerId === victim.id);
-    expect(fallen).toBeDefined();
-    expect(fallen!.health).toBe(2);
-    expect(fallen!.attack).toBe(1);
-
-    const tile = s.tiles[coordKey(victim.position)];
-    expect(tile.droppedItems.length).toBe(initialItemsCount);
-
-    const actRes = applyIntent(s, { type: 'end_turn', playerId: victim.id }, content);
-    expect(actRes.ok).toBe(false);
-  });
-
-  it('Scenario 6 & 7: Idle timers (45s skip / 90s pause) and disconnect pause/reconnect work cleanly', () => {
-    const s = createGame({ seed: 'timer-test', players: THREE_PLAYERS, content });
-    const firstActive = getActivePlayer(s).id;
-
-    tickTimers(s, 45, content);
-    expect(getActivePlayer(s).id).not.toBe(firstActive);
-    expect(s.timers.paused).toBe(false);
-
-    tickTimers(s, 45, content);
-    expect(s.timers.paused).toBe(true);
-    expect(s.timers.pauseReason).toBe('table_idle');
-
-    const curr = getActivePlayer(s);
-    expect(applyIntent(s, { type: 'end_turn', playerId: curr.id }, content).ok).toBe(true);
-    expect(s.timers.paused).toBe(false);
-
-    setPlayerConnection(s, 'p2', false);
-    expect(s.timers.paused).toBe(true);
-    expect(s.timers.pauseReason).toBe('player_disconnect');
-    expect(applyIntent(s, { type: 'end_turn', playerId: getActivePlayer(s).id }, content).ok).toBe(false);
-
-    setPlayerConnection(s, 'p2', true);
-    expect(s.timers.paused).toBe(false);
-    expect(applyIntent(s, { type: 'end_turn', playerId: getActivePlayer(s).id }, content).ok).toBe(true);
-  });
-
-  it('Scenario 8: Win conditions (Boss dies -> Explorers win; Traitor alone with Boss alive -> Traitor wins; Traitor + 1 Explorer -> continues; All dead -> Monsters win)', () => {
-    // 8a. Boss dies -> Explorers win even if traitor alive
-    const s1 = createGame({ seed: 'win-exp', players: FOUR_PLAYERS, content, forceTraitorPlayerId: 'p4' });
-    const ev1: any[] = [];
-    spawnBoss(s1, content, ev1, 'test');
-    damageBoss(s1, s1.players.p1, 999, 'fire', content, ev1, 'test');
-    expect(s1.phase).toBe('ended');
-    expect(s1.outcome).toBe('explorers_win');
-    expect(getGameSummary(s1).mvpPlayerId).toBe('p1');
-
-    // 8b. Traitor + 1 explorer alive while Boss alive -> game continues; eliminating last explorer -> Traitor wins
-    const s2 = createGame({ seed: 'win-tr', players: FOUR_PLAYERS, content, forceTraitorPlayerId: 'p4' });
-    const ev2: any[] = [];
-    spawnBoss(s2, content, ev2, 'test');
-    damagePlayer(s2, s2.players.p1, 99, 'physical', content, ev2, 'test');
-    damagePlayer(s2, s2.players.p2, 99, 'physical', content, ev2, 'test');
-    expect(s2.phase).toBe('active'); // p3 & traitor p4 still alive
-    damagePlayer(s2, s2.players.p3, 99, 'physical', content, ev2, 'test');
-    expect(s2.phase).toBe('ended');
-    expect(s2.outcome).toBe('traitor_win');
-
-    // 8c. All explorers eliminated with no traitor -> Monsters win (never Draw)
-    const s3 = createGame({ seed: 'win-mob', players: THREE_PLAYERS, content });
-    const ev3: any[] = [];
-    damagePlayer(s3, s3.players.p1, 99, 'physical', content, ev3, 'test');
-    damagePlayer(s3, s3.players.p2, 99, 'physical', content, ev3, 'test');
-    damagePlayer(s3, s3.players.p3, 99, 'physical', content, ev3, 'test');
-    expect(s3.phase).toBe('ended');
-    expect(s3.outcome).toBe('monsters_win');
-  });
-
-  it('M2 Acceptance: Isometric coords, cliffs block movement & LOS, cardinal movement only, dangerous tiles hidden until stepped on', () => {
-    const iso = gridToIso({ x: 3, y: -2 });
-    expect(isoToGrid(iso.isoX, iso.isoY)).toEqual({ x: 3, y: -2 });
-
-    const s = createGame({ seed: 'map-test', players: FOUR_PLAYERS, content });
-    s.turnOrder = ['p1', 'p2', 'p3', 'p4'];
-    s.activeTurnIndex = 0;
-
-    const cliffTile = s.tiles[coordKey({ x: 1, y: 0 })];
-    cliffTile.isCliff = true;
-    const active = getActivePlayer(s);
-    active.position = { x: 0, y: 0 };
-    expect(applyIntent(s, { type: 'move', playerId: active.id, target: { x: 1, y: 0 } }, content).ok).toBe(false);
-    // Diagonal step rejected
-    expect(applyIntent(s, { type: 'move', playerId: active.id, target: { x: 1, y: 1 } }, content).ok).toBe(false);
-    expect(hasLineOfSight(s.tiles, { x: 0, y: 0 }, { x: 2, y: 0 })).toBe(false);
-
-    // Dangerous tile hidden to Aldric, visible to Kestrel (Keen Eyes), then revealed once stepped on
-    const dangerTile = s.tiles[coordKey({ x: 0, y: 1 })];
-    dangerTile.isDangerous = true;
-    dangerTile.dangerRevealed = false;
-    const aldricViewBefore = getPlayerView(s, 'p1', content).tiles.find((t) => t.key === dangerTile.key)!;
-    const kestrelViewBefore = getPlayerView(s, 'p2', content).tiles.find((t) => t.key === dangerTile.key)!;
-    expect(aldricViewBefore.isDangerousVisible).toBe(false);
-    expect(kestrelViewBefore.isDangerousVisible).toBe(true);
-
-    const moveRes = applyIntent(s, { type: 'move', playerId: active.id, target: { x: 0, y: 1 } }, content);
-    expect(moveRes.ok).toBe(true);
-    const aldricViewAfter = getPlayerView(s, 'p1', content).tiles.find((t) => t.key === dangerTile.key)!;
-    expect(aldricViewAfter.isDangerousVisible).toBe(true);
-  });
-
-  it('M4 & M6 Acceptance: 4 launch heroes abilities/signatures as cards, fixed monster stats (no growth), 2-stage buildings', () => {
-    const s = createGame({ seed: 'chars-p0', players: FOUR_PLAYERS, content });
-    s.turnOrder = ['p1', 'p2', 'p3', 'p4'];
-    s.activeTurnIndex = 0;
-
-    // Aldric: Holy Bulwark card + Sanctified Guard + Ward of the Hearth unlock
-    for (const p of Object.values(s.players)) p.position = { x: 0, y: 0 };
-    s.players.p1.arcs = 5;
-    s.players.p1.hand.push({ instanceId: 'hb_1', cardId: 'holy_bulwark', kind: 'character', reusable: true });
-    expect(
-      applyIntent(s, { type: 'play_card', playerId: 'p1', cardInstanceId: 'hb_1', target: { x: 1, y: 0 } }, content).ok
-    ).toBe(true);
-    expect(s.tiles[coordKey({ x: 1, y: 0 })].barrier).not.toBeNull();
-
-    const hpBefore = s.players.p1.health;
-    damagePlayer(s, s.players.p2, 4, 'physical', content, [], 'TestHit');
-    expect(s.players.p1.health).toBe(hpBefore - 2);
-    damagePlayer(s, s.players.p1, 2, 'physical', content, [], 'TestHit2');
-    expect(s.players.p1.unlockedAbility).toBe(true);
-
-    // Dorvan: Iron Body reduces first damage per round by 1
-    const dorvanHp = s.players.p4.health;
-    damagePlayer(s, s.players.p4, 2, 'physical', content, [], 'TestHit');
-    expect(s.players.p4.health).toBe(dorvanHp - 1);
-
-    // Seraphine: Whirlwind Blades rolls twice on Basic Attack + Riposte card
-    s.activeTurnIndex = 2;
-    s.players.p3.usedCardThisTurn = false;
-    s.players.p3.usedGeneralThisTurn = false;
-    const mob = spawnMonster(s, 'glacier_brute', { x: 0, y: 1 }, content, [])!;
-    const mobHpBefore = mob.health;
-    // Fixed monster stats: growMonsterStat is a no-op in Priority 0
-    growMonsterStat(s, mob, { health: 2, attack: 2 }, 'Test', []);
-    expect(mob.health).toBe(mobHpBefore);
-
-    const basicSeraphine = s.players.p3.hand.find((c) => c.cardId === 'basic_attack')!;
-    expect(
-      applyIntent(
-        s,
-        { type: 'play_card', playerId: 'p3', cardInstanceId: basicSeraphine.instanceId, targetMonsterId: mob.id },
-        content
-      ).ok
-    ).toBe(true);
-    expect(mobHpBefore - mob.health).toBe(4); // (1 + 1 Whetstone) * 2 strikes
-
-    // Buildings cap at Stage 2 in Priority 0
-    s.activeTurnIndex = 3;
-    s.players.p4.arcs = 10;
-    s.players.p4.usedCardThisTurn = false;
-    s.players.p4.usedGeneralThisTurn = false;
-    expect(canPlaceBuilding(s, 'p4', 'barricade', { x: -1, y: 0 }, content).ok).toBe(true);
-    expect(applyIntent(s, { type: 'build', playerId: 'p4', buildingId: 'barricade', target: { x: -1, y: 0 } }, content).ok).toBe(true);
-    s.players.p4.usedGeneralThisTurn = false;
-    s.players.p4.generalActionsUsedThisTurn = [];
-    expect(applyIntent(s, { type: 'build', playerId: 'p4', buildingId: 'barricade', target: { x: -1, y: 0 } }, content).ok).toBe(true);
-    expect(s.tiles[coordKey({ x: -1, y: 0 })].building?.stage).toBe(2);
-    // Stage 3 rejected
-    expect(canPlaceBuilding(s, 'p4', 'barricade', { x: -1, y: 0 }, content).ok).toBe(false);
-  });
-
-  it('M7 & Priority 0 Roles: Traitor privacy, single Unmask per game, single-visit Scriptorium Wizard unlock & Arc-only spell casting', () => {
-    const s = createGame({ seed: 'roles-p0', players: FOUR_PLAYERS, content, forceTraitorPlayerId: 'p4' });
-    s.turnOrder = ['p1', 'p2', 'p3', 'p4'];
-    s.activeTurnIndex = 0;
-
-    // Traitor privacy
-    const p1View = getPlayerView(s, 'p1', content);
-    const p4View = getPlayerView(s, 'p4', content);
-    expect(p1View.players.find((p) => p.id === 'p4')!.isTraitor).toBe(false);
-    expect(p4View.players.find((p) => p.id === 'p4')!.isTraitor).toBe(true);
-
-    // Wrong Unmask hurts accuser by 2 HP (still does not consume the single discovery)
-    s.players.p1.position = { x: 0, y: 0 };
-    s.players.p2.position = { x: 0, y: 0 };
-    s.players.p4.position = { x: 0, y: 0 };
-    s.players.p1.arcs = 8;
-    const p1HpBefore = s.players.p1.health;
-    expect(applyIntent(s, { type: 'unmask', playerId: 'p1', targetPlayerId: 'p2' }, content).ok).toBe(true);
-    expect(s.players.p1.health).toBe(p1HpBefore - 2);
-
-    // Correct Unmask reveals traitor once
-    expect(applyIntent(s, { type: 'unmask', playerId: 'p1', targetPlayerId: 'p4' }, content).ok).toBe(true);
-    expect(s.players.p4.traitorRevealed).toBe(true);
-    expect(s.unmaskUsedInGame).toBe(true);
-
-    // Second discovery attempt in the same game is rejected
-    expect(applyIntent(s, { type: 'unmask', playerId: 'p1', targetPlayerId: 'p2' }, content).ok).toBe(false);
-
-    // Priority 0: Visiting Scriptorium alone unlocks Wizard (no Arcane Tome needed!)
-    const p1 = s.players.p1;
-    expect(p1.isWizard).toBe(false);
-    const scriptTile = s.tiles[coordKey({ x: 0, y: 1 })];
-    scriptTile.explored = true;
-    scriptTile.isCliff = false;
-    scriptTile.isDangerous = false;
-    scriptTile.locationId = 'scriptorium';
-    expect(applyIntent(s, { type: 'move', playerId: 'p1', target: { x: 0, y: 1 } }, content).ok).toBe(true);
-    expect(p1.isWizard).toBe(true);
-
-    // Cast Ember Bolt using Arcs only (zero Magic!)
-    p1.magic = 0;
-    p1.arcs = 5;
-    const emberCard = p1.deck.find((c) => c.cardId === 'spell_ember_bolt')!;
-    expect(emberCard).toBeDefined();
-    p1.hand.push(emberCard);
-    const targetMob = spawnMonster(s, 'frost_wolf', { x: 1, y: 1 }, content, [])!;
-    const castRes = applyIntent(
-      s,
-      { type: 'play_card', playerId: 'p1', cardInstanceId: emberCard.instanceId, targetMonsterId: targetMob.id },
-      content
+    // Fixed seed reproducibility
+    const s1 = createGame({ seed: 'disc-fixed', explorerIds: ['aldric', 'kestrel'], content });
+    const s2 = createGame({ seed: 'disc-fixed', explorerIds: ['aldric', 'kestrel'], content });
+    const r1 = moveExplorer(s1, 'aldric', { x: 4, y: 8 }, content);
+    const r2 = moveExplorer(s2, 'aldric', { x: 4, y: 8 }, content);
+    expect(r1.state.tiles[coordKey({ x: 4, y: 8 })].discoveryOutcome).toBe(
+      r2.state.tiles[coordKey({ x: 4, y: 8 })].discoveryOutcome
     );
-    expect(castRes.ok).toBe(true);
-    expect(p1.arcs).toBe(4); // 5 - 2 spell arc cost + 1 monster Arc bounty on kill
-    expect(targetMob.health).toBe(0);
+
+    // Statistical verification of Sunken Ruins boosted Relic (~15%) and Trap (~10%)
+    const probe = createGame({ seed: 'sunken-stat', explorerIds: ['aldric', 'kestrel'], content });
+    const tk = coordKey({ x: 1, y: 1 });
+    probe.tiles[tk].biome = 'sunken_ruins';
+    probe.tiles[tk].isBeastLair = false;
+    probe.tiles[tk].isCamp = false;
+    const counts: Record<DiscoveryId, number> = { empty: 0, monster: 0, arc_cache: 0, healing_herb: 0, relic: 0, trap: 0 };
+    for (let i = 0; i < 2000; i++) {
+      probe.explorers[0].health = 12;
+      probe.explorers[0].arcs = 0;
+      probe.monsters = [];
+      resolveDiscovery(probe, probe.explorers[0], tk, content, []);
+      counts[probe.tiles[tk].discoveryOutcome as DiscoveryId] += 1;
+    }
+    expect(counts.relic).toBeGreaterThan(220); // ~15% = 300
+    expect(counts.trap).toBeGreaterThan(140); // ~10% = 200
+  });
+
+  it('All 6 signature cards, card costs, Relics, and zero Arcs from monster kills work cleanly', () => {
+    // Aldric Shield Bash (1 Arc: 2 dmg + 2 Shield) & Seraphine Twin Strike (2 Arcs: 2x2) & Dorvan Stone Strike (2 Arcs: 4 dmg + push)
+    let s1 = createGame({ seed: 'sigs-1', explorerIds: ['aldric', 'seraphine', 'dorvan', 'brenna'], content });
+    for (const c of [{ x: 4, y: 8 }, { x: 4, y: 7 }, { x: 5, y: 9 }]) {
+      s1.tiles[coordKey(c)].revealed = true;
+      s1.tiles[coordKey(c)].obstacle = null;
+      s1.tiles[coordKey(c)].height = 0;
+    }
+    s1.monsters = [
+      { id: 'm1', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 4, y: 8 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 }
+    ];
+
+    // Card cost check: Aldric with 0 Arcs cannot play Shield Bash (costs 1)
+    s1.explorers[0].arcs = 0;
+    s1.explorers[0].hand = [{ instanceId: 'sb', cardId: 'shield_bash' }];
+    expect(playCard(s1, 'aldric', 'sb', { monsterId: 'm1' }, content).ok).toBe(false);
+
+    // Aldric with 1 Arc plays Shield Bash -> deals 2, gains 2 Shield
+    s1.explorers[0].arcs = 1;
+    const sbRes = playCard(s1, 'aldric', 'sb', { monsterId: 'm1' }, content);
+    expect(sbRes.ok).toBe(true);
+    s1 = sbRes.state;
+    expect(s1.explorers[0].arcs).toBe(0);
+    expect(s1.explorers[0].shield).toBe(2);
+    expect(s1.monsters[0].health).toBe(9);
+
+    // Seraphine Twin Strike (2 Arcs: 2x2 = 4 dmg -> 5 HP left)
+    s1.activeExplorerIndex = 1;
+    s1.explorers[1].arcs = 2;
+    s1.explorers[1].hand = [{ instanceId: 'ts', cardId: 'twin_strike' }];
+    const tsRes = playCard(s1, 'seraphine', 'ts', { monsterId: 'm1' }, content);
+    expect(tsRes.ok).toBe(true);
+    s1 = tsRes.state;
+    expect(s1.monsters[0].health).toBe(5);
+
+    // Dorvan Stone Strike (2 Arcs: 4 dmg -> 1 HP left AND pushes Brute from (4,8) to (4,7)!)
+    s1.activeExplorerIndex = 2;
+    s1.explorers[2].arcs = 2;
+    s1.explorers[2].hand = [{ instanceId: 'ss', cardId: 'stone_strike' }];
+    const ssRes = playCard(s1, 'dorvan', 'ss', { monsterId: 'm1' }, content);
+    expect(ssRes.ok).toBe(true);
+    s1 = ssRes.state;
+    expect(s1.monsters[0].health).toBe(1);
+    expect(s1.monsters[0].position).toEqual({ x: 4, y: 7 });
+
+    // Killing a monster with Basic Strike grants ZERO Arcs!
+    s1.explorers[2].position = { x: 4, y: 8 };
+    const arcsBeforeKill = s1.explorers[2].arcs;
+    const killRes = basicStrike(s1, 'dorvan', { monsterId: 'm1' }, content);
+    expect(killRes.ok).toBe(true);
+    expect(killRes.state.monsters.length).toBe(0);
+    expect(killRes.state.explorers[2].arcs).toBe(arcsBeforeKill);
+
+    // Brenna Mend heals adjacent injured explorer for 3
+    s1 = killRes.state;
+    s1.activeExplorerIndex = 3;
+    s1.explorers[0].health = 6;
+    s1.explorers[3].arcs = 2;
+    s1.explorers[3].hand = [{ instanceId: 'md', cardId: 'mend' }];
+    const mendRes = playCard(s1, 'brenna', 'md', { explorerId: 'aldric' }, content);
+    expect(mendRes.ok).toBe(true);
+    expect(mendRes.state.explorers[0].health).toBe(9);
+
+    // Corin Piercing Shot (2 Arcs: range 4 for 4 dmg, +1 with Long Bow relic -> range 5!)
+    let s2 = createGame({ seed: 'sigs-2', explorerIds: ['corin', 'kestrel'], content });
+    for (let y = 4; y <= 9; y++) {
+      s2.tiles[coordKey({ x: 4, y })].height = 0;
+      s2.tiles[coordKey({ x: 4, y })].obstacle = null;
+    }
+    s2.explorers[0].arcs = 5;
+    s2.explorers[0].hand = [{ instanceId: 'ps', cardId: 'piercing_shot' }];
+    s2.monsters = [
+      { id: 'm_far', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 4, y: 4 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+    ];
+    // Distance 5 fails without Long Bow or high ground
+    expect(playCard(s2, 'corin', 'ps', { monsterId: 'm_far' }, content).ok).toBe(false);
+    // With Long Bow relic -> range 5 succeeds and deals 4 dmg!
+    s2.explorers[0].relics.push('long_bow');
+    const psRes = playCard(s2, 'corin', 'ps', { monsterId: 'm_far' }, content);
+    expect(psRes.ok).toBe(true);
+    expect(psRes.state.monsters[0].health).toBe(2);
+
+    // Verify Sharpened Edge (+1 Heavy Strike), Warm Cloak (+2 Shield), Herbal Pouch (+2 Heal), Lucky Coin (+1 Arc at turn start)
+    s2.explorers[0].relics.push('sharpened_edge', 'warm_cloak', 'herbal_pouch', 'lucky_coin');
+    s2.explorers[0].arcs = 1;
+    const coinTurn = startTurn(s2, content);
+    expect(coinTurn.state.explorers[0].arcs).toBe(3); // 1 + 1 base + 1 Lucky Coin
+    s2 = coinTurn.state;
+    s2.explorers[0].arcs = 10;
+    s2.explorers[0].health = 4;
+    s2.explorers[0].hand = [
+      { instanceId: 'hs1', cardId: 'heavy_strike' },
+      { instanceId: 'sh1', cardId: 'shield' },
+      { instanceId: 'hl1', cardId: 'heal' }
+    ];
+    s2.monsters = [
+      { id: 'm_adj', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 4, y: 8 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 }
+    ];
+    s2 = playCard(s2, 'corin', 'hs1', { monsterId: 'm_adj' }, content).state;
+    expect(s2.monsters[0].health).toBe(4); // 11 - (6 + 1 Sharpened Edge)
+    s2 = playCard(s2, 'corin', 'sh1', undefined, content).state;
+    expect(s2.explorers[0].shield).toBe(6); // 4 + 2 Warm Cloak
+    s2 = playCard(s2, 'corin', 'hl1', { explorerId: 'corin' }, content).state;
+    expect(s2.explorers[0].health).toBe(10); // 4 + (4 + 2 Herbal Pouch) = 10
+  });
+
+  it('Speed Overrides: Speed Tonic (+1 this turn only), Quick Step + Speed Tonic stack, Swift Boots permanent, Ranger\'s Trail (Corin only), Speed >= 1 under slow + web', () => {
+    let state = createGame({ seed: 'speed-overrides', explorerIds: ['kestrel', 'corin'], content });
+    // Ensure tiles near Camp are non-Overgrown first
+    for (const c of [{ x: 3, y: 9 }, { x: 5, y: 9 }, { x: 4, y: 8 }]) {
+      state.tiles[coordKey(c)].biome = 'sunken_ruins';
+    }
+
+    // 1. Speed Tonic adds +1 Speed for this turn only, and stacks with Quick Step (+2) -> +3 total!
+    state.explorers[0].arcs = 5;
+    state.explorers[0].hand = [
+      { instanceId: 'st1', cardId: 'speed_tonic' },
+      { instanceId: 'qs1', cardId: 'quick_step' }
+    ];
+    expect(state.explorers[0].speedRemaining).toBe(3); // Kestrel base 3
+    state = playCard(state, 'kestrel', 'st1', undefined, content).state;
+    expect(state.explorers[0].speedRemaining).toBe(4);
+    state = playCard(state, 'kestrel', 'qs1', undefined, content).state;
+    expect(state.explorers[0].speedRemaining).toBe(6); // 3 + 1 + 2 stacked!
+
+    // End Kestrel's turn -> temp speed bonuses removed on next turn
+    state = endTurn(state, content).state; // now Corin
+    state = endTurn(state, content).state; // back to Kestrel (Round 2)
+    expect(state.explorers[0].tempSpeedBonusThisTurn).toBe(0);
+    expect(state.explorers[0].speedRemaining).toBe(3);
+
+    // 2. Swift Boots adds +1 Speed permanently and persists across turns
+    state.explorers[0].relics.push('swift_boots');
+    state = endTurn(state, content).state; // Corin
+    state = endTurn(state, content).state; // Kestrel Round 3
+    expect(state.explorers[0].speedRemaining).toBe(4); // 3 + 1 permanent Swift Boots
+    state = endTurn(state, content).state; // Corin
+    state = endTurn(state, content).state; // Kestrel Round 4
+    expect(state.explorers[0].speedRemaining).toBe(4); // still 4!
+
+    // 3. Ranger's Trail applies ONLY when Corin is adjacent to Overgrown Terraces, and ONLY to Corin
+    // Not adjacent to Overgrown Terraces -> Corin effective Speed = 3, Kestrel = 4 (3 + Swift Boots)
+    expect(getExplorerEffectiveSpeed(state, state.explorers[1], content)).toBe(3);
+    // Make (4, 8) Overgrown Terraces (adjacent to Camp (4, 9))
+    state.tiles[coordKey({ x: 4, y: 8 })].biome = 'overgrown_terraces';
+    // Corin gets +1 Speed (3 -> 4), Kestrel does NOT get Ranger's Trail (stays 4 from Swift Boots only)
+    expect(getExplorerEffectiveSpeed(state, state.explorers[1], content)).toBe(4);
+    expect(getExplorerEffectiveSpeed(state, state.explorers[0], content)).toBe(4);
+
+    // Verify on Corin's turn start
+    state = endTurn(state, content).state;
+    expect(getActiveExplorer(state).id).toBe('corin');
+    expect(getActiveExplorer(state).speedRemaining).toBe(4);
+
+    // 4. Speed NEVER goes below 1, even with Ice Wraith slow AND Mire Spider web together (penalty = 5!)
+    state.explorers[1].speedPenaltyNextTurn = 5;
+    state.tiles[coordKey({ x: 4, y: 8 })].biome = 'sunken_ruins';
+    const slowed = startTurn(state, content);
+    expect(slowed.state.explorers[1].speedRemaining).toBe(1);
+  });
+
+  it('Monuments: build rules, 3 Arc cost, max 2 per explorer, owner-only adjacent +1 Arc, blocks movement, does NOT block Bow Shot', () => {
+    let state = createGame({ seed: 'monument-rules', explorerIds: ['aldric', 'kestrel'], content });
+    for (const c of [{ x: 3, y: 9 }, { x: 5, y: 9 }, { x: 4, y: 8 }, { x: 4, y: 7 }]) {
+      const t = state.tiles[coordKey(c)];
+      t.revealed = true;
+      t.entered = true;
+      t.height = 0;
+      t.obstacle = null;
+      t.isBeastLair = false;
+    }
+
+    state.explorers[0].arcs = 10;
+    state.explorers[0].hand = [
+      { instanceId: 'bm1', cardId: 'build_monument' },
+      { instanceId: 'bm2', cardId: 'build_monument' },
+      { instanceId: 'bm3', cardId: 'build_monument' }
+    ];
+
+    // Fails if target tile is NOT adjacent
+    expect(playCard(state, 'aldric', 'bm1', { coord: { x: 4, y: 7 } }, content).ok).toBe(false);
+
+    // Fails if target tile is > 1 height level away
+    state.tiles[coordKey({ x: 3, y: 9 })].height = 2;
+    expect(playCard(state, 'aldric', 'bm1', { coord: { x: 3, y: 9 } }, content).ok).toBe(false);
+    state.tiles[coordKey({ x: 3, y: 9 })].height = 0;
+
+    // Fails if target tile is occupied by an explorer, obstacle, or Beast's lair
+    state.explorers[1].position = { x: 3, y: 9 };
+    expect(playCard(state, 'aldric', 'bm1', { coord: { x: 3, y: 9 } }, content).ok).toBe(false);
+    state.explorers[1].position = { x: 4, y: 9 };
+
+    state.tiles[coordKey({ x: 3, y: 9 })].isBeastLair = true;
+    expect(playCard(state, 'aldric', 'bm1', { coord: { x: 3, y: 9 } }, content).ok).toBe(false);
+    state.tiles[coordKey({ x: 3, y: 9 })].isBeastLair = false;
+
+    // Succeeds on valid adjacent revealed tile (3, 9), charging 3 Arcs (10 -> 7)
+    const b1 = playCard(state, 'aldric', 'bm1', { coord: { x: 3, y: 9 } }, content);
+    expect(b1.ok).toBe(true);
+    state = b1.state;
+    expect(state.explorers[0].arcs).toBe(7);
+    expect(state.tiles[coordKey({ x: 3, y: 9 })].monument?.ownerId).toBe('aldric');
+
+    // Explorers CANNOT enter a Monument tile
+    expect(moveExplorer(state, 'aldric', { x: 3, y: 9 }, content).ok).toBe(false);
+
+    // Monsters CANNOT enter a Monument tile
+    state.monsters = [
+      { id: 'm_block', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 2, y: 9 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+    ];
+    state.tiles[coordKey({ x: 2, y: 8 })].obstacle = 'stone_wall';
+    const monTurn = runMonstersTurn(state, content);
+    expect(monTurn.state.monsters[0].position).not.toEqual({ x: 3, y: 9 });
+
+    // Build 2nd Monument on (5, 9) -> succeeds (7 -> 4 Arcs)
+    state.monsters = [];
+    const b2 = playCard(state, 'aldric', 'bm2', { coord: { x: 5, y: 9 } }, content);
+    expect(b2.ok).toBe(true);
+    state = b2.state;
+    expect(state.explorers[0].arcs).toBe(4);
+
+    // Build 3rd Monument on (4, 8) -> FAILS (max 2 Monuments per explorer!)
+    expect(playCard(state, 'aldric', 'bm3', { coord: { x: 4, y: 8 } }, content).ok).toBe(false);
+
+    // Start of Kestrel's turn (standing at (4, 9), adjacent to Aldric's 2 Monuments): Kestrel gets ONLY +1 base Arc (ZERO from Aldric's Monuments!)
+    state.explorers[1].arcs = 2;
+    state = endTurn(state, content).state;
+    expect(getActiveExplorer(state).id).toBe('kestrel');
+    expect(getActiveExplorer(state).arcs).toBe(3); // 2 + 1 base only!
+
+    // Start of Aldric's next turn (standing at (4, 9), adjacent to his 2 Monuments): +1 base + 2 from Monuments = +3 Arcs!
+    state.explorers[0].arcs = 1;
+    state = endTurn(state, content).state;
+    expect(getActiveExplorer(state).id).toBe('aldric');
+    expect(getActiveExplorer(state).arcs).toBe(4); // 1 + 1 base + 2 Monuments!
+
+    // Move Aldric away from both Monuments -> next turn gets only +1 base Arc
+    state.explorers[0].position = { x: 4, y: 7 };
+    state.explorers[0].arcs = 1;
+    const farTurn = startTurn(state, content);
+    expect(farTurn.state.explorers[0].arcs).toBe(2);
+  });
+
+  it('Knock-out, revive, monster attacks, Beast Roar at 20 HP, and Win/Loss with no Draw state', () => {
+    let state = createGame({ seed: 'endgame-m1', explorerIds: ['aldric', 'brenna'], content });
+    // Knock out Aldric, revive with adjacent Brenna's Heal to 3 HP
+    state.explorers[0].health = 0;
+    state.explorers[0].knockedOut = true;
+    state.activeExplorerIndex = 1;
+    state.explorers[1].arcs = 4;
+    state.explorers[1].hand = [{ instanceId: 'h_rev', cardId: 'heal' }];
+    const rev = playCard(state, 'brenna', 'h_rev', { explorerId: 'aldric' }, content);
+    expect(rev.ok).toBe(true);
+    state = rev.state;
+    expect(state.explorers[0].knockedOut).toBe(false);
+    expect(state.explorers[0].health).toBe(3);
+
+    // Beast awakens on lair entry, hits for 6 (reduced by Shield), and Roars at <= 20 HP ignoring Shield
+    const lair = state.beastLairPosition;
+    const approach = lair.y < 9 ? { x: lair.x, y: lair.y + 1 } : { x: lair.x, y: lair.y - 1 };
+    state.tiles[coordKey(approach)].height = 0;
+    state.tiles[coordKey(lair)].height = 0;
+    state.tiles[coordKey(lair)].obstacle = null;
+    state.activeExplorerIndex = 0;
+    state.explorers[0].position = { ...approach };
+    state.explorers[0].speedRemaining = 3;
+    const enterLair = moveExplorer(state, 'aldric', lair, content);
+    expect(enterLair.ok).toBe(true);
+    state = enterLair.state;
+    expect(state.beast.awakened).toBe(true);
+
+    // At 20 HP with huge Shield on both explorers, Beast Roar still deals 2 damage ignoring Shield
+    state.beast.health = 20;
+    state.explorers[0].health = 10;
+    state.explorers[0].shield = 10;
+    state.explorers[1].health = 10;
+    state.explorers[1].shield = 10;
+    const roarTurn = runBeastTurn(state, content);
+    expect(roarTurn.state.beast.roarTriggeredCount).toBe(1);
+    const lostHp = (10 - roarTurn.state.explorers[0].health) + (10 - roarTurn.state.explorers[1].health);
+    expect(lostHp).toBe(2);
+
+    // Win condition: Beast reaches 0 HP -> status === 'won'
+    state.beast.health = 1;
+    const winRes = basicStrike(state, 'aldric', { targetBeast: true }, content);
+    expect(winRes.ok).toBe(true);
+    expect(winRes.state.status).toBe('won');
+
+    // Loss condition: all explorers knocked out simultaneously -> status === 'lost' (no draw)
+    let sLose = createGame({ seed: 'loss-m1', explorerIds: ['aldric', 'brenna'], content });
+    sLose.explorers[0].health = 2;
+    sLose.explorers[1].health = 0;
+    sLose.explorers[1].knockedOut = true;
+    sLose.beast.awakened = true;
+    sLose.beast.position = { x: 4, y: 8 };
+    const loseRes = endTurn(sLose, content);
+    expect(loseRes.state.status).toBe('lost');
+  });
+
+  it('Card System Addendum: 2 starting reusable cards stay in hand, 0 starting earned cards, discovery adds up to 4 non-duplicate earned cards, 5th converts to +2 Arcs, draw 2 & reshuffle, hand limit 6', () => {
+    // 1. Every explorer starts with exactly their 2 reusable cards in hand and 0 earned cards
+    const gA = createGame({ seed: 'cardsys-1', explorerIds: ['aldric', 'kestrel', 'seraphine', 'brenna'], content });
+    const gB = createGame({ seed: 'cardsys-2', explorerIds: ['dorvan', 'corin'], content });
+    for (const exp of [...gA.explorers, ...gB.explorers]) {
+      const def = content.explorers.get(exp.id)!;
+      expect(exp.hand.map((c) => c.cardId)).toEqual([...def.reusableCardIds]);
+      expect(exp.deck.length).toBe(0);
+      expect(exp.discard.length).toBe(0);
+      expect(exp.earnedCardIds.length).toBe(0);
+    }
+
+    // 2. Playing a reusable card keeps it in hand (never enters draw or discard pile) and still costs Arcs
+    let state = createGame({ seed: 'cardsys-play', explorerIds: ['aldric', 'kestrel', 'seraphine', 'corin'], content });
+    state.explorers[0].health = 9;
+    state.explorers[0].arcs = 5;
+    const holyWard = state.explorers[0].hand.find((c) => c.cardId === 'holy_ward')!;
+    const hwRes = playCard(state, 'aldric', holyWard.instanceId, undefined, content);
+    expect(hwRes.ok).toBe(true);
+    state = hwRes.state;
+    expect(state.explorers[0].arcs).toBe(3); // 5 - 2
+    expect(state.explorers[0].shield).toBe(3);
+    expect(state.explorers[0].health).toBe(10); // 9 + 1
+    expect(state.explorers[0].hand.some((c) => c.cardId === 'holy_ward')).toBe(true);
+    expect(state.explorers[0].deck.some((c) => c.cardId === 'holy_ward')).toBe(false);
+    expect(state.explorers[0].discard.some((c) => c.cardId === 'holy_ward')).toBe(false);
+
+    // Verify Kestrel Hunter's Mark (+2 next Bow Shot), Seraphine Whirlwind Blades (AoE 2), Dorvan Iron Stance (3 Shield + push immune), Corin Snare Arrow (slows target)
+    // Hunter's Mark + Bow Shot
+    state.activeExplorerIndex = 1;
+    state.explorers[1].arcs = 5;
+    state.explorers[1].hand.push({ instanceId: 'bs_k', cardId: 'bow_shot' });
+    state.tiles[coordKey({ x: 4, y: 8 })].obstacle = null;
+    state.tiles[coordKey({ x: 4, y: 8 })].height = 0;
+    state.tiles[coordKey({ x: 4, y: 7 })].obstacle = null;
+    state.tiles[coordKey({ x: 4, y: 7 })].height = 0;
+    state.monsters = [
+      { id: 'm_a', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: 4, y: 8 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 },
+      { id: 'm_b', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 3, y: 9 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+    ];
+    const hm = state.explorers[1].hand.find((c) => c.cardId === 'hunters_mark')!;
+    state = playCard(state, 'kestrel', hm.instanceId, undefined, content).state;
+    expect(state.explorers[1].nextBowShotBonusDamage).toBe(2);
+    state = playCard(state, 'kestrel', 'bs_k', { monsterId: 'm_a' }, content).state;
+    expect(state.monsters.find((m) => m.id === 'm_a')!.health).toBe(6); // 11 - (3 + 2)
+    expect(state.explorers[1].nextBowShotBonusDamage).toBe(0);
+
+    // Seraphine Whirlwind Blades hits EVERY adjacent enemy for 2 damage
+    state.activeExplorerIndex = 2;
+    state.explorers[2].arcs = 5;
+    const wb = state.explorers[2].hand.find((c) => c.cardId === 'whirlwind_blades')!;
+    const wbRes = playCard(state, 'seraphine', wb.instanceId, undefined, content);
+    expect(wbRes.ok).toBe(true);
+    state = wbRes.state;
+    expect(state.monsters.find((m) => m.id === 'm_a')!.health).toBe(4);
+    expect(state.monsters.find((m) => m.id === 'm_b')!.health).toBe(4);
+    expect(state.explorers[2].hand.some((c) => c.cardId === 'whirlwind_blades')).toBe(true);
+
+    // Corin Snare Arrow applies 1 slow to target monster so it cannot move 1 step next monster turn
+    state.activeExplorerIndex = 3;
+    state.explorers[3].arcs = 5;
+    state.monsters = [
+      { id: 'm_snare', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 4, y: 7 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
+    ];
+    const sa = state.explorers[3].hand.find((c) => c.cardId === 'snare_arrow')!;
+    const saRes = playCard(state, 'corin', sa.instanceId, { monsterId: 'm_snare' }, content);
+    expect(saRes.ok).toBe(true);
+    expect(saRes.state.monsters[0].slowedNextTurn).toBe(1);
+    const afterSlowMon = runMonstersTurn(saRes.state, content);
+    expect(afterSlowMon.state.monsters[0].position).toEqual({ x: 4, y: 7 }); // did NOT move!
+    expect(afterSlowMon.state.monsters[0].slowedNextTurn).toBe(0);
+
+    // 3. Relic discovery adds non-duplicate earned cards to draw pile up to 4; 5th converts to +2 Arcs
+    const dState = createGame({ seed: 'earned-cap', explorerIds: ['aldric', 'kestrel'], content });
+    const tk = coordKey({ x: 2, y: 2 });
+    dState.tiles[tk].biome = 'sunken_ruins';
+    dState.tiles[tk].isCamp = false;
+    dState.tiles[tk].isBeastLair = false;
+    const exp = dState.explorers[0];
+    let relicsFound = 0;
+    let fifthConverted = false;
+    for (let i = 0; i < 400 && !fifthConverted; i++) {
+      exp.health = 12;
+      exp.arcs = 2;
+      dState.monsters = [];
+      const evs: import('./types.js').GameEvent[] = [];
+      resolveDiscovery(dState, exp, tk, content, evs);
+      if (dState.tiles[tk].discoveryOutcome === 'relic') {
+        relicsFound += 1;
+        if (relicsFound <= 4) {
+          expect(exp.earnedCardIds.length).toBe(relicsFound);
+          expect(new Set(exp.earnedCardIds).size).toBe(relicsFound); // zero duplicates
+          expect(exp.deck.length).toBe(relicsFound); // earned cards enter draw pile
+        } else {
+          expect(exp.earnedCardIds.length).toBe(4);
+          expect(exp.arcs).toBe(4); // 2 + 2 overflow Arcs!
+          fifthConverted = true;
+        }
+      }
+    }
+    expect(fifthConverted).toBe(true);
+
+    // 4. Draw 2 each turn from draw pile, reshuffle discard pile when empty, and enforce hand limit of 6 (2 reusable + 4 earned = 6)
+    const drawState = createGame({ seed: 'draw-reshuffle', explorerIds: ['aldric', 'kestrel'], content });
+    const a = drawState.explorers[0];
+    a.earnedCardIds = ['shield', 'rally', 'speed_tonic', 'heal'];
+    a.deck = [
+      { instanceId: 'e1', cardId: 'shield' },
+      { instanceId: 'e2', cardId: 'rally' }
+    ];
+    a.discard = [
+      { instanceId: 'e3', cardId: 'speed_tonic' },
+      { instanceId: 'e4', cardId: 'heal' },
+      { instanceId: 'e5', cardId: 'bow_shot' }
+    ];
+    // Start with 2 reusable cards in hand; startTurn draws 2 -> 4 in hand, deck empty
+    const t1 = startTurn(drawState, content).state;
+    expect(t1.explorers[0].hand.length).toBe(4);
+    expect(t1.explorers[0].deck.length).toBe(0);
+    expect(t1.explorers[0].discard.length).toBe(3);
+
+    // Next startTurn reshuffles 3 discard cards into deck and draws 2 -> 6 in hand (hand limit!)
+    const t2 = startTurn(t1, content).state;
+    expect(t2.explorers[0].hand.length).toBe(6);
+    expect(t2.explorers[0].deck.length).toBe(1);
+
+    // Next startTurn tries to draw 1 more, hits hand limit 6 -> overflow card discarded, hand stays 6!
+    const t3 = startTurn(t2, content).state;
+    expect(t3.explorers[0].hand.length).toBe(6);
+    expect(t3.explorers[0].discard.length).toBe(1);
   });
 });

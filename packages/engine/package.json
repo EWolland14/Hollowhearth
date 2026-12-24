@@ -11,7 +11,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "validate:content": "tsx src/validate-content.ts",
+    "build": "npm run validate:content && tsc -p tsconfig.json",
     "test": "vitest run",
     "sim": "tsx src/sim-cli.ts"
   },

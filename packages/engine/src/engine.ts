@@ -1,3191 +1,1534 @@
-// Pure TypeScript rules engine for Hollowhearth (M1–M7).
-// No rendering, DOM, or networking imports.
+// Pure Milestone M1 Hollowhearth Rules Engine (zero Phaser imports, zero hardcoded stats).
 
-import { SeededRng } from './rng.js';
-import { loadDefaultContent } from './content.js';
+import { loadContent } from './content.js';
 import {
-  chebyshevDistance,
+  canStepBetweenTiles,
   coordKey,
-  getNeighbors8,
-  hasLineOfSight,
-  initializeMap,
-  isAdjacent,
-  isAdjacentToExplored,
-  isCardinalAdjacent,
-  isTilePassableForPlayer,
-  rerollSingleTile,
-  revealDangerousTilesInRange,
-  revealTile,
+  generateMap,
+  getCardinalNeighbors,
+  getReachableTiles,
+  hasBowLineOfSight,
+  isInStraightLine,
+  isObstacleBlockingMovement,
+  isTileOccupiedByEnemy,
+  isTileOccupiedByExplorer,
+  manhattanDistance,
   sameCoord
 } from './map.js';
-import {
-  addArcs,
-  addMagic,
-  applyPassiveTileRevealItems,
-  checkCharacterUnlock,
-  checkWinConditions,
-  checkWizardUnlock,
-  damageMonster,
-  damagePlayer,
-  drawCardsForPlayer,
-  getActivePlayer,
-  getLivingPlayers,
-  getPlayerHandLimit,
-  getPlayerItemLimit,
-  grantItemToPlayer,
-  healPlayer,
-  isGameEnded,
-  isOnSameTile,
-  nextId,
-  pushLog,
-  withRng
-} from './helpers.js';
-import {
-  growMonsterStat,
-  moveSmallMonsterToward,
-  runSmallMonsterPhase,
-  spawnBiomeMonsterOnBlock,
-  spawnMonster
-} from './monsters.js';
-import {
-  buildBoss,
-  buildHunterOverview,
-  damageBoss,
-  runBossRoundEnd,
-  spawnBoss
-} from './boss.js';
+import { SeededRng } from './rng.js';
 import type {
   ActionResult,
+  ActionTarget,
+  BiomeId,
   CardDef,
   CardInstance,
   ContentBundle,
   Coord,
-  DamageType,
-  GameLogEntry,
+  DiscoveryDef,
+  ExplorerState,
+  GameEvent,
   GameState,
-  GameSummary,
-  GeneralActionType,
-  ItemInstance,
-  MarketStockItem,
-  PlayerIntent,
-  PlayerSetup,
-  PlayerState,
-  Tile
+  MonsterState,
+  MonumentState,
+  TileState
 } from './types.js';
 
-export interface CreateGameOptions {
-  seed: string;
-  players: PlayerSetup[];
-  content?: ContentBundle;
-  /** Optional override for tests only (e.g. force traitor or non-traitor). */
-  forceTraitorPlayerId?: string | null;
-}
-
-function createInitialStats() {
+function cloneState(state: GameState): GameState {
+  const tiles: Record<string, TileState> = {};
+  for (const k in state.tiles) {
+    const t = state.tiles[k];
+    tiles[k] = {
+      ...t,
+      monument: t.monument ? { ...t.monument, position: { ...t.monument.position } } : null
+    };
+  }
   return {
-    damageDealt: 0,
-    damageTaken: 0,
-    buildingsBuilt: 0,
-    arcsEarned: 0,
-    cardsPlayed: 0,
-    itemsUsed: 0,
-    turnsTaken: 0,
-    healingDone: 0,
-    tilesExplored: 0,
-    rangedAttacksMade: 0
+    ...state,
+    campPosition: { ...state.campPosition },
+    beastLairPosition: { ...state.beastLairPosition },
+    tiles,
+    explorers: state.explorers.map((e) => ({
+      ...e,
+      position: { ...e.position },
+      earnedCardIds: e.earnedCardIds.slice(),
+      relics: e.relics.slice(),
+      deck: e.deck.slice(),
+      hand: e.hand.slice(),
+      discard: e.discard.slice()
+    })),
+    monsters: state.monsters.map((m) => ({
+      ...m,
+      position: { ...m.position }
+    })),
+    beast: {
+      ...state.beast,
+      position: { ...state.beast.position }
+    },
+    events: state.events.slice(-150),
+    stats: { ...state.stats }
   };
 }
 
-function rarityWeight(rarity: string): number {
-  if (rarity === 'common') return 4;
-  if (rarity === 'rare') return 2;
-  return 1;
+function withRng<T>(state: GameState, fn: (rng: SeededRng) => T): T {
+  const rng = new SeededRng(state.rngState);
+  const result = fn(rng);
+  state.rngState = rng.state;
+  return result;
 }
 
-export function getEffectiveSpeed(player: PlayerState, content?: ContentBundle): number {
-  let bonus = 0;
-  if (content) {
-    for (const inst of player.items) {
-      const def = content.items.get(inst.itemId);
-      if (def?.effect?.speedBonus) {
-        bonus += Number(def.effect.speedBonus);
-      }
+function allocId(state: GameState, prefix: string): string {
+  state.nextEntityId += 1;
+  return `${prefix}_${state.nextEntityId}`;
+}
+
+function emitEvent(
+  state: GameState,
+  turnEvents: GameEvent[],
+  type: GameEvent['type'],
+  message: string,
+  extra?: { actorId?: string; data?: Record<string, unknown> }
+): void {
+  const ev: GameEvent = {
+    round: state.round,
+    type,
+    message,
+    actorId: extra?.actorId,
+    data: extra?.data
+  };
+  state.events.push(ev);
+  turnEvents.push(ev);
+}
+
+export function getActiveExplorer(state: GameState): ExplorerState {
+  return state.explorers[state.activeExplorerIndex];
+}
+
+export function getLivingExplorers(state: GameState): ExplorerState[] {
+  return state.explorers.filter((e) => !e.knockedOut);
+}
+
+/** Counts how many copies of a given passive relic effect an explorer owns. */
+export function getRelicPassiveBonus(
+  explorer: ExplorerState,
+  passive: NonNullable<CardDef['effect']['passive']>,
+  content: ContentBundle
+): number {
+  let total = 0;
+  for (const relicId of explorer.relics) {
+    const def = content.cards.get(relicId);
+    if (def?.effect.passive === passive) {
+      total += def.effect.amount ?? 1;
     }
   }
-  return Math.max(1, player.baseSpeed + player.speedModifier + bonus);
+  return total;
 }
 
-/** Priority 0: Market sells Items only. */
-function generateMarketStock(
-  content: ContentBundle,
-  rng: SeededRng,
-  nextIdFn: (prefix: string) => string
-): MarketStockItem[] {
-  const stock: MarketStockItem[] = [];
-  const openItems = rng.shuffle(content.lists.openItems);
-  const size = Math.min(content.config.market.stockSize, openItems.length);
+/** True if explorer is Corin (passiveId === 'rangers_trail') and stands on a tile adjacent to Overgrown Terraces. */
+export function isRangersTrailActive(state: GameState, explorer: ExplorerState): boolean {
+  if (explorer.passiveId !== 'rangers_trail') return false;
+  return getCardinalNeighbors(explorer.position, state.width, state.height).some((n) => {
+    const t = state.tiles[coordKey(n)];
+    return t?.biome === 'overgrown_terraces';
+  });
+}
 
-  for (const item of openItems.slice(0, size)) {
-    stock.push({
-      id: nextIdFn('mkt'),
-      kind: 'item',
-      refId: item.id,
-      price: content.config.market.pricesByRarity[item.rarity]
+/** Computes an explorer's current effective max Speed (base + Swift Boots + Ranger's Trail + temp card bonus - penalties, min 1). */
+export function getExplorerEffectiveSpeed(
+  state: GameState,
+  explorer: ExplorerState,
+  content: ContentBundle = loadContent(),
+  includeNextTurnPenalty = false
+): number {
+  const permanentBonus = getRelicPassiveBonus(explorer, 'permanent_speed', content);
+  const trailBonus = isRangersTrailActive(state, explorer) ? 1 : 0;
+  const penalty = includeNextTurnPenalty ? explorer.speedPenaltyNextTurn : 0;
+  return Math.max(
+    content.config.minSpeed,
+    explorer.baseSpeed + permanentBonus + trailBonus + explorer.tempSpeedBonusThisTurn - penalty
+  );
+}
+
+/** Counts how many Monuments an explorer currently owns on the board. */
+export function countOwnedMonuments(state: GameState, explorerId: string): number {
+  let count = 0;
+  for (const tile of Object.values(state.tiles)) {
+    if (tile.monument?.ownerId === explorerId) count += 1;
+  }
+  return count;
+}
+
+/** Computes the effective normalized discovery table for a biome (Sunken Ruins: 3x Relic, 2x Trap, re-normalized to 100%). */
+export function getEffectiveDiscoveryTable(biomeId: BiomeId, content: ContentBundle): DiscoveryDef[] {
+  const base = content.discoveryTable;
+  const biomeDef = content.biomes.get(biomeId);
+  const mods = biomeDef?.discoveryModifiers;
+  if (!mods) {
+    return base.map((d) => ({ ...d }));
+  }
+
+  let fixedTotal = 0;
+  let otherBaseTotal = 0;
+  const adjusted = base.map((entry) => {
+    if (entry.id === 'relic') {
+      const w = entry.weight * mods.relicMultiplier;
+      fixedTotal += w;
+      return { ...entry, weight: w, fixed: true };
+    }
+    if (entry.id === 'trap') {
+      const w = entry.weight * mods.trapMultiplier;
+      fixedTotal += w;
+      return { ...entry, weight: w, fixed: true };
+    }
+    otherBaseTotal += entry.weight;
+    return { ...entry, fixed: false };
+  });
+
+  const remainingBudget = Math.max(0, 100 - fixedTotal);
+  return adjusted.map((entry) => {
+    if (entry.fixed) {
+      return { id: entry.id, name: entry.name, weight: entry.weight, arcGain: entry.arcGain, healAmount: entry.healAmount, damage: entry.damage };
+    }
+    const scaled = otherBaseTotal > 0 ? (entry.weight / otherBaseTotal) * remainingBudget : 0;
+    return { id: entry.id, name: entry.name, weight: scaled, arcGain: entry.arcGain, healAmount: entry.healAmount, damage: entry.damage };
+  });
+}
+
+function addArcs(state: GameState, explorer: ExplorerState, amount: number, content: ContentBundle, fromMonument = false): number {
+  if (amount <= 0) return 0;
+  const before = explorer.arcs;
+  explorer.arcs = Math.min(content.config.maxArcs, explorer.arcs + amount);
+  const gained = explorer.arcs - before;
+  state.stats.arcsEarnedTotal += gained;
+  if (fromMonument) state.stats.arcsEarnedFromMonuments += gained;
+  return gained;
+}
+
+function healExplorerHealth(explorer: ExplorerState, amount: number): number {
+  if (explorer.knockedOut || amount <= 0) return 0;
+  const before = explorer.health;
+  explorer.health = Math.min(explorer.maxHealth, explorer.health + amount);
+  return explorer.health - before;
+}
+
+/** Pure win/loss check: Win when Beast HP <= 0; Lose when all explorers are knocked out. No draw state. */
+export function checkWinOrLoss(state: GameState, events: GameEvent[]): GameState['status'] {
+  if (state.status !== 'active') return state.status;
+  if (state.beast.health <= 0) {
+    state.status = 'won';
+    emitEvent(state, events, 'game_over', `${state.beast.name} has been defeated! Victory!`, {
+      data: { status: 'won' }
+    });
+    return 'won';
+  }
+  if (getLivingExplorers(state).length === 0) {
+    state.status = 'lost';
+    emitEvent(state, events, 'game_over', 'Every explorer has been knocked out. Defeat.', {
+      data: { status: 'lost' }
+    });
+    return 'lost';
+  }
+  return 'active';
+}
+
+function applyDamageToExplorer(
+  state: GameState,
+  explorer: ExplorerState,
+  rawDamage: number,
+  options: { ignoresShield: boolean; source: string },
+  events: GameEvent[]
+): number {
+  if (explorer.knockedOut || rawDamage <= 0) return 0;
+  let dmg = rawDamage;
+  if (!options.ignoresShield && explorer.shield > 0) {
+    const blocked = Math.min(explorer.shield, dmg);
+    explorer.shield -= blocked;
+    dmg -= blocked;
+  }
+  if (dmg > 0) {
+    explorer.health = Math.max(0, explorer.health - dmg);
+  }
+  if (explorer.health === 0 && !explorer.knockedOut) {
+    explorer.knockedOut = true;
+    explorer.shield = 0;
+    explorer.speedRemaining = 0;
+    explorer.tempSpeedBonusThisTurn = 0;
+    explorer.poisonRounds = 0;
+    explorer.speedPenaltyNextTurn = 0;
+    state.stats.knockouts += 1;
+    emitEvent(state, events, 'explorer_knocked_out', `${explorer.name} was knocked out by ${options.source}!`, {
+      actorId: explorer.id,
+      data: { source: options.source }
     });
   }
-  return stock;
+  checkWinOrLoss(state, events);
+  return dmg;
 }
 
-export function createGame(options: CreateGameOptions): GameState {
-  const content = options.content ?? loadDefaultContent();
-  const { minPlayers, maxPlayers } = content.config.game;
+function drawCardsInternal(
+  state: GameState,
+  explorer: ExplorerState,
+  count: number,
+  content: ContentBundle,
+  events: GameEvent[]
+): CardInstance[] {
+  const drawn: CardInstance[] = [];
+  for (let i = 0; i < count; i++) {
+    if (explorer.deck.length === 0 && explorer.discard.length > 0) {
+      explorer.deck = withRng(state, (r) => r.shuffle(explorer.discard));
+      explorer.discard = [];
+    }
+    const card = explorer.deck.shift();
+    if (!card) break;
+    if (explorer.hand.length >= content.config.handLimit) {
+      explorer.discard.push(card);
+      emitEvent(
+        state,
+        events,
+        'card_discarded_overflow',
+        `${explorer.name}'s hand is full (${content.config.handLimit}); discarded drawn card.`,
+        { actorId: explorer.id, data: { cardId: card.cardId } }
+      );
+    } else {
+      explorer.hand.push(card);
+      drawn.push(card);
+    }
+  }
+  if (drawn.length > 0) {
+    emitEvent(state, events, 'cards_drawn', `${explorer.name} drew ${drawn.length} card(s).`, {
+      actorId: explorer.id,
+      data: { count: drawn.length, cardIds: drawn.map((c) => c.cardId) }
+    });
+  }
+  return drawn;
+}
 
-  if (options.players.length < minPlayers || options.players.length > maxPlayers) {
-    throw new Error(`Hollowhearth requires ${minPlayers}-${maxPlayers} players.`);
+function startTurnInternal(state: GameState, content: ContentBundle, events: GameEvent[]): void {
+  if (state.status !== 'active') return;
+  const explorer = getActiveExplorer(state);
+  if (!explorer || explorer.knockedOut) return;
+
+  // 1. Gain start-of-turn Arcs (+1 base, +Lucky Coin relic, +Vent tile, +1 per adjacent owned Monument; max 10)
+  let turnArcs = content.config.arcsPerTurn + getRelicPassiveBonus(explorer, 'turn_start_arcs', content);
+  const currentTile = state.tiles[coordKey(explorer.position)];
+  const featureDef = currentTile?.feature ? content.features.get(currentTile.feature) : undefined;
+  if (featureDef?.startOfTurnArcs) {
+    turnArcs += featureDef.startOfTurnArcs;
+    emitEvent(state, events, 'terrain_effect', `${explorer.name} gathered +${featureDef.startOfTurnArcs} Arc from ${featureDef.name}.`, {
+      actorId: explorer.id,
+      data: { feature: featureDef.id, arcs: featureDef.startOfTurnArcs }
+    });
+  }
+  const gainedBaseArcs = addArcs(state, explorer, turnArcs, content, false);
+
+  // Adjacent owned Monuments grant +1 Arc each (never to another explorer)
+  let adjacentOwnedMonuments = 0;
+  for (const n of getCardinalNeighbors(explorer.position, state.width, state.height)) {
+    const nt = state.tiles[coordKey(n)];
+    if (nt?.monument && nt.monument.ownerId === explorer.id) {
+      adjacentOwnedMonuments += 1;
+    }
+  }
+  if (adjacentOwnedMonuments > 0) {
+    const monGain = addArcs(state, explorer, adjacentOwnedMonuments * content.config.monumentArcPerTurn, content, true);
+    if (monGain > 0) {
+      emitEvent(state, events, 'monument_income', `${explorer.name} gained +${monGain} Arc from adjacent Monument.`, {
+        actorId: explorer.id,
+        data: { arcs: monGain, monuments: adjacentOwnedMonuments }
+      });
+    }
   }
 
-  const charIds = new Set<string>();
-  for (const p of options.players) {
-    const def = content.characters.get(p.characterId);
-    if (!def) throw new Error(`Unknown character: ${p.characterId}`);
-    if (charIds.has(p.characterId)) {
-      throw new Error(`Duplicate character not allowed in room: ${p.characterId}`);
+  emitEvent(state, events, 'turn_started', `Round ${state.round}: ${explorer.name}'s turn (+${gainedBaseArcs} Arc).`, {
+    actorId: explorer.id
+  });
+
+  // 2. Apply Lava tile start-of-turn damage BEFORE clearing previous-turn Shield so Shield protects against Lava
+  if (featureDef?.startOfTurnDamageIfNoShield) {
+    if (explorer.shield <= 0) {
+      const dmg = applyDamageToExplorer(
+        state,
+        explorer,
+        featureDef.startOfTurnDamageIfNoShield,
+        { ignoresShield: true, source: featureDef.name },
+        events
+      );
+      emitEvent(state, events, 'terrain_effect', `${explorer.name} suffered ${dmg} damage on ${featureDef.name}.`, {
+        actorId: explorer.id,
+        data: { feature: featureDef.id, damage: dmg }
+      });
+    } else {
+      emitEvent(state, events, 'terrain_effect', `${explorer.name}'s Shield blocked ${featureDef.name}.`, {
+        actorId: explorer.id,
+        data: { feature: featureDef.id, blocked: true }
+      });
     }
-    charIds.add(p.characterId);
+  }
+
+  // 3. Apply active poison
+  if (!explorer.knockedOut && explorer.poisonRounds > 0) {
+    const pDmg = content.config.poisonDamagePerTurn;
+    explorer.poisonRounds = Math.max(0, explorer.poisonRounds - 1);
+    applyDamageToExplorer(state, explorer, pDmg, { ignoresShield: false, source: 'Poison' }, events);
+    emitEvent(state, events, 'poison_damage', `${explorer.name} took ${pDmg} poison damage.`, {
+      actorId: explorer.id,
+      data: { damage: pDmg }
+    });
+  }
+
+  // 4. Clear previous-turn Shield & push immunity
+  explorer.shield = 0;
+  explorer.pushImmuneThisTurn = false;
+  explorer.nextBowShotBonusDamage = 0;
+
+  if (explorer.knockedOut || state.status !== 'active') return;
+
+  // 5. Apply Frost Ridge start-of-turn Shield (granted for this turn/round!)
+  if (featureDef?.startOfTurnShield) {
+    explorer.shield = Math.max(explorer.shield, featureDef.startOfTurnShield);
+    emitEvent(state, events, 'terrain_effect', `${explorer.name} gained ${featureDef.startOfTurnShield} Shield on ${featureDef.name}.`, {
+      actorId: explorer.id,
+      data: { feature: featureDef.id, shield: featureDef.startOfTurnShield }
+    });
+  }
+
+  // 6. Compute turn Speed (min 1; applies Swift Boots, Ranger's Trail, and Slow/Web penalties; clears temp card Speed)
+  explorer.tempSpeedBonusThisTurn = 0;
+  const trailNow = isRangersTrailActive(state, explorer);
+  explorer.rangersTrailAppliedThisTurn = trailNow;
+  explorer.speedRemaining = getExplorerEffectiveSpeed(state, explorer, content, true);
+  explorer.speedPenaltyNextTurn = 0;
+  explorer.usedBasicStrikeThisTurn = false;
+
+  // 7. Draw 2 cards (hand limit 6; extra cards discarded)
+  drawCardsInternal(state, explorer, content.config.drawPerTurn, content, events);
+}
+
+/** Creates a brand-new seeded Hollowhearth game for 2 to 4 explorers and begins Round 1 Turn 1. */
+export function createGame(options: {
+  seed: string;
+  explorerIds?: string[];
+  content?: ContentBundle;
+}): GameState {
+  const content = options.content ?? loadContent();
+  const requestedIds =
+    options.explorerIds ?? content.lists.explorers.slice(0, content.config.maxPlayers).map((e) => e.id);
+  if (requestedIds.length < content.config.minPlayers || requestedIds.length > content.config.maxPlayers) {
+    throw new Error(
+      `Hollowhearth requires between ${content.config.minPlayers} and ${content.config.maxPlayers} explorers (got ${requestedIds.length}).`
+    );
+  }
+  if (new Set(requestedIds).size !== requestedIds.length) {
+    throw new Error('Duplicate explorer IDs are not allowed.');
   }
 
   const rng = new SeededRng(options.seed);
-  let entityCounter = 1;
-  const allocId = (prefix: string) => `${prefix}_${entityCounter++}`;
+  const { tiles, campPosition, beastLairPosition } = generateMap(content, rng);
+  let nextEntityId = 0;
+  const makeId = (prefix: string) => {
+    nextEntityId += 1;
+    return `${prefix}_${nextEntityId}`;
+  };
 
-  // Fixed random turn order
-  const turnOrder = rng.shuffle(options.players.map((p) => p.id));
-
-  // Traitor assignment: 0% in 3-player, ~25% in 4-player using seeded RNG
-  let traitorId: string | null = null;
-  if (options.forceTraitorPlayerId !== undefined) {
-    traitorId = options.players.length === 4 ? options.forceTraitorPlayerId : null;
-  } else if (options.players.length === 4) {
-    if (rng.chance(content.config.game.traitorChance4Player)) {
-      traitorId = rng.pick(turnOrder);
-    }
-  }
-
-  // Up to 3 traitor ability types in play, visible to all players at game start
-  const traitorAbilityPoolInPlay = rng
-    .shuffle(content.lists.traitorAbilities.map((a) => a.id))
-    .slice(0, 3);
-  const chosenTraitorAbilityId = traitorId ? rng.pick(traitorAbilityPoolInPlay) : null;
-
-  // Build map
-  const { tiles, exploredBlocks, bossTerritoryBlock } = initializeMap(content, rng);
-
-  // Build boss
-  const boss = buildBoss(content, rng);
-
-  // Build players
-  const players: Record<string, PlayerState> = {};
-  const openActionCards = content.lists.openActionCards;
-
-  // Place explorers neatly around the central Campfire (0,0) so they never stack on each other or cover the fire
-  const campfireSeats: Coord[] = [
-    { x: 1, y: 0 },
-    { x: 0, y: 1 },
-    { x: -1, y: 0 },
-    { x: 0, y: -1 }
-  ];
-
-  for (let pIdx = 0; pIdx < options.players.length; pIdx++) {
-    const setup = options.players[pIdx];
-    const seat = campfireSeats[pIdx % campfireSeats.length];
-    const charDef = content.characters.get(setup.characterId)!;
-    const deck: CardInstance[] = [];
-
-    // Priority 0: Fixed 8-card character deck (no open starter pool)
-    const deckIds =
-      charDef.deckCards && charDef.deckCards.length > 0
-        ? charDef.deckCards
-        : [
-            ...charDef.exclusiveCards,
-            'explore_region',
-            'market_visit',
-            'build_barricade',
-            'build_lookout',
-            'build_hearth_turret'
-          ];
-
-    for (const cid of deckIds) {
-      const cardDef = content.cards.get(cid);
-      if (cardDef) {
-        deck.push({
-          instanceId: allocId('card'),
-          cardId: cardDef.id,
-          kind: cardDef.type === 'character' ? 'character' : 'action',
-          reusable: cardDef.reusable
-        });
-      }
-    }
-
-    const shuffledDeck = rng.shuffle(deck);
-    // Always-available Basic Attack card (0 arcs, pinned in hand, never discarded)
-    const basicAttackCard: CardInstance = {
-      instanceId: allocId('card'),
-      cardId: 'basic_attack',
-      kind: 'action',
-      reusable: true,
-      alwaysInHand: true
+  const explorers: ExplorerState[] = requestedIds.map((id) => {
+    const def = content.explorers.get(id);
+    if (!def) throw new Error(`Unknown explorer id: "${id}"`);
+    // Each explorer starts with exactly 2 character-specific reusable cards in hand and 0 earned cards
+    const reusableHand: CardInstance[] = def.reusableCardIds.map((cardId) => ({
+      instanceId: makeId('reusable'),
+      cardId
+    }));
+    return {
+      id: def.id,
+      name: def.name,
+      fullName: def.fullName,
+      role: def.role,
+      spriteId: def.spriteId,
+      accentColor: def.accentColor,
+      passiveId: def.passiveId,
+      position: { ...campPosition },
+      health: def.maxHealth,
+      maxHealth: def.maxHealth,
+      arcs: def.startingArcs,
+      shield: 0,
+      pushImmuneThisTurn: false,
+      nextBowShotBonusDamage: 0,
+      baseSpeed: def.speed,
+      speedRemaining: def.speed,
+      tempSpeedBonusThisTurn: 0,
+      speedPenaltyNextTurn: 0,
+      rangersTrailAppliedThisTurn: false,
+      poisonRounds: 0,
+      knockedOut: false,
+      usedBasicStrikeThisTurn: false,
+      earnedCardIds: [],
+      relics: [],
+      deck: [],
+      hand: reusableHand,
+      discard: []
     };
-    const drawAtStart = Math.max(0, content.config.game.startingHandSize - 1);
-    const startingHand = [basicAttackCard, ...shuffledDeck.splice(0, drawAtStart)];
-
-    // Starting item
-    const items: ItemInstance[] = [];
-    const startItemDef = content.items.get(charDef.startingItem);
-    if (startItemDef) {
-      items.push({
-        instanceId: allocId('item'),
-        itemId: startItemDef.id,
-        usesRemaining: startItemDef.uses,
-        usedThisRound: false
-      });
-    }
-
-    const isTraitor = setup.id === traitorId;
-    players[setup.id] = {
-      id: setup.id,
-      name: setup.name,
-      isBot: Boolean(setup.isBot),
-      characterId: charDef.id,
-      position: { ...seat },
-      health: charDef.baseHealth ?? content.config.game.defaultBaseHealth,
-      maxHealth: charDef.baseHealth ?? content.config.game.defaultBaseHealth,
-      magic: charDef.baseMagic ?? content.config.game.defaultBaseMagic,
-      maxMagic: content.config.game.maxMagic,
-      arcs: charDef.startingArcs ?? content.config.game.startingArcs,
-      baseSpeed: charDef.speed ?? 3,
-      speedModifier: 0,
-      eliminated: false,
-      disconnected: false,
-      isTraitor,
-      traitorRevealed: false,
-      traitorAbilityId: isTraitor ? chosenTraitorAbilityId : null,
-      traitorSecretRevealUsedThisRound: false,
-      isWizard: false,
-      visitedScriptorium: false,
-      deck: shuffledDeck,
-      hand: startingHand,
-      discard: [],
-      items,
-      bonusItemSlots: 0,
-      unlockProgress: 0,
-      unlockedAbility: false,
-      unlockUsedCount: 0,
-      sanctifiedGuardUsedThisRound: false,
-      ironBodyUsedThisRound: false,
-      bladeDanceUsedThisRound: false,
-      riposteActive: false,
-      stealthRounds: 0,
-      defenseBonus: 0,
-      defenseBonusRounds: 0,
-      rootedTurns: 0,
-      frozenTurns: 0,
-      skipNextTurn: false,
-      nextAttackTypeOverride: null,
-      mirrorVeilTargetMonsterId: null,
-      usedSignatureThisTurn: false,
-      usedGeneralThisTurn: false,
-      usedCardThisTurn: false,
-      marketOpenThisTurn: false,
-      generalActionsUsedThisTurn: [],
-      freeMovesUsedThisTurn: 0,
-      stats: createInitialStats()
-    };
-  }
-
-  const eventDeck = rng.shuffle(content.lists.events.map((e) => e.id));
-  const marketStock = generateMarketStock(content, rng, allocId);
+  });
 
   const state: GameState = {
     seed: options.seed,
     rngState: rng.state,
-    nextEntityId: entityCounter,
-    phase: 'active',
-    outcome: 'none',
-    outcomeReason: null,
+    nextEntityId,
+    width: content.config.gridWidth,
+    height: content.config.gridHeight,
     round: 1,
-    turnOrder,
-    activeTurnIndex: 0,
-    players,
+    status: 'active',
+    activeExplorerIndex: 0,
+    campPosition,
+    beastLairPosition,
     tiles,
-    exploredBlocks,
-    bossTerritoryBlock,
+    explorers,
     monsters: [],
-    boss,
-    campsite: {
-      health: 12,
-      maxHealth: 12,
-      destroyed: false,
-      upgrades: [],
-      vaultItems: []
+    beast: {
+      id: content.beast.id,
+      name: content.beast.name,
+      position: { ...beastLairPosition },
+      health: content.beast.maxHealth,
+      maxHealth: content.beast.maxHealth,
+      attack: content.beast.attack,
+      awakened: false,
+      awakenedOnRound: null,
+      roarTriggeredCount: 0,
+      slowedNextTurn: 0
     },
-    traitorPresent: traitorId !== null,
-    traitorAbilityPoolInPlay,
-    traitorSharedPowerActive: false,
-    unmaskUsedInGame: false,
-    eventDeck,
-    eventDiscard: [],
-    marketStock,
-    pendingTrades: [],
-    pendingExplore: null,
-    timers: {
-      turnSecondsElapsed: 0,
-      tableIdleSecondsElapsed: 0,
-      paused: false,
-      pauseReason: 'none',
-      disconnectedPlayerIds: []
-    },
-    log: [],
-    secretPeekResults: {}
+    events: [],
+    stats: {
+      knockouts: 0,
+      revives: 0,
+      tilesRevealed: 1,
+      monstersDefeated: 0,
+      cardsPlayed: 0,
+      monumentsBuilt: 0,
+      arcsEarnedTotal: 0,
+      arcsEarnedFromMonuments: 0
+    }
   };
 
-  const initEvents: GameLogEntry[] = [];
-  pushLog(
-    state,
-    initEvents,
-    'game_started',
-    `Hollowhearth began! Boss spotted in the Hunter Overview: ${boss.name} (Weakness: ${boss.weakness}).`,
-    {
-      data: {
-        seed: options.seed,
-        turnOrder,
-        traitorAbilityPoolInPlay
-      }
-    }
-  );
-
-  // Priority 0: Campsite starts safe; first small monster spawns along each exit path on first entry
-
-  // Run start-of-turn triggers for first active player
-  beginPlayerTurn(state, content, initEvents);
-
+  const initEvents: GameEvent[] = [];
+  emitEvent(state, initEvents, 'game_started', `Expedition started with ${explorers.length} explorers.`);
+  startTurnInternal(state, content, initEvents);
   return state;
 }
 
-function beginPlayerTurn(state: GameState, content: ContentBundle, events: GameLogEntry[]): void {
-  if (state.phase === 'ended') return;
-  const active = getActivePlayer(state);
-  if (!active || active.eliminated) return;
-
-  active.usedSignatureThisTurn = false;
-  active.usedGeneralThisTurn = false;
-  active.usedCardThisTurn = false;
-  active.marketOpenThisTurn = false;
-  active.generalActionsUsedThisTurn = [];
-  active.freeMovesUsedThisTurn = 0;
-  active.speedModifier = 0;
-  active.stats.turnsTaken += 1;
-  state.pendingExplore = null;
-  state.timers.turnSecondsElapsed = 0;
-
-  // Priority 0: Start of turn automatically draws 1 card (if hand is full at 6, discards & logs "Hand full.")
-  drawCardsForPlayer(state, active, 1, content, events);
-
-  // Turn-start Arc income (rounds > 1)
-  const turnArcs = content.config.game.turnStartArcIncome ?? 0;
-  if (turnArcs > 0 && state.round > 1) {
-    addArcs(state, active, turnArcs, events, 'Turn Income');
+/** Pure start-of-turn transition (exported for unit tests). */
+export function startTurn(state: GameState, content: ContentBundle = loadContent()): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
   }
+  startTurnInternal(next, content, events);
+  return { ok: true, state: next, events };
+}
 
-  // Priority 0: Automatic start-of-turn location effects (Healing Shrine & Scriptorium)
-  const curTile = state.tiles[coordKey(active.position)];
-  if (curTile?.locationId === 'healing_shrine') {
-    const contestedByBoss =
-      state.boss.spawned && state.boss.position && sameCoord(state.boss.position, active.position);
-    const contestedByMonster = state.monsters.some((m) => sameCoord(m.position, active.position));
-    if (!contestedByBoss && !contestedByMonster && !curTile.locationVisitedThisRoundBy.includes(active.id)) {
-      curTile.locationVisitedThisRoundBy.push(active.id);
-      const healAmt = Number(content.locations.get('healing_shrine')?.effect.amount ?? 2);
-      healPlayer(state, active, active, healAmt, content, events, 'Healing Shrine');
+/** Resolves a seeded discovery roll on a tile (applying biome modifiers such as Sunken Ruins 3x Relic / 2x Trap). */
+export function resolveDiscovery(
+  state: GameState,
+  explorer: ExplorerState,
+  tileKey: string,
+  content: ContentBundle,
+  events: GameEvent[]
+): void {
+  const tile = state.tiles[tileKey];
+  if (!tile || tile.isCamp || tile.isBeastLair || tile.biome === 'camp') return;
+
+  const table = getEffectiveDiscoveryTable(tile.biome, content);
+  const outcome = withRng(state, (r) => r.weightedPick(table));
+  tile.discoveryOutcome = outcome.id;
+
+  switch (outcome.id) {
+    case 'empty': {
+      emitEvent(state, events, 'discovery', `${explorer.name} found nothing here.`, {
+        actorId: explorer.id,
+        data: { outcome: 'empty', coord: { x: tile.x, y: tile.y } }
+      });
+      break;
     }
-  } else if (curTile?.locationId === 'scriptorium' && !active.visitedScriptorium) {
-    active.visitedScriptorium = true;
-    checkWizardUnlock(state, active, content, events);
-  }
-
-  // Brenna's active ability: Verdant Mend — at start of turn, restore 1 health to an adjacent ally
-  const charDef = content.characters.get(active.characterId);
-  if (charDef?.activeAbility.effect === 'turn_start_heal_adjacent_ally') {
-    const injuredAlly = getLivingPlayers(state).find(
-      (p) =>
-        p.id !== active.id &&
-        chebyshevDistance(active.position, p.position) <= 1 &&
-        p.health < p.maxHealth
-    );
-    if (injuredAlly) {
-      healPlayer(
-        state,
-        active,
-        injuredAlly,
-        charDef.activeAbility.amount ?? 1,
-        content,
-        events,
-        'Verdant Mend'
-      );
+    case 'monster': {
+      const biomeMonsters = content.lists.monsters.filter((m) => m.biomeId === tile.biome);
+      const monDef = withRng(state, (r) => r.pick(biomeMonsters));
+      const monster: MonsterState = {
+        id: allocId(state, 'mon'),
+        defId: monDef.id,
+        name: monDef.name,
+        biomeId: monDef.biomeId,
+        position: { x: tile.x, y: tile.y },
+        health: monDef.maxHealth,
+        maxHealth: monDef.maxHealth,
+        attack: monDef.attack,
+        damageTag: monDef.damageTag,
+        slowedNextTurn: 0
+      };
+      state.monsters.push(monster);
+      emitEvent(state, events, 'discovery', `${monDef.name} appeared!`, {
+        actorId: explorer.id,
+        data: { outcome: 'monster', monsterId: monster.id, monsterDefId: monDef.id, coord: { x: tile.x, y: tile.y } }
+      });
+      break;
     }
-  }
+    case 'arc_cache': {
+      const gain = outcome.arcGain ?? 3;
+      const added = addArcs(state, explorer, gain, content, false);
+      emitEvent(state, events, 'discovery', `${explorer.name} discovered an Arc Cache (+${added} Arcs).`, {
+        actorId: explorer.id,
+        data: { outcome: 'arc_cache', arcGain: added }
+      });
+      break;
+    }
+    case 'healing_herb': {
+      const heal = outcome.healAmount ?? 3;
+      const actual = healExplorerHealth(explorer, heal);
+      emitEvent(state, events, 'discovery', `${explorer.name} found a Healing Herb (+${actual} Health).`, {
+        actorId: explorer.id,
+        data: { outcome: 'healing_herb', healAmount: actual }
+      });
+      break;
+    }
+    case 'relic': {
+      // Relic discovery draws 1 non-duplicate card from the shared earned pool (up to 4 earned cards).
+      // A 5th earned card converts into +2 Arcs.
+      const heldSet = new Set(explorer.earnedCardIds);
+      const availablePool = content.lists.earnedCards.filter((c) => !heldSet.has(c.id));
 
-  // Check if active player is frozen or skipped by Hollow Roar
-  if (active.skipNextTurn || active.frozenTurns > 0) {
-    const reason = active.frozenTurns > 0 ? 'frozen' : 'stunned by Hollow Roar';
-    active.skipNextTurn = false;
-    if (active.frozenTurns > 0) active.frozenTurns -= 1;
-    pushLog(state, events, 'turn_skipped', `${active.name} was ${reason} and skipped their turn!`, {
-      actorId: active.id
-    });
-    finishPlayerTurn(state, content, events);
+      if (explorer.earnedCardIds.length >= content.config.maxEarnedCards || availablePool.length === 0) {
+        const added = addArcs(state, explorer, content.config.earnedOverflowArcs, content, false);
+        emitEvent(
+          state,
+          events,
+          'discovery',
+          `${explorer.name} already holds ${content.config.maxEarnedCards} earned cards; discovery converted to +${added} Arcs.`,
+          { actorId: explorer.id, data: { outcome: 'relic', convertedToArcs: added } }
+        );
+        break;
+      }
+
+      const earnedDef = withRng(state, (r) => r.pick(availablePool));
+      const earnedInst: CardInstance = {
+        instanceId: allocId(state, 'earned'),
+        cardId: earnedDef.id
+      };
+      explorer.earnedCardIds.push(earnedDef.id);
+      // Earned cards go into the draw pile (never reusable cards)
+      explorer.deck.push(earnedInst);
+      explorer.deck = withRng(state, (r) => r.shuffle(explorer.deck));
+
+      // Passive earned cards activate their passive bonus and stay registered in relics
+      if (earnedDef.effect.passive) {
+        explorer.relics.push(earnedDef.id);
+        if (earnedDef.effect.passive === 'permanent_speed') {
+          explorer.speedRemaining += earnedDef.effect.amount ?? 1;
+        }
+      }
+      emitEvent(state, events, 'discovery', `${explorer.name} earned "${earnedDef.name}" from discovery!`, {
+        actorId: explorer.id,
+        data: { outcome: 'relic', cardId: earnedDef.id }
+      });
+      break;
+    }
+    case 'trap': {
+      const dmg = outcome.damage ?? 2;
+      const dealt = applyDamageToExplorer(state, explorer, dmg, { ignoresShield: false, source: 'Trap' }, events);
+      emitEvent(state, events, 'discovery', `${explorer.name} triggered a Trap (-${dealt} Health).`, {
+        actorId: explorer.id,
+        data: { outcome: 'trap', damage: dealt }
+      });
+      break;
+    }
   }
 }
 
-/** Validate whether a player can spend a general action of the given type. */
-function canUseGeneralAction(
-  player: PlayerState,
-  actionType: GeneralActionType,
-  viaCard: boolean,
+/**
+ * Pure 1-step cardinal move for the active explorer.
+ * Enforces Speed, height costs (uphill +1, downhill free, cliff blocked unless ramp), obstacles/bridges/Monuments,
+ * high-ground surrounding tile reveal, Overgrown herb healing, Ranger's Trail, and first-entry discovery.
+ */
+export function moveExplorer(
+  state: GameState,
+  explorerId: string,
+  target: Coord,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
+  }
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) {
+    return { ok: false, state: next, events, error: 'It is not this explorer\'s turn.' };
+  }
+  if (active.knockedOut) {
+    return { ok: false, state: next, events, error: 'Knocked-out explorers cannot move.' };
+  }
+  if (target.x < 0 || target.x >= next.width || target.y < 0 || target.y >= next.height) {
+    return { ok: false, state: next, events, error: 'Target tile is out of bounds.' };
+  }
+
+  const fromTile = next.tiles[coordKey(active.position)];
+  const toTile = next.tiles[coordKey(target)];
+  if (!fromTile || !toTile) {
+    return { ok: false, state: next, events, error: 'Target tile does not exist.' };
+  }
+  if (isTileOccupiedByEnemy(next, target)) {
+    return { ok: false, state: next, events, error: 'Cannot move onto a tile occupied by an enemy.' };
+  }
+
+  const stepCheck = canStepBetweenTiles(fromTile, toTile, content);
+  if (!stepCheck.ok) {
+    return { ok: false, state: next, events, error: stepCheck.reason };
+  }
+
+  if (toTile.revealed) {
+    if (active.speedRemaining < stepCheck.moveCost) {
+      return {
+        ok: false,
+        state: next,
+        events,
+        error: `Not enough Speed (needs ${stepCheck.moveCost}, have ${active.speedRemaining}).`
+      };
+    }
+    active.speedRemaining -= stepCheck.moveCost;
+  } else {
+    if (active.speedRemaining < 1) {
+      return { ok: false, state: next, events, error: 'No Speed remaining this turn.' };
+    }
+    active.speedRemaining = Math.max(0, active.speedRemaining - stepCheck.moveCost);
+  }
+
+  active.position = { ...target };
+  emitEvent(next, events, 'explorer_moved', `${active.name} moved.`, {
+    actorId: active.id,
+    data: { to: { ...target }, speedRemaining: active.speedRemaining }
+  });
+
+  // Corin's Ranger's Trail: if stepping adjacent to Overgrown Terraces for the first time this turn, grant +1 Speed
+  if (!active.rangersTrailAppliedThisTurn && isRangersTrailActive(next, active)) {
+    active.rangersTrailAppliedThisTurn = true;
+    active.speedRemaining += 1;
+  }
+
+  // Overgrown Terraces herb tile heals 2 Health on entry (once per herb patch)
+  const featureDef = toTile.feature ? content.features.get(toTile.feature) : undefined;
+  if (featureDef?.onEnterHeal && !toTile.herbConsumed) {
+    toTile.herbConsumed = true;
+    const healed = healExplorerHealth(active, featureDef.onEnterHeal);
+    emitEvent(next, events, 'terrain_effect', `${active.name} gathered herbs and healed ${healed} Health.`, {
+      actorId: active.id,
+      data: { feature: featureDef.id, healed }
+    });
+  }
+
+  // Reveal tile & trigger discovery on first entry
+  const firstEntry = !toTile.entered;
+  if (!toTile.revealed) {
+    toTile.revealed = true;
+    next.stats.tilesRevealed += 1;
+    emitEvent(next, events, 'tile_revealed', `${active.name} revealed ${toTile.biome.replace(/_/g, ' ')}.`, {
+      actorId: active.id,
+      data: { coord: { ...target }, biome: toTile.biome }
+    });
+  }
+
+  // Standing on high ground during Explore also reveals surrounding tiles (terrain only; discoveries trigger on entry)
+  if (toTile.height >= content.config.highGroundLevel) {
+    for (const n of getCardinalNeighbors(target, next.width, next.height)) {
+      const nt = next.tiles[coordKey(n)];
+      if (nt && !nt.revealed) {
+        nt.revealed = true;
+        next.stats.tilesRevealed += 1;
+        emitEvent(next, events, 'tile_revealed', `${active.name} scouted surrounding ${nt.biome.replace(/_/g, ' ')} from high ground.`, {
+          actorId: active.id,
+          data: { coord: { ...n }, biome: nt.biome, scoutedFromHighGround: true }
+        });
+      }
+    }
+  }
+
+  if (firstEntry) {
+    toTile.entered = true;
+    if (toTile.isBeastLair) {
+      toTile.discoveryOutcome = 'beast_lair';
+      next.beast.awakened = true;
+      next.beast.awakenedOnRound = next.round;
+      emitEvent(next, events, 'beast_awakened', `${active.name} entered the Beast's Lair! ${next.beast.name} awakens!`, {
+        actorId: active.id,
+        data: { coord: { ...target } }
+      });
+    } else {
+      resolveDiscovery(next, active, toTile.key, content, events);
+    }
+  }
+
+  return { ok: true, state: next, events };
+}
+
+/** Moves an explorer step-by-step along a reachable cardinal path, halting if an unentered tile triggers discovery. */
+export function moveExplorerAlongPath(
+  state: GameState,
+  explorerId: string,
+  destination: Coord,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const reachable = getReachableTiles(state, explorerId, content);
+  const info = reachable.get(coordKey(destination));
+  if (!info || info.path.length === 0) {
+    return { ok: false, state: cloneState(state), events: [], error: 'Destination tile is not reachable.' };
+  }
+
+  let curState = state;
+  const allEvents: GameEvent[] = [];
+  for (const step of info.path) {
+    const wasUnentered = !curState.tiles[coordKey(step)]?.entered;
+    const res = moveExplorer(curState, explorerId, step, content);
+    allEvents.push(...res.events);
+    if (!res.ok) {
+      return { ok: allEvents.length > 0, state: curState, events: allEvents, error: res.error };
+    }
+    curState = res.state;
+    if (wasUnentered || curState.status !== 'active') break;
+  }
+  return { ok: true, state: curState, events: allEvents };
+}
+
+/** Computes effective Bow Shot / Piercing Shot range (base + high ground +1 + Long Bow relic). */
+export function getBowRange(
+  state: GameState,
+  explorer: ExplorerState,
+  cardDef: CardDef,
   content: ContentBundle
-): { ok: boolean; reason?: string; usesBladeDance?: boolean } {
-  // Seraphine's unlocked Blade Dance: once per round free attack without spending an action
-  const charDef = content.characters.get(player.characterId);
-  if (
-    actionType === 'attack' &&
-    player.unlockedAbility &&
-    charDef?.unlock.effect.kind === 'free_attack_per_round' &&
-    !player.bladeDanceUsedThisRound &&
-    player.usedGeneralThisTurn
-  ) {
-    return { ok: true, usesBladeDance: true };
-  }
+): number {
+  const tile = state.tiles[coordKey(explorer.position)];
+  const highBonus = tile && tile.height >= content.config.highGroundLevel ? content.config.highGroundBowRangeBonus : 0;
+  const relicBonus = getRelicPassiveBonus(explorer, 'bow_shot_bonus_range', content);
+  return cardDef.range + highBonus + relicBonus;
+}
 
-  // TODO(TBD): Confirm whether Attack is the only action type allowed twice per turn with a card.
-  if (
-    actionType === 'attack' &&
-    viaCard &&
-    content.config.game.tbdAllowDuplicateAttackWithCard &&
-    player.generalActionsUsedThisTurn.filter((a) => a === 'attack').length < 2
-  ) {
-    return { ok: true };
+/** Validates whether an explorer can legally build a Monument on `targetCoord`. */
+export function canBuildMonument(
+  state: GameState,
+  explorer: ExplorerState,
+  targetCoord: Coord,
+  content: ContentBundle
+): { ok: true } | { ok: false; reason: string } {
+  if (countOwnedMonuments(state, explorer.id) >= content.config.maxMonumentsPerExplorer) {
+    return { ok: false, reason: `Each explorer can own at most ${content.config.maxMonumentsPerExplorer} Monuments.` };
   }
-
-  if (player.usedGeneralThisTurn) {
-    return { ok: false, reason: 'General action already used this turn.' };
+  if (manhattanDistance(explorer.position, targetCoord) !== 1) {
+    return { ok: false, reason: 'Monument must be built on an adjacent tile.' };
   }
-  if (player.generalActionsUsedThisTurn.includes(actionType)) {
-    return { ok: false, reason: `Cannot use ${actionType} twice in one turn.` };
+  const fromTile = state.tiles[coordKey(explorer.position)];
+  const targetTile = state.tiles[coordKey(targetCoord)];
+  if (!fromTile || !targetTile) {
+    return { ok: false, reason: 'Target tile is out of bounds.' };
+  }
+  if (!targetTile.revealed) {
+    return { ok: false, reason: 'Monument target tile must be revealed.' };
+  }
+  if (Math.abs(targetTile.height - fromTile.height) > content.config.monumentMaxHeightDiff) {
+    return { ok: false, reason: 'Monument tile cannot differ by more than 1 height level.' };
+  }
+  if (targetTile.isBeastLair) {
+    return { ok: false, reason: 'Cannot build a Monument on the Beast\'s lair.' };
+  }
+  if (targetTile.monument) {
+    return { ok: false, reason: 'That tile already holds a Monument.' };
+  }
+  if (targetTile.obstacle) {
+    return { ok: false, reason: 'Cannot build a Monument on a tile with an obstacle.' };
+  }
+  if (isTileOccupiedByEnemy(state, targetCoord) || isTileOccupiedByExplorer(state, targetCoord)) {
+    return { ok: false, reason: 'Cannot build a Monument on an occupied tile.' };
   }
   return { ok: true };
 }
 
-function consumeGeneralAction(
-  player: PlayerState,
-  actionType: GeneralActionType,
-  usesBladeDance = false
+function dealDamageToEnemyTarget(
+  state: GameState,
+  attacker: ExplorerState,
+  target: ActionTarget,
+  amount: number,
+  sourceName: string,
+  events: GameEvent[]
 ): void {
-  if (usesBladeDance) {
-    player.bladeDanceUsedThisRound = true;
+  if (target.targetBeast) {
+    state.beast.health = Math.max(0, state.beast.health - amount);
+    emitEvent(state, events, 'beast_damaged', `${attacker.name} dealt ${amount} damage to ${state.beast.name} (${sourceName}).`, {
+      actorId: attacker.id,
+      data: { damage: amount, remainingHealth: state.beast.health }
+    });
+    if (state.beast.health === 0) {
+      emitEvent(state, events, 'beast_defeated', `${attacker.name} slew ${state.beast.name}!`, {
+        actorId: attacker.id
+      });
+      checkWinOrLoss(state, events);
+    }
     return;
   }
-  player.usedGeneralThisTurn = true;
-  player.generalActionsUsedThisTurn.push(actionType);
+
+  if (target.monsterId) {
+    const idx = state.monsters.findIndex((m) => m.id === target.monsterId);
+    if (idx < 0) return;
+    const monster = state.monsters[idx];
+    monster.health = Math.max(0, monster.health - amount);
+    emitEvent(state, events, 'monster_damaged', `${attacker.name} dealt ${amount} damage to ${monster.name} (${sourceName}).`, {
+      actorId: attacker.id,
+      data: { monsterId: monster.id, damage: amount, remainingHealth: monster.health }
+    });
+    if (monster.health === 0) {
+      // Defeated monsters leave their tile empty; ZERO Arcs awarded for kills!
+      state.monsters.splice(idx, 1);
+      state.stats.monstersDefeated += 1;
+      emitEvent(state, events, 'monster_defeated', `${attacker.name} defeated ${monster.name}!`, {
+        actorId: attacker.id,
+        data: { monsterId: monster.id, monsterDefId: monster.defId }
+      });
+    }
+  }
 }
 
-/** Validate whether a building can be placed or upgraded on target tile (also powers ghost preview). */
-export function canPlaceBuilding(
+function tryPushEnemyBack(
   state: GameState,
-  playerId: string,
-  buildingId: string,
-  target: Coord,
-  content: ContentBundle = loadDefaultContent()
-): { ok: boolean; isUpgrade: boolean; costArcs: number; reason?: string } {
-  const player = state.players[playerId];
-  if (!player || player.eliminated) {
-    return { ok: false, isUpgrade: false, costArcs: 0, reason: 'Invalid player.' };
+  attackerPos: Coord,
+  target: ActionTarget,
+  content: ContentBundle,
+  events: GameEvent[]
+): void {
+  const pushFrom = target.targetBeast
+    ? state.beast.health > 0
+      ? state.beast.position
+      : null
+    : state.monsters.find((m) => m.id === target.monsterId)?.position ?? null;
+  if (!pushFrom) return;
+
+  const dx = Math.sign(pushFrom.x - attackerPos.x);
+  const dy = Math.sign(pushFrom.y - attackerPos.y);
+  if (Math.abs(dx) + Math.abs(dy) !== 1) return;
+
+  const dest: Coord = { x: pushFrom.x + dx, y: pushFrom.y + dy };
+  const fromTile = state.tiles[coordKey(pushFrom)];
+  const destTile = state.tiles[coordKey(dest)];
+  if (!fromTile || !destTile) return;
+  if (isTileOccupiedByEnemy(state, dest) || isTileOccupiedByExplorer(state, dest)) return;
+  if (!canStepBetweenTiles(fromTile, destTile, content).ok) return;
+
+  if (target.targetBeast) {
+    state.beast.position = dest;
+    emitEvent(state, events, 'beast_pushed', `${state.beast.name} was pushed back 1 tile!`, { data: { to: dest } });
+  } else if (target.monsterId) {
+    const mon = state.monsters.find((m) => m.id === target.monsterId);
+    if (mon) {
+      mon.position = dest;
+      emitEvent(state, events, 'monster_pushed', `${mon.name} was pushed back 1 tile!`, {
+        actorId: mon.id,
+        data: { to: dest }
+      });
+    }
   }
-  const bDef = content.buildings.get(buildingId);
-  if (!bDef) {
-    return { ok: false, isUpgrade: false, costArcs: 0, reason: `Unknown building: ${buildingId}` };
+}
+
+function isValidEnemyTarget(
+  state: GameState,
+  explorer: ExplorerState,
+  cardDef: CardDef,
+  target: ActionTarget | undefined,
+  content: ContentBundle
+): { ok: true } | { ok: false; error: string } {
+  if (!target || (!target.targetBeast && !target.monsterId)) {
+    return { ok: false, error: 'Select a valid enemy target.' };
   }
-  const tile = state.tiles[coordKey(target)];
-  if (!tile || !tile.explored) {
-    return { ok: false, isUpgrade: false, costArcs: 0, reason: 'Target tile must be explored.' };
+  let targetPos: Coord | null = null;
+  if (target.targetBeast) {
+    if (!state.beast.awakened || state.beast.health <= 0) {
+      return { ok: false, error: 'The Beast is not awakened.' };
+    }
+    targetPos = state.beast.position;
+  } else if (target.monsterId) {
+    const mon = state.monsters.find((m) => m.id === target.monsterId);
+    if (!mon) return { ok: false, error: 'Target monster not found.' };
+    targetPos = mon.position;
   }
-  if (tile.isCliff || tile.isWall) {
-    return { ok: false, isUpgrade: false, costArcs: 0, reason: 'Cannot build on cliffs or walls.' };
+  if (!targetPos) return { ok: false, error: 'Invalid target.' };
+
+  if (cardDef.targeting === 'line_enemy') {
+    const effectiveRange = cardDef.effect.isBowShot
+      ? getBowRange(state, explorer, cardDef, content)
+      : cardDef.range;
+    const okLine = sameCoord(explorer.position, targetPos) || isInStraightLine(explorer.position, targetPos, effectiveRange);
+    if (!okLine) {
+      return { ok: false, error: `Target must be in a straight line within ${effectiveRange} tiles.` };
+    }
+    const los = hasBowLineOfSight(state, explorer.position, targetPos, content);
+    if (!los.ok) return { ok: false, error: los.reason };
+    return { ok: true };
   }
-  if (chebyshevDistance(player.position, target) > 1) {
-    return { ok: false, isUpgrade: false, costArcs: 0, reason: 'Can only build on your current or adjacent tile.' };
+
+  if (manhattanDistance(explorer.position, targetPos) > cardDef.range) {
+    return { ok: false, error: `Target is out of range (max ${cardDef.range}).` };
   }
-  if (bDef.biome && bDef.biome !== tile.biome) {
+  return { ok: true };
+}
+
+/** Plays a card from the active explorer's hand if affordable and legally targeted. */
+export function playCard(
+  state: GameState,
+  explorerId: string,
+  cardInstanceId: string,
+  target?: ActionTarget,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
+  }
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) {
+    return { ok: false, state: next, events, error: 'It is not this explorer\'s turn.' };
+  }
+  if (active.knockedOut) {
+    return { ok: false, state: next, events, error: 'Knocked-out explorers cannot play cards.' };
+  }
+
+  const handIdx = active.hand.findIndex((c) => c.instanceId === cardInstanceId);
+  if (handIdx < 0) {
+    return { ok: false, state: next, events, error: 'Card not found in hand.' };
+  }
+  const cardInst = active.hand[handIdx];
+  const cardDef = content.cards.get(cardInst.cardId);
+  if (!cardDef) {
+    return { ok: false, state: next, events, error: `Unknown card definition: ${cardInst.cardId}` };
+  }
+  if (active.arcs < cardDef.arcCost) {
     return {
       ok: false,
-      isUpgrade: false,
-      costArcs: bDef.cost.arcs,
-      reason: `${bDef.name} can only be built in ${bDef.biome}.`
+      state: next,
+      events,
+      error: `Not enough Arcs (needs ${cardDef.arcCost}, have ${active.arcs}).`
     };
   }
-  if (tile.building) {
-    if (tile.building.buildingId !== buildingId) {
-      return {
-        ok: false,
-        isUpgrade: false,
-        costArcs: bDef.cost.arcs,
-        reason: 'Only one building type is allowed per tile.'
-      };
+
+  // Validate targeting before spending Arcs
+  let healTargetExplorer: ExplorerState | undefined;
+  let monumentCoord: Coord | undefined;
+  let aoeEnemyTargets: ActionTarget[] = [];
+
+  if (cardDef.targeting === 'self') {
+    if (cardDef.effect.heal) {
+      healTargetExplorer = active;
     }
-    if (tile.building.stage >= 2) {
-      return {
-        ok: false,
-        isUpgrade: true,
-        costArcs: bDef.cost.arcs,
-        reason: 'Building is already at max stage (2).'
-      };
+  } else if (cardDef.targeting === 'all_adjacent_enemies') {
+    if (
+      next.beast.awakened &&
+      next.beast.health > 0 &&
+      manhattanDistance(active.position, next.beast.position) <= cardDef.range
+    ) {
+      aoeEnemyTargets.push({ targetBeast: true });
     }
-    if (player.arcs < bDef.cost.arcs) {
-      return { ok: false, isUpgrade: true, costArcs: bDef.cost.arcs, reason: 'Not enough arcs.' };
+    for (const m of next.monsters) {
+      if (manhattanDistance(active.position, m.position) <= cardDef.range) {
+        aoeEnemyTargets.push({ monsterId: m.id });
+      }
     }
-    return { ok: true, isUpgrade: true, costArcs: bDef.cost.arcs };
-  }
-  if (player.arcs < bDef.cost.arcs) {
-    return { ok: false, isUpgrade: false, costArcs: bDef.cost.arcs, reason: 'Not enough arcs.' };
-  }
-  return { ok: true, isUpgrade: false, costArcs: bDef.cost.arcs };
-}
-
-function handleTileEntryEffects(
-  state: GameState,
-  player: PlayerState,
-  tile: Tile,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): void {
-  // Dangerous tile triggers and reveals permanently when stepped on
-  if (tile.isDangerous) {
-    const firstReveal = !tile.dangerRevealed;
-    tile.dangerRevealed = true;
-    const dmg = content.config.map.dangerousTileDamage;
-    pushLog(
-      state,
-      events,
-      'dangerous_tile_triggered',
-      `${player.name} stepped onto a ${firstReveal ? 'hidden ' : ''}dangerous tile at (${tile.x}, ${tile.y})!`,
-      { actorId: player.id, data: { x: tile.x, y: tile.y, firstReveal } }
-    );
-    damagePlayer(state, player, dmg, 'physical', content, events, 'Dangerous Terrain');
-    if (player.eliminated || state.phase === 'ended') return;
-  }
-
-  // Priority 0: Passive crystal decor pickup (+2 Arcs automatically on entry)
-  if (tile.explored && tile.hasCrystal && !tile.crystalHarvested) {
-    tile.crystalHarvested = true;
-    addArcs(state, player, content.config.map.crystalHarvestArcs, events, 'Crystal');
-  }
-
-  // Priority 0 Purposeful Opening Moves: first step onto one of the 3 marked exit paths awakens that biome's path
-  if (tile.exitInfo && !tile.exitInfo.revealed) {
-    tile.exitInfo.revealed = true;
-    const roadNeighbors = Object.values(state.tiles).filter(
-      (t) => t.regionId === tile.regionId && t.transition === 'road' && chebyshevDistance(tile, t) <= 2
-    );
-    for (const rt of roadNeighbors) {
-      rt.explored = true;
+    if (aoeEnemyTargets.length === 0) {
+      return { ok: false, state: next, events, error: `No adjacent enemies in range for ${cardDef.name}.` };
     }
-    const spawnSpot = roadNeighbors.find((rt) => !sameCoord(rt, player.position) && !rt.locationId) ?? roadNeighbors[0];
-    if (spawnSpot) {
-      spawnBiomeMonsterOnBlock(state, tile.exitInfo.biome, [{ x: spawnSpot.x, y: spawnSpot.y }], content, events, true);
+  } else if (cardDef.targeting === 'adjacent_enemy' || cardDef.targeting === 'line_enemy') {
+    const check = isValidEnemyTarget(next, active, cardDef, target, content);
+    if (!check.ok) return { ok: false, state: next, events, error: check.error };
+  } else if (cardDef.targeting === 'self_or_adjacent_ally' || cardDef.targeting === 'adjacent_ally') {
+    const targetId = target?.explorerId ?? (cardDef.targeting === 'self_or_adjacent_ally' ? active.id : undefined);
+    if (!targetId) {
+      return { ok: false, state: next, events, error: 'Select an adjacent explorer to heal.' };
     }
-  }
-
-  // Passive reveal items (e.g., Hollow Lantern)
-  applyPassiveTileRevealItems(state, player, content);
-
-  // Scriptorium visit for Wizard unlock
-  if (tile.locationId === 'scriptorium' && !player.visitedScriptorium) {
-    player.visitedScriptorium = true;
-    pushLog(state, events, 'location_visited', `${player.name} studied at the Scriptorium.`, {
-      actorId: player.id,
-      data: { locationId: 'scriptorium' }
-    });
-    checkWizardUnlock(state, player, content, events);
-  }
-
-  // Boss territory entry spawns boss immediately!
-  if (tile.isBossTerritory && !state.boss.spawned && !state.boss.defeated) {
-    spawnBoss(state, content, events, `${player.name} entered the Boss Territory`);
-  }
-}
-
-function resolveCardDisposal(state: GameState, player: PlayerState, card: CardInstance, events: GameLogEntry[]): void {
-  // Priority 0: Basic Attack stays pinned in hand forever
-  if (card.alwaysInHand || card.cardId === 'basic_attack') {
-    return;
-  }
-  const idx = player.hand.findIndex((c) => c.instanceId === card.instanceId);
-  if (idx >= 0) player.hand.splice(idx, 1);
-
-  if (card.reusable) {
-    // Priority 0: Used cards go to discard pile; reshuffled when deck empties
-    player.discard.push(card);
-  } else {
-    pushLog(state, events, 'card_removed', `Single-use card ${card.cardId} was consumed and removed from the game.`, {
-      actorId: player.id,
-      data: { cardId: card.cardId }
-    });
-  }
-}
-
-export function applyIntent(
-  state: GameState,
-  intent: PlayerIntent,
-  content: ContentBundle = loadDefaultContent()
-): ActionResult {
-  const events: GameLogEntry[] = [];
-  if (state.phase === 'ended') {
-    return { ok: false, error: 'Game has already ended.', events };
-  }
-
-  // Pause check: disconnect pause blocks actions; table-idle pause resumes on any action
-  if (state.timers.paused) {
-    if (state.timers.pauseReason === 'player_disconnect') {
-      return { ok: false, error: 'Game is paused waiting for disconnected player(s) to reconnect.', events };
+    if (cardDef.targeting === 'adjacent_ally' && targetId === active.id) {
+      return { ok: false, state: next, events, error: `${cardDef.name} must target another adjacent explorer.` };
     }
-    if (state.timers.pauseReason === 'table_idle') {
-      state.timers.paused = false;
-      state.timers.pauseReason = 'none';
-      state.timers.tableIdleSecondsElapsed = 0;
-      pushLog(state, events, 'game_resumed', 'Game resumed from idle pause.', { actorId: intent.playerId });
+    const ally = next.explorers.find((e) => e.id === targetId);
+    if (!ally) return { ok: false, state: next, events, error: 'Target explorer not found.' };
+    if (manhattanDistance(active.position, ally.position) > cardDef.range) {
+      return { ok: false, state: next, events, error: 'Target explorer is not adjacent.' };
     }
+    healTargetExplorer = ally;
+  } else if (cardDef.targeting === 'adjacent_tile' && cardDef.effect.buildMonument) {
+    if (!target?.coord) {
+      return { ok: false, state: next, events, error: 'Select an adjacent tile to build a Monument.' };
+    }
+    const monCheck = canBuildMonument(next, active, target.coord, content);
+    if (!monCheck.ok) return { ok: false, state: next, events, error: monCheck.reason };
+    monumentCoord = target.coord;
   }
 
-  const player = state.players[intent.playerId];
-  if (!player) {
-    return { ok: false, error: 'Player not found.', events };
+  // Spend Arcs. Reusable cards STAY in hand (never enter draw or discard pile); earned cards go to discard.
+  active.arcs -= cardDef.arcCost;
+  if (!cardDef.reusable) {
+    active.hand.splice(handIdx, 1);
+    active.discard.push(cardInst);
   }
-  if (player.eliminated) {
-    return { ok: false, error: 'Eliminated players are spectators and cannot act.', events };
-  }
+  next.stats.cardsPlayed += 1;
 
-  // Reset table idle timer on any valid actor input
-  state.timers.tableIdleSecondsElapsed = 0;
-
-  // Trade accept/decline can be done by the trade recipient even off-turn
-  if (intent.type === 'trade_accept' || intent.type === 'trade_decline') {
-    return handleTradeResponse(state, intent, content, events);
-  }
-
-  // Active turn enforcement
-  const active = getActivePlayer(state);
-  if (active.id !== player.id) {
-    return { ok: false, error: `It is ${active.name}'s turn, not ${player.name}'s.`, events };
-  }
-
-  let result: ActionResult;
-  switch (intent.type) {
-    case 'move':
-      result = handleMove(state, player, intent.target, content, events);
-      break;
-    case 'draw':
-      result = handleDraw(state, player, content, events);
-      break;
-    case 'explore':
-      result = handleExplore(state, player, intent.target, Boolean(intent.reroll), content, events);
-      break;
-    case 'explore_reroll':
-      result = handleExploreReroll(state, player, content, events);
-      break;
-    case 'build':
-      result = handleBuild(state, player, intent.buildingId, intent.target, content, events);
-      break;
-    case 'attack':
-      result = handleAttack(state, player, intent, content, events);
-      break;
-    case 'signature':
-      result = handleSignature(state, player, intent, content, events);
-      break;
-    case 'play_card':
-      result = handlePlayCard(state, player, intent, content, events);
-      break;
-    case 'use_item':
-      result = handleUseItem(state, player, intent, content, events);
-      break;
-    case 'cast_spell':
-      result = handleCastSpell(state, player, intent, content, events);
-      break;
-    case 'harvest_crystal':
-      result = handleHarvestCrystal(state, player, content, events);
-      break;
-    case 'visit_location':
-      result = handleVisitLocation(state, player, intent.marketBuyId, content, events);
-      break;
-    case 'pickup_dropped_item':
-      result = handlePickupDroppedItem(state, player, intent.itemInstanceId, content, events);
-      break;
-    case 'campsite_upgrade':
-      result = handleCampsiteUpgrade(state, player, intent.upgradeId, content, events);
-      break;
-    case 'vault_store':
-      result = handleVaultStore(state, player, intent.itemInstanceId, content, events);
-      break;
-    case 'vault_take':
-      result = handleVaultTake(state, player, intent.itemInstanceId, content, events);
-      break;
-    case 'trade_offer':
-      result = handleTradeOffer(state, player, intent, content, events);
-      break;
-    case 'traitor_ability':
-      result = handleTraitorAbility(state, player, intent, content, events);
-      break;
-    case 'traitor_secret_reveal':
-      result = handleTraitorSecretReveal(state, player, intent, events);
-      break;
-    case 'unmask':
-      result = handleUnmask(state, player, intent.targetPlayerId, content, events);
-      break;
-    case 'end_turn':
-      finishPlayerTurn(state, content, events);
-      return { ok: true, events };
-  }
-
-  // If the active player died on their own turn (e.g. dangerous tile, failed Unmask), advance turn immediately
-  if (result.ok && state.phase === 'active' && getActivePlayer(state)?.eliminated) {
-    finishPlayerTurn(state, content, events);
-  }
-  return result;
-}
-
-function handleMove(
-  state: GameState,
-  player: PlayerState,
-  target: Coord,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  if (player.rootedTurns > 0) {
-    return { ok: false, error: 'You are rooted and cannot move this turn.', events };
-  }
-  const speedCap = getEffectiveSpeed(player, content);
-  if (player.freeMovesUsedThisTurn >= speedCap) {
-    return { ok: false, error: `Out of range. Speed is ${speedCap}.`, events };
-  }
-  if (!isCardinalAdjacent(player.position, target)) {
-    return { ok: false, error: `Out of range. Speed is ${speedCap}.`, events };
-  }
-  const currentTile = state.tiles[coordKey(player.position)];
-  const tile = state.tiles[coordKey(target)];
-  if (!tile) {
-    return { ok: false, error: 'Target tile is out of map bounds.', events };
-  }
-  if (!tile.explored) {
-    return { ok: false, error: 'Target tile is unexplored. Use Explore to inspect it first.', events };
-  }
-  if (!isTilePassableForPlayer(tile, false)) {
-    return { ok: false, error: 'Movement blocked by cliff or wall.', events };
-  }
-  // Multi-tile walkable structure rule: crossing a structure boundary (in OR out) requires an entrance doorway
-  if (
-    tile.structureId &&
-    tile.structureRole === 'interior' &&
-    currentTile?.structureId !== tile.structureId
-  ) {
-    return { ok: false, error: `Enter ${tile.structureName ?? 'the structure'} through its doorway.`, events };
-  }
-  if (
-    currentTile?.structureId &&
-    currentTile.structureRole === 'interior' &&
-    tile.structureId !== currentTile.structureId
-  ) {
-    return { ok: false, error: `Exit ${currentTile.structureName ?? 'the structure'} through its doorway.`, events };
-  }
-  // Ruin Sentry trait blocks its tile
-  const blockingSentry = state.monsters.find(
-    (m) => m.trait === 'block_tile' && sameCoord(m.position, target)
-  );
-  if (blockingSentry) {
-    return { ok: false, error: `Tile is blocked by ${blockingSentry.name}.`, events };
-  }
-
-  player.position = { ...target };
-  player.freeMovesUsedThisTurn += 1;
-  pushLog(state, events, 'player_moved', `${player.name} moved to (${target.x}, ${target.y}).`, {
-    actorId: player.id,
-    data: { target }
+  emitEvent(next, events, 'card_played', `${active.name} played ${cardDef.name}.`, {
+    actorId: active.id,
+    data: { cardId: cardDef.id, arcCost: cardDef.arcCost, reusable: cardDef.reusable }
   });
-
-  // Dynamic biome/surface Speed effects
-  if (tile.surface === 'ice' && player.speedModifier >= 0 && player.baseSpeed > 1) {
-    player.speedModifier = -1;
-    pushLog(state, events, 'speed_changed', `${player.name} slipped on frost (-1 Speed).`, {
-      actorId: player.id,
-      data: { delta: -1, reason: 'Frozen Ground', newSpeed: getEffectiveSpeed(player), pos: { ...target } }
-    });
-  } else if (tile.transition === 'road' && player.speedModifier <= 0) {
-    player.speedModifier = 1;
-    pushLog(state, events, 'speed_changed', `${player.name} gained +1 Speed on the Stone Road.`, {
-      actorId: player.id,
-      data: { delta: 1, reason: 'Stone Road', newSpeed: getEffectiveSpeed(player), pos: { ...target } }
-    });
-  }
-
-  handleTileEntryEffects(state, player, tile, content, events);
-  return { ok: true, events };
-}
-
-function handleDraw(
-  state: GameState,
-  player: PlayerState,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const check = canUseGeneralAction(player, 'draw', false, content);
-  if (!check.ok) return { ok: false, error: check.reason, events };
-
-  const limit = getPlayerHandLimit(state, player, content);
-  if (player.hand.length >= limit) {
-    return { ok: false, error: `Hand limit (${limit}) reached.`, events };
-  }
-
-  const drawn = drawCardsForPlayer(state, player, 1, content, events);
-  if (drawn.length === 0) {
-    return { ok: false, error: 'No cards left in deck to draw.', events };
-  }
-  consumeGeneralAction(player, 'draw');
-  return { ok: true, events };
-}
-
-function handleExplore(
-  state: GameState,
-  player: PlayerState,
-  target: Coord,
-  rerollImmediately: boolean,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const check = canUseGeneralAction(player, 'explore', false, content);
-  if (!check.ok) return { ok: false, error: check.reason, events };
-
-  const tile = state.tiles[coordKey(target)];
-  if (!tile) {
-    return { ok: false, error: 'Target tile is out of bounds.', events };
-  }
-  if (tile.explored) {
-    return { ok: false, error: 'Target tile is already explored.', events };
-  }
-  if (!isAdjacentToExplored(state.tiles, target)) {
-    return { ok: false, error: 'Explore target must be adjacent to the explored area.', events };
-  }
-
-  const revealedTiles = revealTile(state, target);
-  player.stats.tilesExplored += revealedTiles.length;
-  consumeGeneralAction(player, 'explore');
-  const exploreArcs = content.config.game.exploreArcReward ?? 0;
-  if (exploreArcs > 0) {
-    addArcs(state, player, exploreArcs, events, 'Discovery');
-  }
-
-  const revealedTarget = state.tiles[coordKey(target)]!;
-  state.pendingExplore = {
-    playerId: player.id,
-    blockX: target.x,
-    blockY: target.y,
-    targetCoord: { ...target },
-    biome: revealedTarget.biome,
-    rerolled: false
-  };
-
-  pushLog(
-    state,
-    events,
-    'block_explored',
-    `${player.name} explored (${target.x}, ${target.y}) revealing ${revealedTarget.biome.replace(/_/g, ' ')}.`,
-    {
-      actorId: player.id,
-      data: { blockX: target.x, blockY: target.y, biome: revealedTarget.biome, tileCount: revealedTiles.length }
-    }
-  );
-
-  // Optional immediate reroll if requested and affordable
-  if (rerollImmediately) {
-    const rerollRes = handleExploreReroll(state, player, content, events);
-    if (!rerollRes.ok) return rerollRes;
-  }
-
-  // Move player onto explored tile if cardinally adjacent & passable (never diagonal!)
-  const finalTile = state.tiles[coordKey(target)]!;
-  if (isCardinalAdjacent(player.position, target) && isTilePassableForPlayer(finalTile, false)) {
-    player.position = { ...target };
-    handleTileEntryEffects(state, player, finalTile, content, events);
-  }
-
-  // Spawn a biome monster with ~40% odds on newly explored wilderness tiles so the board stays tactical
-  if (finalTile.biome !== 'campsite' && !finalTile.isBossTerritory && withRng(state, (r) => r.chance(0.42))) {
-    spawnBiomeMonsterOnBlock(
-      state,
-      finalTile.biome,
-      [{ x: finalTile.x, y: finalTile.y }],
-      content,
-      events
-    );
-  }
-
-  checkCharacterUnlock(state, player, content, events);
-  return { ok: true, events };
-}
-
-function handleExploreReroll(
-  state: GameState,
-  player: PlayerState,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const pending = state.pendingExplore;
-  if (!pending || pending.playerId !== player.id) {
-    return { ok: false, error: 'No recent Explore block available to reroll.', events };
-  }
-  if (pending.rerolled) {
-    return { ok: false, error: 'Block can only be rerolled once per Explore.', events };
-  }
-  const cost = content.config.game.exploreRerollArcCost;
-  if (player.arcs < cost) {
-    return { ok: false, error: `Rerolling an explored block costs ${cost} arcs.`, events };
-  }
-  const isBossBlock =
-    pending.blockX === state.bossTerritoryBlock.blockX &&
-    pending.blockY === state.bossTerritoryBlock.blockY;
-  if (isBossBlock) {
-    return { ok: false, error: 'Cannot reroll the Boss Territory block.', events };
-  }
-
-  player.arcs -= cost;
-  const newBiome = withRng(state, (rng) =>
-    rerollSingleTile(state, content, rng, pending.targetCoord, pending.biome)
-  );
-  pending.biome = newBiome;
-  pending.rerolled = true;
-
-  pushLog(
-    state,
-    events,
-    'block_rerolled',
-    `${player.name} spent ${cost} arcs to reroll block (${pending.blockX}, ${pending.blockY}) into ${newBiome}!`,
-    { actorId: player.id, data: { blockX: pending.blockX, blockY: pending.blockY, biome: newBiome } }
-  );
-  return { ok: true, events };
-}
-
-function handleBuild(
-  state: GameState,
-  player: PlayerState,
-  buildingId: string,
-  target: Coord,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const genCheck = canUseGeneralAction(player, 'build', false, content);
-  if (!genCheck.ok) return { ok: false, error: genCheck.reason, events };
-
-  const validation = canPlaceBuilding(state, player.id, buildingId, target, content);
-  if (!validation.ok) return { ok: false, error: validation.reason, events };
-
-  const bDef = content.buildings.get(buildingId)!;
-  const tile = state.tiles[coordKey(target)]!;
-
-  player.arcs -= validation.costArcs;
-  consumeGeneralAction(player, 'build');
-
-  if (validation.isUpgrade && tile.building) {
-    tile.building.stage = Math.min(2, tile.building.stage + 1) as 1 | 2;
-    tile.building.health = tile.building.maxHealth;
-    pushLog(
-      state,
-      events,
-      'building_upgraded',
-      `${player.name} upgraded ${bDef.name} at (${target.x}, ${target.y}) to Stage ${tile.building.stage}!`,
-      { actorId: player.id, data: { buildingId, stage: tile.building.stage, target } }
-    );
-  } else {
-    tile.hasRubble = false;
-    tile.building = {
-      id: nextId(state, 'bld'),
-      buildingId: bDef.id,
-      stage: 1,
-      health: bDef.maxHealth,
-      maxHealth: bDef.maxHealth,
-      ownerId: player.id
-    };
-    player.stats.buildingsBuilt += 1;
-    pushLog(
-      state,
-      events,
-      'building_placed',
-      `${player.name} built ${bDef.name} (Stage 1) at (${target.x}, ${target.y}).`,
-      { actorId: player.id, data: { buildingId, stage: 1, target } }
-    );
-  }
-  return { ok: true, events };
-}
-
-function handleAttack(
-  state: GameState,
-  player: PlayerState,
-  intent: Extract<PlayerIntent, { type: 'attack' }>,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const genCheck = canUseGeneralAction(player, 'attack', false, content);
-  if (!genCheck.ok) return { ok: false, error: genCheck.reason, events };
-
-  const charDef = content.characters.get(player.characterId)!;
-  let damage = charDef.basicAttackDamage;
-  let damageType: DamageType = charDef.basicAttackType;
-  let range = charDef.basicAttackRange;
-  let isRanged = range >= 2;
-  let usedWeaponItem: ItemInstance | null = null;
-
-  if (intent.itemInstanceId) {
-    const inst = player.items.find((i) => i.instanceId === intent.itemInstanceId);
-    if (!inst) return { ok: false, error: 'Weapon item not found in inventory.', events };
-    const itemDef = content.items.get(inst.itemId);
-    if (!itemDef || itemDef.effect.kind !== 'weapon') {
-      return { ok: false, error: 'Selected item is not a weapon.', events };
-    }
-    damage = (itemDef.effect.amount as number) ?? damage;
-    damageType = (itemDef.effect.damageType as DamageType) ?? damageType;
-    range = (itemDef.effect.range as number) ?? range;
-    isRanged = Boolean(itemDef.effect.ranged);
-    usedWeaponItem = inst;
-  }
-
-  // Corin's Hawk Eye: ranged attacks gain +1 range
-  if (isRanged && charDef.activeAbility.effect === 'ranged_bonus_range') {
-    range += charDef.activeAbility.amount ?? 1;
-  }
-
-  // Determine target position
-  let targetPos: Coord | null = null;
-  let targetMonster = intent.targetMonsterId
-    ? state.monsters.find((m) => m.id === intent.targetMonsterId)
-    : undefined;
-  let targetPlayer = intent.targetPlayerId ? state.players[intent.targetPlayerId] : undefined;
-
-  if (intent.targetBoss) {
-    if (!state.boss.spawned || state.boss.defeated || !state.boss.position) {
-      return { ok: false, error: 'Boss is not currently on the board.', events };
-    }
-    targetPos = state.boss.position;
-  } else if (targetMonster) {
-    targetPos = targetMonster.position;
-  } else if (targetPlayer) {
-    // Section 16: Explorers cannot attack each other; only the traitor can attack other players.
-    if (!player.isTraitor) {
-      return { ok: false, error: 'Explorers cannot attack other explorers.', events };
-    }
-    if (targetPlayer.id === player.id || targetPlayer.eliminated) {
-      return { ok: false, error: 'Invalid player target.', events };
-    }
-    targetPos = targetPlayer.position;
-  } else {
-    return { ok: false, error: 'Must specify a monster, boss, or (as traitor) player target.', events };
-  }
-
-  const dist = chebyshevDistance(player.position, targetPos);
-  if (dist > range) {
-    return { ok: false, error: `Target is out of range (${dist} > ${range}).`, events };
-  }
-  if (!hasLineOfSight(state.tiles, player.position, targetPos, false)) {
-    return { ok: false, error: 'Line of sight is blocked by a cliff, wall, or barrier.', events };
-  }
-
-  consumeGeneralAction(player, 'attack', genCheck.usesBladeDance);
-  if (isRanged) {
-    player.stats.rangedAttacksMade += 1;
-  }
-
-  // Seraphine's Whirlwind Blades: melee attacks strike twice
-  const strikes = !isRanged && charDef.activeAbility.effect === 'double_melee_hit' ? 2 : 1;
-
-  for (let s = 0; s < strikes; s++) {
-    if (state.phase === 'ended') break;
-    if (intent.targetBoss) {
-      damageBoss(state, player, damage, damageType, content, events, `${player.name}'s Attack`);
-    } else if (targetMonster && targetMonster.health > 0) {
-      damageMonster(state, player, targetMonster, damage, damageType, content, events, `${player.name}'s Attack`);
-    } else if (targetPlayer && !targetPlayer.eliminated) {
-      const dealt = damagePlayer(state, targetPlayer, damage, damageType, content, events, player.name);
-      player.stats.damageDealt += dealt;
-    }
-  }
-
-  // Consume single-use weapon item (e.g. Thornbow Arrow)
-  if (usedWeaponItem) {
-    player.stats.itemsUsed += 1;
-    if (usedWeaponItem.usesRemaining !== null) {
-      usedWeaponItem.usesRemaining -= 1;
-      if (usedWeaponItem.usesRemaining <= 0) {
-        player.items = player.items.filter((i) => i.instanceId !== usedWeaponItem!.instanceId);
-      }
-    }
-  }
-
-  checkCharacterUnlock(state, player, content, events);
-  return { ok: true, events };
-}
-
-function handleSignature(
-  state: GameState,
-  player: PlayerState,
-  intent: Extract<PlayerIntent, { type: 'signature' }>,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  if (player.usedSignatureThisTurn) {
-    return { ok: false, error: 'Signature action already used this turn.', events };
-  }
-
-  const charDef = content.characters.get(player.characterId)!;
-  const sig = charDef.signatureAction;
-
-  switch (sig.effect) {
-    case 'place_barrier': {
-      // Aldric: Holy Bulwark — place Barrier token on adjacent tile for 2 rounds
-      const target = intent.target;
-      if (!target || !isAdjacent(player.position, target)) {
-        return { ok: false, error: 'Holy Bulwark requires an adjacent tile target.', events };
-      }
-      const tile = state.tiles[coordKey(target)];
-      if (!tile || !tile.explored || tile.isCliff || tile.isWall) {
-        return { ok: false, error: 'Invalid tile for Holy Bulwark.', events };
-      }
-      tile.barrier = {
-        id: nextId(state, 'bar'),
-        roundsRemaining: sig.durationRounds ?? 2,
-        ownerId: player.id
-      };
-      player.usedSignatureThisTurn = true;
-      pushLog(state, events, 'signature_action', `${player.name} cast Holy Bulwark on (${target.x}, ${target.y})!`, {
-        actorId: player.id,
-        data: { signatureId: sig.id, target }
-      });
-      return { ok: true, events };
-    }
-
-    case 'move_and_reveal': {
-      // Kestrel: Silent Step — move up to 2 tiles and reveal tile landed on; Ghost Path unlock phases cliff once/game
-      const target = intent.target;
-      const maxRange = sig.range ?? 2;
-      if (!target || chebyshevDistance(player.position, target) < 1 || chebyshevDistance(player.position, target) > maxRange) {
-        return { ok: false, error: `Silent Step moves 1-${maxRange} tiles.`, events };
-      }
-      const tile = state.tiles[coordKey(target)];
-      if (!tile || tile.isWall) {
-        return { ok: false, error: 'Cannot Silent Step onto out-of-bounds or wall.', events };
-      }
-      const canPhaseCliff =
-        player.unlockedAbility &&
-        charDef.unlock.effect.kind === 'phase_cliff_once' &&
-        player.unlockUsedCount < (charDef.unlock.effect.usesPerGame ?? 1);
-      const pathCrossesCliff = tile.isCliff || !hasLineOfSight(state.tiles, player.position, target, false);
-
-      if (tile.isCliff) {
-        return { ok: false, error: 'Cannot land directly on a cliff tile.', events };
-      }
-      if (pathCrossesCliff && !canPhaseCliff) {
-        return { ok: false, error: 'Path is blocked by a cliff (Ghost Path not unlocked or already used).', events };
-      }
-      if (pathCrossesCliff && canPhaseCliff) {
-        player.unlockUsedCount += 1;
-        pushLog(state, events, 'ghost_path_used', `${player.name} phased through cliffs with Ghost Path!`, {
-          actorId: player.id
-        });
-      }
-
-      if (!tile.explored) {
-        tile.explored = true;
-        player.stats.tilesExplored += 1;
-      }
-      player.position = { ...target };
-      player.usedSignatureThisTurn = true;
-      pushLog(state, events, 'signature_action', `${player.name} used Silent Step to (${target.x}, ${target.y}).`, {
-        actorId: player.id,
-        data: { signatureId: sig.id, target }
-      });
-      handleTileEntryEffects(state, player, tile, content, events);
-      checkCharacterUnlock(state, player, content, events);
-      return { ok: true, events };
-    }
-
-    case 'counter_stance': {
-      // Seraphine: Riposte — when attacked in melee, counter with Blade 2
-      player.riposteActive = true;
-      player.usedSignatureThisTurn = true;
-      pushLog(state, events, 'signature_action', `${player.name} entered Riposte stance!`, {
-        actorId: player.id,
-        data: { signatureId: sig.id }
-      });
-      return { ok: true, events };
-    }
-
-    case 'damage_and_knockback': {
-      // Dorvan: Stone Strike — Blunt 3 to adjacent monster/boss, knock back monster 1 tile
-      const dmg = sig.amount ?? 3;
-      const dmgType = sig.damageType ?? 'physical';
-      if (intent.targetBoss) {
-        if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > 1) {
-          return { ok: false, error: 'Boss must be adjacent for Stone Strike.', events };
-        }
-        player.usedSignatureThisTurn = true;
-        damageBoss(state, player, dmg, dmgType, content, events, 'Stone Strike');
-        return { ok: true, events };
-      }
-      const monster = state.monsters.find((m) => m.id === intent.targetMonsterId);
-      if (!monster || chebyshevDistance(player.position, monster.position) > 1) {
-        return { ok: false, error: 'Stone Strike requires an adjacent monster.', events };
-      }
-      player.usedSignatureThisTurn = true;
-      damageMonster(state, player, monster, dmg, dmgType, content, events, 'Stone Strike');
-      if (monster.health > 0) {
-        const dx = Math.sign(monster.position.x - player.position.x);
-        const dy = Math.sign(monster.position.y - player.position.y);
-        const pushed = { x: monster.position.x + dx, y: monster.position.y + dy };
-        const pushedTile = state.tiles[coordKey(pushed)];
-        if (pushedTile && pushedTile.explored && !pushedTile.isCliff && !pushedTile.isWall) {
-          monster.position = pushed;
-          pushLog(state, events, 'knockback', `${monster.name} was knocked back to (${pushed.x}, ${pushed.y})!`, {
-            actorId: player.id
-          });
-        }
-      }
-      return { ok: true, events };
-    }
-
-    case 'heal_allies': {
-      // Brenna: Healing Wind — restore 2 HP to up to 2 allies within 2 tiles (+1 magic each with Grove Keeper)
-      const range = sig.range ?? 2;
-      const maxTargets = sig.maxTargets ?? 2;
-      const amount = sig.amount ?? 2;
-      let targetIds = intent.targetPlayerIds ?? [];
-      if (targetIds.length === 0) {
-        targetIds = getLivingPlayers(state)
-          .filter((p) => chebyshevDistance(player.position, p.position) <= range && p.health < p.maxHealth)
-          .slice(0, maxTargets)
-          .map((p) => p.id);
-        if (targetIds.length === 0) targetIds = [player.id];
-      }
-      const validTargets = targetIds
-        .slice(0, maxTargets)
-        .map((id) => state.players[id])
-        .filter((p) => p && !p.eliminated && chebyshevDistance(player.position, p.position) <= range);
-      if (validTargets.length === 0) {
-        return { ok: false, error: 'No valid allies within range 2 for Healing Wind.', events };
-      }
-      player.usedSignatureThisTurn = true;
-      for (const ally of validTargets) {
-        healPlayer(state, player, ally, amount, content, events, 'Healing Wind');
-        if (player.unlockedAbility && charDef.unlock.effect.kind === 'healing_wind_restores_magic') {
-          const mGain = addMagic(ally, charDef.unlock.effect.amount ?? 1);
-          if (mGain > 0) {
-            pushLog(state, events, 'magic_gained', `Grove Keeper restored ${mGain} magic to ${ally.name}!`, {
-              actorId: player.id
-            });
-          }
-        }
-      }
-      return { ok: true, events };
-    }
-
-    case 'ranged_attack_ignore_cover': {
-      // Corin: Aimed Shot — Pierce 3 at range 3, ignores cover
-      const range = sig.range ?? 3;
-      const dmg = sig.amount ?? 3;
-      const dmgType = sig.damageType ?? 'physical';
-      if (intent.targetBoss) {
-        if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > range) {
-          return { ok: false, error: `Boss is not within range ${range} for Aimed Shot.`, events };
-        }
-        player.usedSignatureThisTurn = true;
-        player.stats.rangedAttacksMade += 1;
-        damageBoss(state, player, dmg, dmgType, content, events, 'Aimed Shot');
-        checkCharacterUnlock(state, player, content, events);
-        return { ok: true, events };
-      }
-      const monster = state.monsters.find((m) => m.id === intent.targetMonsterId);
-      if (!monster || chebyshevDistance(player.position, monster.position) > range) {
-        return { ok: false, error: `Aimed Shot requires a monster within range ${range}.`, events };
-      }
-      player.usedSignatureThisTurn = true;
-      player.stats.rangedAttacksMade += 1;
-      damageMonster(state, player, monster, dmg, dmgType, content, events, 'Aimed Shot');
-      checkCharacterUnlock(state, player, content, events);
-      return { ok: true, events };
-    }
-
-    default:
-      return { ok: false, error: `Unsupported signature action: ${sig.effect}`, events };
-  }
-}
-
-function handlePlayCard(
-  state: GameState,
-  player: PlayerState,
-  intent: Extract<PlayerIntent, { type: 'play_card' }>,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const cardInst = player.hand.find((c) => c.instanceId === intent.cardInstanceId);
-  if (!cardInst) {
-    return { ok: false, error: 'Card not found in hand.', events };
-  }
-
-  // Priority 0: Exactly 1 card play per turn (Seraphine's unlocked Blade Dance grants 1 free attack per round)
-  if (player.usedCardThisTurn) {
-    const charDef = content.characters.get(player.characterId);
-    const cardDefCheck = content.cards.get(cardInst.cardId);
-    const isAttackKind =
-      cardDefCheck &&
-      ['basic_attack', 'damage', 'multi_damage', 'aoe_damage', 'charge_attack', 'damage_and_knockback'].includes(
-        String(cardDefCheck.effect.kind)
-      );
-    const canBladeDance =
-      Boolean(isAttackKind) &&
-      player.unlockedAbility &&
-      charDef?.unlock.effect.kind === 'free_attack_per_round' &&
-      !player.bladeDanceUsedThisRound;
-    if (!canBladeDance) {
-      return { ok: false, error: 'You already played a card this turn.', events };
-    }
-  }
-
-  // If it's a spell card, delegate to cast_spell
-  if (cardInst.kind === 'spell') {
-    const spell = content.lists.spells.find((s) => s.cardId === cardInst.cardId);
-    if (!spell) return { ok: false, error: 'Spell definition not found.', events };
-    return handleCastSpell(
-      state,
-      player,
-      {
-        type: 'cast_spell',
-        playerId: player.id,
-        spellId: spell.id,
-        target: intent.target,
-        targetMonsterId: intent.targetMonsterId,
-        targetBoss: intent.targetBoss,
-        targetPlayerId: intent.targetPlayerId
-      },
-      content,
-      events
-    );
-  }
-
-  const cardDef: CardDef | undefined = content.cards.get(cardInst.cardId);
-  if (!cardDef) return { ok: false, error: 'Card definition not found.', events };
-
-  // Priority 0: Basic Attack delegates directly to handleAttack (costs 0 arcs, never leaves hand)
-  if (cardDef.effect.kind === 'basic_attack') {
-    const atkRes = handleAttack(
-      state,
-      player,
-      {
-        type: 'attack',
-        playerId: player.id,
-        targetMonsterId: intent.targetMonsterId,
-        targetBoss: intent.targetBoss,
-        targetPlayerId: intent.targetPlayerId
-      },
-      content,
-      events
-    );
-    if (atkRes.ok) {
-      player.usedCardThisTurn = true;
-      player.stats.cardsPlayed += 1;
-    }
-    return atkRes;
-  }
-
-  // Priority 0: Explore card reveals region contents (monsters, items, dangers) within reach
-  if (cardDef.effect.kind === 'explore_region') {
-    if (player.arcs < cardDef.arcCost) {
-      return { ok: false, error: `Not enough arcs (needs ${cardDef.arcCost}).`, events };
-    }
-    const target = intent.target;
-    if (!target) return { ok: false, error: 'Select an unexplored region tile to explore.', events };
-    const expRes = handleExplore(state, player, target, false, content, events);
-    if (!expRes.ok) return expRes;
-    player.arcs = Math.max(0, player.arcs - cardDef.arcCost);
-    player.usedCardThisTurn = true;
-    player.stats.cardsPlayed += 1;
-    resolveCardDisposal(state, player, cardInst, events);
-    return expRes;
-  }
-
-  // Priority 0: Build cards (Barricade, Lookout, Hearth Turret)
-  if (cardDef.effect.kind === 'place_building') {
-    const buildingId = String(cardDef.effect.buildingId ?? '');
-    const target = intent.target ?? player.position;
-    const bldRes = handleBuild(state, player, buildingId, target, content, events);
-    if (!bldRes.ok) return bldRes;
-    player.usedCardThisTurn = true;
-    player.stats.cardsPlayed += 1;
-    resolveCardDisposal(state, player, cardInst, events);
-    return bldRes;
-  }
-
-  const isAttackCard = ['damage', 'multi_damage', 'aoe_damage', 'charge_attack', 'damage_and_knockback'].includes(
-    String(cardDef.effect.kind)
-  );
-  const actionBucket: GeneralActionType = isAttackCard ? 'attack' : 'draw';
-  const genCheck = canUseGeneralAction(player, actionBucket, true, content);
-  if (!genCheck.ok) return { ok: false, error: genCheck.reason, events };
-
-  if (player.arcs < cardDef.arcCost) {
-    return { ok: false, error: `Not enough arcs (needs ${cardDef.arcCost}).`, events };
-  }
 
   const eff = cardDef.effect;
-  switch (eff.kind) {
-    case 'market_visit': {
-      const tile = state.tiles[coordKey(player.position)];
-      if (!tile || tile.locationId !== 'market') {
-        return { ok: false, error: 'Stand on a Market tile to play Market Visit.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      player.marketOpenThisTurn = true;
-      pushLog(state, events, 'market_opened', `${player.name} visited the Market stalls.`, {
-        actorId: player.id
-      });
-      break;
-    }
-    case 'move_and_reveal': {
-      // Kestrel: Silent Step as a card
-      const target = intent.target;
-      const maxRange = (eff.range as number) ?? 2;
-      if (!target || chebyshevDistance(player.position, target) < 1 || chebyshevDistance(player.position, target) > maxRange) {
-        return { ok: false, error: `Silent Step moves 1 to ${maxRange} tiles.`, events };
-      }
-      const tile = state.tiles[coordKey(target)];
-      if (!tile || tile.isWall || tile.isCliff) {
-        return { ok: false, error: 'Cannot Silent Step onto blocked terrain.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      if (!tile.explored) {
-        tile.explored = true;
-        player.stats.tilesExplored += 1;
-      }
-      player.position = { ...target };
-      handleTileEntryEffects(state, player, tile, content, events);
-      break;
-    }
-    case 'counter_stance': {
-      player.arcs -= cardDef.arcCost;
-      player.riposteActive = true;
-      break;
-    }
-    case 'damage_and_knockback': {
-      const dmg = (eff.amount as number) ?? 3;
-      const dmgType = (eff.damageType as DamageType) ?? 'physical';
-      if (intent.targetBoss) {
-        if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > 1) {
-          return { ok: false, error: 'Boss must be adjacent for Stone Strike.', events };
-        }
-        player.arcs -= cardDef.arcCost;
-        damageBoss(state, player, dmg, dmgType, content, events, 'Stone Strike');
-      } else {
-        const monster = state.monsters.find((m) => m.id === intent.targetMonsterId);
-        if (!monster || chebyshevDistance(player.position, monster.position) > 1) {
-          return { ok: false, error: 'Stone Strike requires an adjacent monster.', events };
-        }
-        player.arcs -= cardDef.arcCost;
-        damageMonster(state, player, monster, dmg, dmgType, content, events, 'Stone Strike');
-        if (monster.health > 0) {
-          const dx = Math.sign(monster.position.x - player.position.x);
-          const dy = Math.sign(monster.position.y - player.position.y);
-          const pushed = { x: monster.position.x + dx, y: monster.position.y + dy };
-          const pushedTile = state.tiles[coordKey(pushed)];
-          if (pushedTile && pushedTile.explored && !pushedTile.isCliff && !pushedTile.isWall) {
-            monster.position = pushed;
-          }
-        }
-      }
-      break;
-    }
-    case 'gain_arcs': {
-      player.arcs -= cardDef.arcCost;
-      addArcs(state, player, (eff.amount as number) ?? 1, events, cardDef.name);
-      if (eff.bonusItemSlot) {
-        player.bonusItemSlots += Number(eff.bonusItemSlot);
-      }
-      break;
-    }
-    case 'reveal_tile': {
-      const target = intent.target;
-      if (!target) return { ok: false, error: 'Select an unexplored tile to reveal.', events };
-      const tile = state.tiles[coordKey(target)];
-      if (!tile || tile.explored || !isAdjacentToExplored(state.tiles, target)) {
-        return { ok: false, error: 'Target must be an unexplored tile adjacent to explored area.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      tile.explored = true;
-      player.stats.tilesExplored += 1;
-      pushLog(state, events, 'tile_revealed', `${player.name} scouted (${target.x}, ${target.y}).`, {
-        actorId: player.id,
-        data: { target }
-      });
-      break;
-    }
-    case 'damage':
-    case 'multi_damage': {
-      const range = (eff.range as number) ?? 1;
-      const dmg = (eff.amount as number) ?? 2;
-      const hits = eff.kind === 'multi_damage' ? ((eff.hits as number) ?? 3) : 1;
-      const dmgType = (eff.damageType as DamageType) ?? cardDef.damageType ?? 'physical';
-      if (intent.targetBoss) {
-        if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > range) {
-          return { ok: false, error: 'Boss is out of range.', events };
-        }
-        player.arcs -= cardDef.arcCost;
-        for (let i = 0; i < hits; i++) {
-          if (state.phase === 'ended') break;
-          damageBoss(state, player, dmg, dmgType, content, events, cardDef.name);
-        }
-      } else {
-        const monster = state.monsters.find((m) => m.id === intent.targetMonsterId);
-        if (!monster || chebyshevDistance(player.position, monster.position) > range) {
-          return { ok: false, error: 'Target monster is out of range.', events };
-        }
-        player.arcs -= cardDef.arcCost;
-        for (let i = 0; i < hits; i++) {
-          if (monster.health <= 0) break;
-          damageMonster(state, player, monster, dmg, dmgType, content, events, cardDef.name);
-        }
-      }
-      break;
-    }
-    case 'aoe_damage': {
-      const range = (eff.range as number) ?? 1;
-      const dmg = (eff.amount as number) ?? 2;
-      const dmgType = (eff.damageType as DamageType) ?? 'physical';
-      player.arcs -= cardDef.arcCost;
-      for (const m of [...state.monsters]) {
-        if (chebyshevDistance(player.position, m.position) <= range) {
-          damageMonster(state, player, m, dmg, dmgType, content, events, cardDef.name);
-        }
-      }
-      if (state.boss.spawned && state.boss.position && chebyshevDistance(player.position, state.boss.position) <= range) {
-        damageBoss(state, player, dmg, dmgType, content, events, cardDef.name);
-      }
-      break;
-    }
-    case 'charge_attack': {
-      const moveRange = (eff.moveRange as number) ?? 2;
-      const dest = intent.target ?? player.position;
-      const destTile = state.tiles[coordKey(dest)];
-      if (!destTile || !destTile.explored || !isTilePassableForPlayer(destTile, false) || chebyshevDistance(player.position, dest) > moveRange) {
-        return { ok: false, error: 'Invalid charge destination.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      player.position = { ...dest };
-      handleTileEntryEffects(state, player, destTile, content, events);
-      if (!player.eliminated && state.phase === 'active') {
-        const dmg = (eff.amount as number) ?? 3;
-        const dmgType = (eff.damageType as DamageType) ?? 'physical';
-        if (intent.targetBoss && state.boss.spawned && state.boss.position && chebyshevDistance(player.position, state.boss.position) <= 1) {
-          damageBoss(state, player, dmg, dmgType, content, events, cardDef.name);
-        } else {
-          const monster =
-            state.monsters.find((m) => m.id === intent.targetMonsterId && chebyshevDistance(player.position, m.position) <= 1) ??
-            state.monsters.find((m) => chebyshevDistance(player.position, m.position) <= 1);
-          if (monster) {
-            damageMonster(state, player, monster, dmg, dmgType, content, events, cardDef.name);
-          }
-        }
-      }
-      break;
-    }
-    case 'heal': {
-      const range = (eff.range as number) ?? 1;
-      const target = intent.targetPlayerId ? state.players[intent.targetPlayerId] : player;
-      if (!target || target.eliminated || chebyshevDistance(player.position, target.position) > range) {
-        return { ok: false, error: 'Target ally out of range for Mend.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      healPlayer(state, player, target, (eff.amount as number) ?? 2, content, events, cardDef.name);
-      break;
-    }
-    case 'heal_self': {
-      player.arcs -= cardDef.arcCost;
-      healPlayer(state, player, player, (eff.amount as number) ?? 2, content, events, cardDef.name);
-      break;
-    }
-    case 'heal_tile_allies': {
-      player.arcs -= cardDef.arcCost;
-      for (const ally of getLivingPlayers(state)) {
-        if (sameCoord(ally.position, player.position)) {
-          healPlayer(state, player, ally, (eff.amount as number) ?? 1, content, events, cardDef.name);
-        }
-      }
-      break;
-    }
-    case 'place_barrier': {
-      const target = intent.target;
-      if (!target || !isAdjacent(player.position, target)) {
-        return { ok: false, error: 'Barrier requires an adjacent tile.', events };
-      }
-      const tile = state.tiles[coordKey(target)];
-      if (!tile || !tile.explored || tile.isCliff || tile.isWall) {
-        return { ok: false, error: 'Invalid tile for barrier.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      tile.barrier = {
-        id: nextId(state, 'bar'),
-        roundsRemaining: (eff.durationRounds as number) ?? 2,
-        ownerId: player.id
-      };
-      break;
-    }
-    case 'place_building': {
-      const target = intent.target;
-      const buildingId = eff.buildingId as string;
-      const bDef = content.buildings.get(buildingId);
-      if (!bDef || !target || !isAdjacent(player.position, target)) {
-        return { ok: false, error: 'Invalid adjacent tile for Thornwall.', events };
-      }
-      const tile = state.tiles[coordKey(target)];
-      if (!tile || !tile.explored || tile.isCliff || tile.isWall || tile.building) {
-        return { ok: false, error: 'Tile cannot accept building.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      tile.building = {
-        id: nextId(state, 'bld'),
-        buildingId: bDef.id,
-        stage: 1,
-        health: bDef.maxHealth,
-        maxHealth: bDef.maxHealth,
-        ownerId: player.id
-      };
-      player.stats.buildingsBuilt += 1;
-      break;
-    }
-    case 'reveal_dangerous': {
-      player.arcs -= cardDef.arcCost;
-      const revealed = revealDangerousTilesInRange(state, player.position, (eff.range as number) ?? 2);
-      pushLog(state, events, 'danger_revealed', `${player.name}'s Torchlight revealed ${revealed} dangerous tile(s).`, {
-        actorId: player.id
-      });
-      break;
-    }
-    case 'swap_unexplored_tiles': {
-      if (!intent.target || !intent.target2) {
-        return { ok: false, error: 'Reroute requires two unexplored tile coordinates.', events };
-      }
-      const t1 = state.tiles[coordKey(intent.target)];
-      const t2 = state.tiles[coordKey(intent.target2)];
-      if (!t1 || !t2 || t1.explored || t2.explored) {
-        return { ok: false, error: 'Both tiles must be unexplored for Reroute.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      // Swap terrain attributes while preserving coords/keys
-      const temp = {
-        biome: t1.biome,
-        isCliff: t1.isCliff,
-        isWall: t1.isWall,
-        isDangerous: t1.isDangerous,
-        hasCrystal: t1.hasCrystal,
-        locationId: t1.locationId
-      };
-      t1.biome = t2.biome;
-      t1.isCliff = t2.isCliff;
-      t1.isWall = t2.isWall;
-      t1.isDangerous = t2.isDangerous;
-      t1.hasCrystal = t2.hasCrystal;
-      t1.locationId = t2.locationId;
-      t2.biome = temp.biome;
-      t2.isCliff = temp.isCliff;
-      t2.isWall = temp.isWall;
-      t2.isDangerous = temp.isDangerous;
-      t2.hasCrystal = temp.hasCrystal;
-      t2.locationId = temp.locationId;
-      break;
-    }
-    case 'sacrifice_for_magic': {
-      const hpCost = (eff.healthCost as number) ?? 2;
-      if (player.health <= hpCost) {
-        return { ok: false, error: 'Not enough health to survive Grave Pact.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      damagePlayer(state, player, hpCost, 'arcane', content, events, 'Grave Pact');
-      addMagic(player, (eff.magicGain as number) ?? 2);
-      break;
-    }
-    case 'gain_magic': {
-      player.arcs -= cardDef.arcCost;
-      addMagic(player, (eff.amount as number) ?? 2);
-      break;
-    }
-    case 'stealth_self': {
-      player.arcs -= cardDef.arcCost;
-      player.stealthRounds = Math.max(player.stealthRounds, (eff.durationRounds as number) ?? 1);
-      if (eff.speedBonus) {
-        player.speedModifier += Number(eff.speedBonus);
-        pushLog(state, events, 'speed_changed', `${player.name} gained +${eff.speedBonus} Speed.`, {
-          actorId: player.id,
-          data: { delta: Number(eff.speedBonus), reason: cardDef.name, newSpeed: getEffectiveSpeed(player, content), pos: { ...player.position } }
-        });
-      }
-      break;
-    }
-    case 'bonus_item_slot': {
-      player.arcs -= cardDef.arcCost;
-      player.bonusItemSlots += (eff.amount as number) ?? 1;
-      break;
-    }
-    case 'stun_monster': {
-      const monster = state.monsters.find((m) => m.id === intent.targetMonsterId);
-      if (!monster || chebyshevDistance(player.position, monster.position) > ((eff.range as number) ?? 2)) {
-        return { ok: false, error: 'Target monster out of range for Feint.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      monster.stunnedRounds = Math.max(monster.stunnedRounds, (eff.durationRounds as number) ?? 1);
-      break;
-    }
-    case 'root_monster': {
-      const monster = state.monsters.find((m) => m.id === intent.targetMonsterId);
-      if (!monster || chebyshevDistance(player.position, monster.position) > ((eff.range as number) ?? 2)) {
-        return { ok: false, error: 'Target monster out of range for Snare Trap.', events };
-      }
-      player.arcs -= cardDef.arcCost;
-      monster.rootedRounds = Math.max(monster.rootedRounds, (eff.durationRounds as number) ?? 2);
-      break;
-    }
-    default:
-      return { ok: false, error: `Unknown card effect: ${String(eff.kind)}`, events };
+
+  // Passive earned cards cycled from hand draw 1 replacement card (their passive is active while owned)
+  if (cardDef.category === 'earned' && eff.passive) {
+    drawCardsInternal(next, active, 1, content, events);
+    return { ok: true, state: next, events };
   }
 
-  consumeGeneralAction(player, actionBucket, genCheck.usesBladeDance);
-  player.usedCardThisTurn = true;
-  player.stats.cardsPlayed += 1;
-  resolveCardDisposal(state, player, cardInst, events);
-  pushLog(state, events, 'card_played', `${player.name} played ${cardDef.name}.`, {
-    actorId: player.id,
-    data: { cardId: cardDef.id, reusable: cardInst.reusable }
-  });
-  checkCharacterUnlock(state, player, content, events);
-  return { ok: true, events };
+  if (eff.aoeAdjacent && eff.damage) {
+    for (const enemyTarget of aoeEnemyTargets) {
+      if (next.status !== 'active') break;
+      dealDamageToEnemyTarget(next, active, enemyTarget, eff.damage, cardDef.name, events);
+    }
+  } else if (eff.damage && target) {
+    const hits = eff.hits ?? 1;
+    const heavyBonus =
+      cardDef.id === 'heavy_strike' ? getRelicPassiveBonus(active, 'heavy_strike_bonus_damage', content) : 0;
+    const bowMarkBonus = eff.isBowShot && active.nextBowShotBonusDamage > 0 ? active.nextBowShotBonusDamage : 0;
+    if (bowMarkBonus > 0) {
+      active.nextBowShotBonusDamage = 0;
+    }
+    const perHitDamage = eff.damage + heavyBonus + bowMarkBonus;
+
+    for (let h = 0; h < hits; h++) {
+      if (next.status !== 'active') break;
+      if (target.monsterId && !next.monsters.some((m) => m.id === target.monsterId)) break;
+      dealDamageToEnemyTarget(next, active, target, perHitDamage, cardDef.name, events);
+    }
+
+    if (eff.knockback && next.status === 'active') {
+      tryPushEnemyBack(next, active.position, target, content, events);
+    }
+  }
+
+  if (eff.slowTargetNextTurn && target) {
+    if (target.targetBeast && next.beast.awakened && next.beast.health > 0) {
+      next.beast.slowedNextTurn += eff.slowTargetNextTurn;
+    } else if (target.monsterId) {
+      const mon = next.monsters.find((m) => m.id === target.monsterId);
+      if (mon) mon.slowedNextTurn += eff.slowTargetNextTurn;
+    }
+  }
+
+  if (eff.nextBowShotBonusDamage) {
+    active.nextBowShotBonusDamage += eff.nextBowShotBonusDamage;
+  }
+
+  if (eff.shield) {
+    const cloakBonus = cardDef.id === 'shield' ? getRelicPassiveBonus(active, 'shield_bonus', content) : 0;
+    active.shield = Math.max(active.shield, eff.shield + cloakBonus);
+  }
+
+  if (eff.pushImmune) {
+    active.pushImmuneThisTurn = true;
+  }
+
+  if (eff.heal && healTargetExplorer) {
+    if (healTargetExplorer.knockedOut) {
+      if (eff.canRevive) {
+        healTargetExplorer.knockedOut = false;
+        healTargetExplorer.health = content.config.reviveHealth;
+        next.stats.revives += 1;
+        emitEvent(
+          next,
+          events,
+          'explorer_revived',
+          `${active.name} revived ${healTargetExplorer.name} to ${content.config.reviveHealth} Health!`,
+          { actorId: active.id, data: { targetExplorerId: healTargetExplorer.id, health: healTargetExplorer.health } }
+        );
+      }
+    } else {
+      const pouchBonus = cardDef.id === 'heal' ? getRelicPassiveBonus(active, 'heal_bonus', content) : 0;
+      healExplorerHealth(healTargetExplorer, eff.heal + pouchBonus);
+    }
+  }
+
+  if (eff.speedBonus) {
+    active.tempSpeedBonusThisTurn += eff.speedBonus;
+    active.speedRemaining += eff.speedBonus;
+  }
+
+  if (eff.draw) {
+    drawCardsInternal(next, active, eff.draw, content, events);
+  }
+
+  if (eff.buildMonument && monumentCoord) {
+    const t = next.tiles[coordKey(monumentCoord)];
+    const monument: MonumentState = {
+      id: allocId(next, 'monument'),
+      ownerId: active.id,
+      ownerName: active.name,
+      accentColor: active.accentColor,
+      position: { ...monumentCoord }
+    };
+    t.monument = monument;
+    next.stats.monumentsBuilt += 1;
+    emitEvent(next, events, 'monument_built', `${active.name} built a Monument!`, {
+      actorId: active.id,
+      data: { monumentId: monument.id, coord: { ...monumentCoord } }
+    });
+  }
+
+  return { ok: true, state: next, events };
 }
 
-function handleUseItem(
+/** One free Basic Strike per turn (1 damage to an adjacent monster or the Beast; no card or Arcs needed). */
+export function basicStrike(
   state: GameState,
-  player: PlayerState,
-  intent: Extract<PlayerIntent, { type: 'use_item' }>,
-  content: ContentBundle,
-  events: GameLogEntry[]
+  explorerId: string,
+  target: ActionTarget,
+  content: ContentBundle = loadContent()
 ): ActionResult {
-  const inst = player.items.find((i) => i.instanceId === intent.itemInstanceId);
-  if (!inst) return { ok: false, error: 'Item not found in inventory.', events };
-  const def = content.items.get(inst.itemId);
-  if (!def) return { ok: false, error: 'Unknown item.', events };
-
-  if (def.usesPerRound && inst.usedThisRound) {
-    return { ok: false, error: `${def.name} can only be used once per round.`, events };
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
+  }
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) {
+    return { ok: false, state: next, events, error: 'It is not this explorer\'s turn.' };
+  }
+  if (active.knockedOut) {
+    return { ok: false, state: next, events, error: 'Knocked-out explorers cannot strike.' };
+  }
+  if (active.usedBasicStrikeThisTurn) {
+    return { ok: false, state: next, events, error: 'Basic Strike has already been used this turn.' };
   }
 
-  const eff = def.effect;
-  switch (eff.kind) {
-    case 'heal_self':
-      healPlayer(state, player, player, (eff.amount as number) ?? 1, content, events, def.name);
-      break;
-    case 'gain_arcs_and_speed': {
-      const aGain = Number(eff.arcs ?? 2);
-      const sGain = Number(eff.speed ?? 1);
-      addArcs(state, player, aGain, events, def.name);
-      if (sGain !== 0) {
-        player.speedModifier += sGain;
-        pushLog(state, events, 'speed_changed', `${player.name} used ${def.name} (+${sGain} Speed).`, {
-          actorId: player.id,
-          data: { delta: sGain, reason: def.name, newSpeed: getEffectiveSpeed(player, content), pos: { ...player.position } }
+  const pseudoCard: CardDef = {
+    id: 'basic_strike',
+    name: 'Basic Strike',
+    category: 'reusable',
+    reusable: true,
+    arcCost: 0,
+    targeting: 'adjacent_enemy',
+    range: content.config.basicStrikeRange,
+    effect: { damage: content.config.basicStrikeDamage },
+    description: ''
+  };
+  const check = isValidEnemyTarget(next, active, pseudoCard, target, content);
+  if (!check.ok) return { ok: false, state: next, events, error: check.error };
+
+  active.usedBasicStrikeThisTurn = true;
+  emitEvent(next, events, 'basic_strike', `${active.name} used Basic Strike.`, { actorId: active.id });
+  dealDamageToEnemyTarget(next, active, target, content.config.basicStrikeDamage, 'Basic Strike', events);
+
+  return { ok: true, state: next, events };
+}
+
+/** Returns all legal targets for a card in hand. */
+export function getValidCardTargets(
+  state: GameState,
+  explorerId: string,
+  cardId: string,
+  content: ContentBundle = loadContent()
+): ActionTarget[] {
+  const explorer = state.explorers.find((e) => e.id === explorerId);
+  const cardDef = content.cards.get(cardId);
+  if (!explorer || explorer.knockedOut || !cardDef) return [];
+
+  if (cardDef.targeting === 'self') return [{}];
+  if (cardDef.targeting === 'all_adjacent_enemies') {
+    const hasAdjBeast =
+      state.beast.awakened &&
+      state.beast.health > 0 &&
+      manhattanDistance(explorer.position, state.beast.position) <= cardDef.range;
+    const hasAdjMon = state.monsters.some((m) => manhattanDistance(explorer.position, m.position) <= cardDef.range);
+    return hasAdjBeast || hasAdjMon ? [{}] : [];
+  }
+  if (cardDef.targeting === 'adjacent_enemy' || cardDef.targeting === 'line_enemy') {
+    const out: ActionTarget[] = [];
+    if (state.beast.awakened && state.beast.health > 0) {
+      if (isValidEnemyTarget(state, explorer, cardDef, { targetBeast: true }, content).ok) {
+        out.push({ targetBeast: true });
+      }
+    }
+    for (const m of state.monsters) {
+      if (isValidEnemyTarget(state, explorer, cardDef, { monsterId: m.id }, content).ok) {
+        out.push({ monsterId: m.id });
+      }
+    }
+    return out;
+  }
+  if (cardDef.targeting === 'self_or_adjacent_ally' || cardDef.targeting === 'adjacent_ally') {
+    return state.explorers
+      .filter((ally) => {
+        if (cardDef.targeting === 'adjacent_ally' && ally.id === explorer.id) return false;
+        return manhattanDistance(explorer.position, ally.position) <= cardDef.range;
+      })
+      .map((ally) => ({ explorerId: ally.id }));
+  }
+  if (cardDef.targeting === 'adjacent_tile' && cardDef.effect.buildMonument) {
+    return getCardinalNeighbors(explorer.position, state.width, state.height)
+      .filter((c) => canBuildMonument(state, explorer, c, content).ok)
+      .map((c) => ({ coord: c }));
+  }
+  return [];
+}
+
+function stepEntityToward(
+  state: GameState,
+  from: Coord,
+  goal: Coord,
+  content: ContentBundle,
+  forbidTile: (c: Coord) => boolean
+): Coord | null {
+  if (manhattanDistance(from, goal) <= 1) return null;
+  const visited = new Set<string>([coordKey(from)]);
+  const queue: Array<{ coord: Coord; firstStep: Coord | null }> = [{ coord: from, firstStep: null }];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.firstStep && manhattanDistance(cur.coord, goal) <= 1) {
+      return cur.firstStep;
+    }
+    const curTile = state.tiles[coordKey(cur.coord)];
+    if (!curTile) continue;
+
+    const neighbors = getCardinalNeighbors(cur.coord, state.width, state.height).sort(
+      (a, b) => manhattanDistance(a, goal) - manhattanDistance(b, goal) || a.x - b.x || a.y - b.y
+    );
+    for (const n of neighbors) {
+      const nk = coordKey(n);
+      if (visited.has(nk) || forbidTile(n)) continue;
+      const nextTile = state.tiles[nk];
+      if (!nextTile) continue;
+      if (!canStepBetweenTiles(curTile, nextTile, content).ok) continue;
+      visited.add(nk);
+      queue.push({ coord: n, firstStep: cur.firstStep ?? n });
+    }
+  }
+  return null;
+}
+
+/** Pure function running all monsters' phase (move 1 toward nearest explorer within 4, attack adjacent). */
+export function runMonstersTurn(state: GameState, content: ContentBundle = loadContent()): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  runMonstersTurnInternal(next, content, events);
+  return { ok: true, state: next, events };
+}
+
+function runMonstersTurnInternal(state: GameState, content: ContentBundle, events: GameEvent[]): void {
+  if (state.status !== 'active') return;
+
+  for (const monster of state.monsters) {
+    const living = getLivingExplorers(state);
+    if (living.length === 0) break;
+
+    const nearest = [...living].sort(
+      (a, b) =>
+        manhattanDistance(monster.position, a.position) - manhattanDistance(monster.position, b.position) ||
+        a.id.localeCompare(b.id)
+    )[0];
+    const dist = manhattanDistance(monster.position, nearest.position);
+    if (dist > content.config.monsterAggroRange) continue;
+
+    const stepsAllowed = Math.max(0, content.config.monsterMoveSteps - monster.slowedNextTurn);
+    monster.slowedNextTurn = 0;
+
+    if (dist > 1 && stepsAllowed > 0) {
+      for (let step = 0; step < stepsAllowed; step++) {
+        if (manhattanDistance(monster.position, nearest.position) <= 1) break;
+        const stepTo = stepEntityToward(state, monster.position, nearest.position, content, (c) => {
+          const otherMonster = state.monsters.some((m) => m.id !== monster.id && sameCoord(m.position, c));
+          const onBeast = state.beast.awakened && state.beast.health > 0 && sameCoord(state.beast.position, c);
+          return otherMonster || onBeast;
         });
-      }
-      break;
-    }
-    case 'cleanse_and_heal':
-      player.rootedTurns = 0;
-      player.frozenTurns = 0;
-      player.skipNextTurn = false;
-      healPlayer(state, player, player, (eff.amount as number) ?? 2, content, events, def.name);
-      break;
-    case 'gain_magic':
-      addMagic(player, (eff.amount as number) ?? 1);
-      pushLog(state, events, 'item_used', `${player.name} used ${def.name} to restore magic.`, {
-        actorId: player.id,
-        data: { itemId: def.id }
-      });
-      break;
-    case 'stealth_self':
-      player.stealthRounds = Math.max(player.stealthRounds, (eff.durationRounds as number) ?? 1);
-      pushLog(state, events, 'item_used', `${player.name} used ${def.name} and vanished from monster sight.`, {
-        actorId: player.id
-      });
-      break;
-    case 'cleanse_self':
-      player.rootedTurns = 0;
-      player.frozenTurns = 0;
-      player.skipNextTurn = false;
-      pushLog(state, events, 'item_used', `${player.name} used ${def.name} to clear negative effects.`, {
-        actorId: player.id
-      });
-      break;
-    case 'attack_and_buff': {
-      const range = (eff.range as number) ?? 1;
-      const dmg = (eff.amount as number) ?? 2;
-      const dmgType = (eff.damageType as DamageType) ?? 'fire';
-      if (intent.targetBoss && state.boss.spawned && state.boss.position && chebyshevDistance(player.position, state.boss.position) <= range) {
-        damageBoss(state, player, dmg, dmgType, content, events, def.name);
-      } else {
-        const m = state.monsters.find((mob) => mob.id === intent.targetMonsterId);
-        if (!m || chebyshevDistance(player.position, m.position) > range) {
-          return { ok: false, error: 'Target out of range for Ember Brand.', events };
+        if (stepTo) {
+          monster.position = stepTo;
+          emitEvent(state, events, 'monster_moved', `${monster.name} moved closer to ${nearest.name}.`, {
+            actorId: monster.id,
+            data: { to: { ...stepTo } }
+          });
         }
-        damageMonster(state, player, m, dmg, dmgType, content, events, def.name);
       }
-      player.nextAttackTypeOverride = (eff.nextAttackType as DamageType) ?? 'fire';
-      break;
     }
-    case 'weapon':
-      return handleAttack(
+
+    const adjTarget = getLivingExplorers(state)
+      .filter((e) => manhattanDistance(monster.position, e.position) <= 1)
+      .sort(
+        (a, b) =>
+          manhattanDistance(monster.position, a.position) - manhattanDistance(monster.position, b.position) ||
+          a.health - b.health
+      )[0];
+
+    if (adjTarget) {
+      const dealt = applyDamageToExplorer(
         state,
-        player,
-        {
-          type: 'attack',
-          playerId: player.id,
-          targetMonsterId: intent.targetMonsterId,
-          targetBoss: intent.targetBoss,
-          targetPlayerId: intent.targetPlayerId,
-          itemInstanceId: inst.instanceId
-        },
-        content,
+        adjTarget,
+        monster.attack,
+        { ignoresShield: false, source: monster.name },
         events
       );
-    default:
-      return { ok: false, error: `${def.name} is a passive item.`, events };
-  }
+      emitEvent(state, events, 'monster_attack', `${monster.name} attacked ${adjTarget.name} for ${dealt} damage.`, {
+        actorId: monster.id,
+        data: { targetExplorerId: adjTarget.id, damage: dealt }
+      });
 
-  inst.usedThisRound = true;
-  player.stats.itemsUsed += 1;
-  if (inst.usesRemaining !== null) {
-    inst.usesRemaining -= 1;
-    if (inst.usesRemaining <= 0) {
-      player.items = player.items.filter((i) => i.instanceId !== inst.instanceId);
+      const def = content.monsters.get(monster.defId);
+      if (!adjTarget.knockedOut && def?.onHitEffect) {
+        if (def.onHitEffect.kind === 'slow' || def.onHitEffect.kind === 'web') {
+          adjTarget.speedPenaltyNextTurn += def.onHitEffect.amount;
+        } else if (def.onHitEffect.kind === 'poison') {
+          adjTarget.poisonRounds = Math.max(adjTarget.poisonRounds, def.onHitEffect.durationRounds);
+        }
+      }
+
+      if (state.status !== 'active') return;
     }
   }
-  return { ok: true, events };
 }
 
-function handleCastSpell(
-  state: GameState,
-  player: PlayerState,
-  intent: Extract<PlayerIntent, { type: 'cast_spell' }>,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  if (!player.isWizard) {
-    return { ok: false, error: 'Only a player who unlocked the Wizard role can cast spells.', events };
+/** Pure function running the Beast's end-of-round phase (move 1, attack adjacent for 6, Roar at <= 20 HP). */
+export function runBeastTurn(state: GameState, content: ContentBundle = loadContent()): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  runBeastTurnInternal(next, content, events);
+  return { ok: true, state: next, events };
+}
+
+function runBeastTurnInternal(state: GameState, content: ContentBundle, events: GameEvent[]): void {
+  if (state.status !== 'active') return;
+  if (!state.beast.awakened || state.beast.health <= 0) return;
+
+  const living = getLivingExplorers(state);
+  if (living.length === 0) return;
+
+  const nearest = [...living].sort(
+    (a, b) =>
+      manhattanDistance(state.beast.position, a.position) - manhattanDistance(state.beast.position, b.position) ||
+      a.id.localeCompare(b.id)
+  )[0];
+
+  const beastSteps = Math.max(0, content.beast.moveSteps - state.beast.slowedNextTurn);
+  state.beast.slowedNextTurn = 0;
+
+  if (manhattanDistance(state.beast.position, nearest.position) > 1 && beastSteps > 0) {
+    for (let step = 0; step < beastSteps; step++) {
+      if (manhattanDistance(state.beast.position, nearest.position) <= 1) break;
+      const stepTo = stepEntityToward(state, state.beast.position, nearest.position, content, (c) =>
+        state.monsters.some((m) => sameCoord(m.position, c))
+      );
+      if (stepTo) {
+        state.beast.position = stepTo;
+        emitEvent(state, events, 'beast_moved', `${state.beast.name} stalked closer to ${nearest.name}.`, {
+          actorId: state.beast.id,
+          data: { to: { ...stepTo } }
+        });
+      }
+    }
   }
-  const spell = content.spells.get(intent.spellId);
-  if (!spell) return { ok: false, error: `Unknown spell: ${intent.spellId}`, events };
 
-  const spellCardInHand = player.hand.find((c) => c.cardId === spell.cardId);
-  if (!spellCardInHand) {
-    return { ok: false, error: `You must hold the ${spell.name} spell card in hand to cast it.`, events };
-  }
+  const adjTarget = getLivingExplorers(state)
+    .filter((e) => manhattanDistance(state.beast.position, e.position) <= 1)
+    .sort(
+      (a, b) =>
+        manhattanDistance(state.beast.position, a.position) - manhattanDistance(state.beast.position, b.position) ||
+        a.health - b.health
+    )[0];
 
-  const genCheck = canUseGeneralAction(player, 'attack', true, content);
-  if (!genCheck.ok) return { ok: false, error: genCheck.reason, events };
-
-  // Priority 0: Spells cost Arcs only (Magic removed)
-  if (player.arcs < spell.cost.arcs) {
-    return {
-      ok: false,
-      error: `${spell.name} requires ${spell.cost.arcs} arcs.`,
+  if (adjTarget) {
+    const dealt = applyDamageToExplorer(
+      state,
+      adjTarget,
+      state.beast.attack,
+      { ignoresShield: false, source: state.beast.name },
       events
-    };
+    );
+    emitEvent(state, events, 'beast_attack', `${state.beast.name} struck ${adjTarget.name} for ${dealt} damage!`, {
+      actorId: state.beast.id,
+      data: { targetExplorerId: adjTarget.id, damage: dealt }
+    });
+    if (state.status !== 'active') return;
   }
 
-  const kind = String(spell.effect.kind);
-  switch (kind) {
-    case 'damage': {
-      if (intent.targetBoss) {
-        if (!state.boss.spawned || !state.boss.position || chebyshevDistance(player.position, state.boss.position) > spell.range) {
-          return { ok: false, error: 'Boss out of spell range.', events };
-        }
-        player.magic -= spell.cost.magic;
-        player.arcs -= spell.cost.arcs;
-        damageBoss(state, player, spell.amount, spell.damageType, content, events, spell.name);
-      } else {
-        const m = state.monsters.find((mob) => mob.id === intent.targetMonsterId);
-        if (!m || chebyshevDistance(player.position, m.position) > spell.range) {
-          return { ok: false, error: 'Monster out of spell range.', events };
-        }
-        player.magic -= spell.cost.magic;
-        player.arcs -= spell.cost.arcs;
-        damageMonster(state, player, m, spell.amount, spell.damageType, content, events, spell.name);
-      }
-      break;
-    }
-    case 'buff_defense': {
-      const ally = intent.targetPlayerId ? state.players[intent.targetPlayerId] : player;
-      if (!ally || ally.eliminated || chebyshevDistance(player.position, ally.position) > spell.range) {
-        return { ok: false, error: 'Ally out of range for Frostward.', events };
-      }
-      player.magic -= spell.cost.magic;
-      player.arcs -= spell.cost.arcs;
-      ally.defenseBonus += spell.amount;
-      ally.defenseBonusRounds = Math.max(ally.defenseBonusRounds, (spell.effect.durationRounds as number) ?? 1);
-      break;
-    }
-    case 'heal_ally': {
-      const ally = intent.targetPlayerId ? state.players[intent.targetPlayerId] : player;
-      if (!ally || ally.eliminated || chebyshevDistance(player.position, ally.position) > spell.range) {
-        return { ok: false, error: 'Ally out of range for Mending Light.', events };
-      }
-      player.magic -= spell.cost.magic;
-      player.arcs -= spell.cost.arcs;
-      healPlayer(state, player, ally, spell.amount, content, events, spell.name);
-      break;
-    }
-    case 'root_monster': {
-      const m = state.monsters.find((mob) => mob.id === intent.targetMonsterId);
-      if (!m || chebyshevDistance(player.position, m.position) > spell.range) {
-        return { ok: false, error: 'Monster out of range for Vine Snare.', events };
-      }
-      player.magic -= spell.cost.magic;
-      player.arcs -= spell.cost.arcs;
-      m.rootedRounds = Math.max(m.rootedRounds, (spell.effect.durationRounds as number) ?? 2);
-      break;
-    }
-    case 'redirect_attack': {
-      const ally = intent.targetPlayerId ? state.players[intent.targetPlayerId] : player;
-      const m = state.monsters.find((mob) => mob.id === intent.targetMonsterId);
-      if (!ally || ally.eliminated || !m || chebyshevDistance(player.position, ally.position) > spell.range) {
-        return { ok: false, error: 'Mirror Veil requires an ally in range and a target monster.', events };
-      }
-      player.magic -= spell.cost.magic;
-      player.arcs -= spell.cost.arcs;
-      ally.mirrorVeilTargetMonsterId = m.id;
-      break;
-    }
-    case 'aoe_damage': {
-      player.magic -= spell.cost.magic;
-      player.arcs -= spell.cost.arcs;
-      for (const m of [...state.monsters]) {
-        if (chebyshevDistance(player.position, m.position) <= spell.range) {
-          damageMonster(state, player, m, spell.amount, spell.damageType, content, events, spell.name);
-        }
-      }
-      if (state.boss.spawned && state.boss.position && chebyshevDistance(player.position, state.boss.position) <= spell.range) {
-        damageBoss(state, player, spell.amount, spell.damageType, content, events, spell.name);
-      }
-      break;
-    }
-    case 'pull_monster': {
-      const m = state.monsters.find((mob) => mob.id === intent.targetMonsterId);
-      if (!m || chebyshevDistance(player.position, m.position) > spell.range) {
-        return { ok: false, error: 'Monster out of range for Hollow Call.', events };
-      }
-      player.magic -= spell.cost.magic;
-      player.arcs -= spell.cost.arcs;
-      const dx = Math.sign(player.position.x - m.position.x);
-      const dy = Math.sign(player.position.y - m.position.y);
-      const pulled = { x: m.position.x + dx, y: m.position.y + dy };
-      const tile = state.tiles[coordKey(pulled)];
-      if (tile && tile.explored && !tile.isCliff && !tile.isWall) {
-        m.position = pulled;
-      }
-      break;
-    }
-  }
-
-  consumeGeneralAction(player, 'attack', genCheck.usesBladeDance);
-  player.usedCardThisTurn = true;
-  player.stats.cardsPlayed += 1;
-  resolveCardDisposal(state, player, spellCardInHand, events);
-  pushLog(state, events, 'spell_cast', `${player.name} cast ${spell.name}!`, {
-    actorId: player.id,
-    data: { spellId: spell.id }
-  });
-  return { ok: true, events };
-}
-
-function handleHarvestCrystal(
-  state: GameState,
-  player: PlayerState,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const tile = state.tiles[coordKey(player.position)];
-  if (!tile || !tile.hasCrystal || tile.crystalHarvested) {
-    return { ok: false, error: 'No unharvested crystal on your current tile.', events };
-  }
-  tile.crystalHarvested = true;
-  addArcs(state, player, content.config.map.crystalHarvestArcs, events, 'Crystal Harvest');
-  return { ok: true, events };
-}
-
-function handleVisitLocation(
-  state: GameState,
-  player: PlayerState,
-  marketBuyId: string | undefined,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const tile = state.tiles[coordKey(player.position)];
-  if (!tile || !tile.locationId) {
-    return { ok: false, error: 'No location on your current tile.', events };
-  }
-  const loc = content.locations.get(tile.locationId);
-  if (!loc) return { ok: false, error: 'Unknown location.', events };
-
-  switch (loc.id) {
-    case 'healing_shrine': {
-      const contestedByBoss =
-        state.boss.spawned && state.boss.position && sameCoord(state.boss.position, player.position);
-      const contestedByMonster = state.monsters.some((m) => sameCoord(m.position, player.position));
-      if (contestedByBoss || contestedByMonster) {
-        return { ok: false, error: 'Cannot use the Healing Shrine while a monster or the Boss occupies this tile.', events };
-      }
-      if (tile.locationVisitedThisRoundBy.includes(player.id)) {
-        return { ok: false, error: 'You already used this Healing Shrine this round.', events };
-      }
-      tile.locationVisitedThisRoundBy.push(player.id);
-      healPlayer(state, player, player, (loc.effect.amount as number) ?? 3, content, events, 'Healing Shrine');
-      return { ok: true, events };
-    }
-    case 'crystal_mine': {
-      if (tile.locationVisitedThisRoundBy.includes(player.id)) {
-        return { ok: false, error: 'You already harvested the Crystal Mine this round.', events };
-      }
-      tile.locationVisitedThisRoundBy.push(player.id);
-      addArcs(state, player, (loc.effect.arcs as number) ?? 2, events, 'Crystal Mine');
-      const mGain = addMagic(player, (loc.effect.magic as number) ?? 1);
-      pushLog(state, events, 'location_visited', `${player.name} mined +${mGain} magic at the Crystal Mine.`, {
-        actorId: player.id
-      });
-      return { ok: true, events };
-    }
-    case 'watchtower': {
-      if (tile.locationVisitedThisRoundBy.includes(player.id)) {
-        return { ok: false, error: 'You already used this Watchtower this round.', events };
-      }
-      tile.locationVisitedThisRoundBy.push(player.id);
-      const count = (loc.effect.count as number) ?? 2;
-      const unexplored = Object.values(state.tiles)
-        .filter((t) => !t.explored)
-        .sort((a, b) => chebyshevDistance(tile, a) - chebyshevDistance(tile, b))
-        .slice(0, count);
-      for (const u of unexplored) {
-        u.explored = true;
-        player.stats.tilesExplored += 1;
-      }
-      pushLog(state, events, 'location_visited', `${player.name} used the Watchtower and revealed ${unexplored.length} tile(s).`, {
-        actorId: player.id
-      });
-      checkCharacterUnlock(state, player, content, events);
-      return { ok: true, events };
-    }
-    case 'scriptorium': {
-      player.visitedScriptorium = true;
-      const unlocked = checkWizardUnlock(state, player, content, events);
-      if (!unlocked) {
-        pushLog(state, events, 'location_visited', `${player.name} visited the Scriptorium (needs Arcane Tome to unlock Wizard).`, {
-          actorId: player.id
-        });
-      }
-      return { ok: true, events };
-    }
-    case 'market': {
-      if (!player.marketOpenThisTurn) {
-        return { ok: false, error: 'Play the Market Visit card to open the Market stalls.', events };
-      }
-      if (!marketBuyId) {
-        return { ok: false, error: 'Specify a market item id to purchase.', events };
-      }
-      const stockIdx = state.marketStock.findIndex((s) => s.id === marketBuyId);
-      if (stockIdx < 0) return { ok: false, error: 'Market listing not found.', events };
-      const listing = state.marketStock[stockIdx];
-      if (player.arcs < listing.price) {
-        return { ok: false, error: `Not enough arcs (needs ${listing.price}).`, events };
-      }
-      player.arcs -= listing.price;
-      state.marketStock.splice(stockIdx, 1);
-      if (listing.kind === 'item') {
-        grantItemToPlayer(state, player, listing.refId, content, events, 'Market');
-      } else if (listing.kind === 'spell') {
-        const sp = content.spells.get(listing.refId);
-        if (sp) {
-          player.isWizard = true;
-          const inst: CardInstance = {
-            instanceId: nextId(state, 'card'),
-            cardId: sp.cardId,
-            kind: 'spell',
-            reusable: true
-          };
-          if (player.hand.length < getPlayerHandLimit(state, player, content)) {
-            player.hand.push(inst);
-          } else {
-            player.deck.push(inst);
-          }
-          pushLog(state, events, 'market_buy', `${player.name} acquired the ${sp.name} spell at the Market.`, {
-            actorId: player.id
-          });
-        }
-      } else if (listing.kind === 'event') {
-        const evDef = content.events.get(listing.refId);
-        if (evDef) {
-          addMagic(player, 1);
-          healPlayer(state, player, player, 1, content, events, evDef.name);
-          pushLog(state, events, 'market_buy', `${player.name} invoked ${evDef.name} at the Market.`, {
-            actorId: player.id
-          });
-        }
-      } else {
-        const cDef = content.cards.get(listing.refId);
-        if (cDef) {
-          const inst: CardInstance = {
-            instanceId: nextId(state, 'card'),
-            cardId: cDef.id,
-            kind: 'action',
-            reusable: cDef.reusable
-          };
-          if (player.hand.length < getPlayerHandLimit(state, player, content)) {
-            player.hand.push(inst);
-          } else {
-            player.deck.push(inst);
-          }
-          pushLog(state, events, 'market_buy', `${player.name} bought ${cDef.name} at the Market.`, {
-            actorId: player.id
-          });
-        }
-      }
-      return { ok: true, events };
-    }
-    default:
-      return { ok: false, error: 'Use Campsite actions at the Campsite.', events };
-  }
-}
-
-function handlePickupDroppedItem(
-  state: GameState,
-  player: PlayerState,
-  itemInstanceId: string,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const genCheck = canUseGeneralAction(player, 'draw', false, content);
-  if (!genCheck.ok) return { ok: false, error: genCheck.reason, events };
-
-  const tile = state.tiles[coordKey(player.position)];
-  if (!tile) return { ok: false, error: 'Invalid tile.', events };
-  const idx = tile.droppedItems.findIndex((i) => i.instanceId === itemInstanceId);
-  if (idx < 0) return { ok: false, error: 'Dropped item not found on your tile.', events };
-  if (player.items.length >= getPlayerItemLimit(player, content)) {
-    return { ok: false, error: 'Item carry limit reached.', events };
-  }
-  const dropped = tile.droppedItems.splice(idx, 1)[0];
-  player.items.push({
-    instanceId: dropped.instanceId,
-    itemId: dropped.itemId,
-    usesRemaining: dropped.usesRemaining,
-    usedThisRound: false
-  });
-  consumeGeneralAction(player, 'draw');
-  pushLog(state, events, 'item_picked_up', `${player.name} picked up ${dropped.itemId}.`, {
-    actorId: player.id
-  });
-  checkWizardUnlock(state, player, content, events);
-  return { ok: true, events };
-}
-
-function handleCampsiteUpgrade(
-  state: GameState,
-  player: PlayerState,
-  upgradeId: string,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  if (state.campsite.destroyed) {
-    return { ok: false, error: 'The Campsite has been destroyed.', events };
-  }
-  const tile = state.tiles[coordKey(player.position)];
-  if (!tile || tile.biome !== 'campsite') {
-    return { ok: false, error: 'Must be on the Campsite to purchase upgrades.', events };
-  }
-  const upDef = content.campsiteUpgrades.get(upgradeId);
-  if (!upDef) return { ok: false, error: `Unknown campsite upgrade: ${upgradeId}`, events };
-  if (state.campsite.upgrades.includes(upgradeId)) {
-    return { ok: false, error: `${upDef.name} is already built.`, events };
-  }
-
-  // Aldric's Ward of the Hearth unlock: campsite upgrades cost 1 fewer arc
-  let cost = upDef.cost.arcs;
-  const hasWardDiscount = getLivingPlayers(state).some((p) => {
-    const c = content.characters.get(p.characterId);
-    return p.unlockedAbility && c?.unlock.effect.kind === 'campsite_upgrade_discount';
-  });
-  if (hasWardDiscount) cost = Math.max(0, cost - 1);
-
-  if (player.arcs < cost) {
-    return { ok: false, error: `${upDef.name} costs ${cost} arcs.`, events };
-  }
-
-  player.arcs -= cost;
-  state.campsite.upgrades.push(upgradeId);
-  player.stats.buildingsBuilt += 1;
-  pushLog(state, events, 'campsite_upgraded', `${player.name} upgraded the Campsite with ${upDef.name}!`, {
-    actorId: player.id,
-    data: { upgradeId, cost }
-  });
-  return { ok: true, events };
-}
-
-function handleVaultStore(
-  state: GameState,
-  player: PlayerState,
-  itemInstanceId: string,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  if (!state.campsite.upgrades.includes('vault') || state.campsite.destroyed) {
-    return { ok: false, error: 'Campsite Vault upgrade is required.', events };
-  }
-  if (state.tiles[coordKey(player.position)]?.biome !== 'campsite') {
-    return { ok: false, error: 'Must be on the Campsite to use the Vault.', events };
-  }
-  const vaultCap = (content.campsiteUpgrades.get('vault')?.effect.capacity as number) ?? 6;
-  if (state.campsite.vaultItems.length >= vaultCap) {
-    return { ok: false, error: 'Campsite Vault is full.', events };
-  }
-  const idx = player.items.findIndex((i) => i.instanceId === itemInstanceId);
-  if (idx < 0) return { ok: false, error: 'Item not found in inventory.', events };
-  const [item] = player.items.splice(idx, 1);
-  state.campsite.vaultItems.push(item);
-  pushLog(state, events, 'vault_store', `${player.name} stored ${item.itemId} in the Campsite Vault.`, {
-    actorId: player.id
-  });
-  return { ok: true, events };
-}
-
-function handleVaultTake(
-  state: GameState,
-  player: PlayerState,
-  itemInstanceId: string,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  if (!state.campsite.upgrades.includes('vault') || state.campsite.destroyed) {
-    return { ok: false, error: 'Campsite Vault upgrade is required.', events };
-  }
-  if (state.tiles[coordKey(player.position)]?.biome !== 'campsite') {
-    return { ok: false, error: 'Must be on the Campsite to use the Vault.', events };
-  }
-  if (player.items.length >= getPlayerItemLimit(player, content)) {
-    return { ok: false, error: 'Item carry limit reached.', events };
-  }
-  const idx = state.campsite.vaultItems.findIndex((i) => i.instanceId === itemInstanceId);
-  if (idx < 0) return { ok: false, error: 'Item not found in Vault.', events };
-  const [item] = state.campsite.vaultItems.splice(idx, 1);
-  player.items.push(item);
-  pushLog(state, events, 'vault_take', `${player.name} took ${item.itemId} from the Campsite Vault.`, {
-    actorId: player.id
-  });
-  checkWizardUnlock(state, player, content, events);
-  return { ok: true, events };
-}
-
-function handleTradeOffer(
-  state: GameState,
-  fromPlayer: PlayerState,
-  intent: Extract<PlayerIntent, { type: 'trade_offer' }>,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const toPlayer = state.players[intent.toPlayerId];
-  if (!toPlayer || toPlayer.eliminated || toPlayer.id === fromPlayer.id) {
-    return { ok: false, error: 'Invalid trade recipient.', events };
-  }
-  // Section 9: Trading only allowed when both players are on the exact same tile
-  if (!isOnSameTile(fromPlayer, toPlayer)) {
-    return { ok: false, error: 'Players must be on the same tile to trade.', events };
-  }
-  const arcs = Math.max(0, intent.arcs ?? 0);
-  const cardIds = intent.cardInstanceIds ?? [];
-  if (arcs === 0 && cardIds.length === 0) {
-    return { ok: false, error: 'Trade offer must include arcs or cards.', events };
-  }
-  if (fromPlayer.arcs < arcs) {
-    return { ok: false, error: 'Not enough arcs for trade offer.', events };
-  }
-  for (const cid of cardIds) {
-    if (!fromPlayer.hand.some((c) => c.instanceId === cid)) {
-      return { ok: false, error: 'Offered card not in hand.', events };
-    }
-  }
-  const handLimit = getPlayerHandLimit(state, toPlayer, content);
-  if (toPlayer.hand.length + cardIds.length > handLimit) {
-    return { ok: false, error: `Recipient cannot exceed hand limit (${handLimit}).`, events };
-  }
-
-  const offer = {
-    id: nextId(state, 'trade'),
-    fromPlayerId: fromPlayer.id,
-    toPlayerId: toPlayer.id,
-    arcs,
-    cardInstanceIds: [...cardIds]
-  };
-  state.pendingTrades.push(offer);
-  pushLog(
-    state,
-    events,
-    'trade_offered',
-    `${fromPlayer.name} offered a trade to ${toPlayer.name} (${arcs} arcs, ${cardIds.length} card(s)).`,
-    { actorId: fromPlayer.id, data: { tradeId: offer.id, toPlayerId: toPlayer.id } }
-  );
-  return { ok: true, events };
-}
-
-function handleTradeResponse(
-  state: GameState,
-  intent: Extract<PlayerIntent, { type: 'trade_accept' | 'trade_decline' }>,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  const idx = state.pendingTrades.findIndex((t) => t.id === intent.tradeId);
-  if (idx < 0) return { ok: false, error: 'Trade offer not found.', events };
-  const offer = state.pendingTrades[idx];
-  if (offer.toPlayerId !== intent.playerId) {
-    return { ok: false, error: 'Only the trade recipient can respond to this offer.', events };
-  }
-  state.pendingTrades.splice(idx, 1);
-
-  if (intent.type === 'trade_decline') {
-    pushLog(state, events, 'trade_declined', `Trade ${offer.id} was declined.`, { actorId: intent.playerId });
-    return { ok: true, events };
-  }
-
-  const from = state.players[offer.fromPlayerId];
-  const to = state.players[offer.toPlayerId];
-  if (!from || !to || from.eliminated || to.eliminated || !isOnSameTile(from, to)) {
-    return { ok: false, error: 'Trade failed: players are no longer on the same tile.', events };
-  }
-  if (from.arcs < offer.arcs) {
-    return { ok: false, error: 'Trade failed: sender no longer has enough arcs.', events };
-  }
-  const handLimit = getPlayerHandLimit(state, to, content);
-  if (to.hand.length + offer.cardInstanceIds.length > handLimit) {
-    return { ok: false, error: 'Trade failed: recipient hand limit would be exceeded.', events };
-  }
-
-  from.arcs -= offer.arcs;
-  to.arcs += offer.arcs;
-  for (const cid of offer.cardInstanceIds) {
-    const cIdx = from.hand.findIndex((c) => c.instanceId === cid);
-    if (cIdx >= 0) {
-      const [card] = from.hand.splice(cIdx, 1);
-      to.hand.push(card);
-    }
-  }
-  pushLog(
-    state,
-    events,
-    'trade_completed',
-    `${from.name} and ${to.name} completed a trade (${offer.arcs} arcs, ${offer.cardInstanceIds.length} card(s)).`,
-    { actorId: to.id, data: { tradeId: offer.id } }
-  );
-  return { ok: true, events };
-}
-
-function handleTraitorAbility(
-  state: GameState,
-  player: PlayerState,
-  intent: Extract<PlayerIntent, { type: 'traitor_ability' }>,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  if (!player.isTraitor || !player.traitorAbilityId) {
-    return { ok: false, error: 'Only the traitor can use traitor abilities.', events };
-  }
-  const abDef = content.traitorAbilities.get(player.traitorAbilityId);
-  if (!abDef) return { ok: false, error: 'Traitor ability definition not found.', events };
-  if (player.arcs < abDef.arcCost) {
-    return { ok: false, error: `${abDef.name} costs ${abDef.arcCost} arcs.`, events };
-  }
-
-  switch (abDef.id) {
-    case 'stealth': {
-      player.arcs -= abDef.arcCost;
-      player.stealthRounds = Math.max(player.stealthRounds, (abDef.effect.durationRounds as number) ?? 1);
-      pushLog(state, events, 'traitor_ability_used', `${player.name} activated Stealth!`, {
-        actorId: player.id,
-        privateToPlayerId: player.traitorRevealed ? undefined : player.id
-      });
-      return { ok: true, events };
-    }
-    case 'sabotage': {
-      const target = intent.target;
-      if (!target || chebyshevDistance(player.position, target) > 1) {
-        return { ok: false, error: 'Sabotage requires an adjacent building tile.', events };
-      }
-      const tile = state.tiles[coordKey(target)];
-      if (!tile || !tile.building) {
-        return { ok: false, error: 'No building on target tile to sabotage.', events };
-      }
-      player.arcs -= abDef.arcCost;
-      if (tile.building.stage > 1) {
-        tile.building.stage = (tile.building.stage - 1) as 1 | 2 | 3;
-      } else {
-        tile.building = null;
-        tile.hasRubble = true;
-      }
-      pushLog(state, events, 'traitor_sabotage', `A building at (${target.x}, ${target.y}) was sabotaged!`, {
-        data: { target }
-      });
-      return { ok: true, events };
-    }
-    case 'stealing': {
-      const victim = intent.targetPlayerId ? state.players[intent.targetPlayerId] : undefined;
-      if (!victim || victim.eliminated || victim.id === player.id || !isOnSameTile(player, victim)) {
-        return { ok: false, error: 'Stealing requires another player on the same tile.', events };
-      }
-      player.arcs -= abDef.arcCost;
-      if (intent.stealKind === 'item' && victim.items.length > 0 && player.items.length < getPlayerItemLimit(player, content)) {
-        const stolen = victim.items.pop()!;
-        player.items.push(stolen);
-        pushLog(state, events, 'traitor_ability_used', `You stole ${stolen.itemId} from ${victim.name}.`, {
-          actorId: player.id,
-          privateToPlayerId: player.id
-        });
-      } else {
-        const stolenArcs = Math.min(victim.arcs, (abDef.effect.arcsAmount as number) ?? 2);
-        victim.arcs -= stolenArcs;
-        player.arcs += stolenArcs;
-        pushLog(state, events, 'traitor_ability_used', `You stole ${stolenArcs} arc(s) from ${victim.name}.`, {
-          actorId: player.id,
-          privateToPlayerId: player.id
-        });
-      }
-      return { ok: true, events };
-    }
-    case 'seeing_a_card': {
-      const target = intent.targetPlayerId ? state.players[intent.targetPlayerId] : undefined;
-      if (!target || target.eliminated || target.id === player.id || target.hand.length === 0) {
-        return { ok: false, error: 'Target player has no cards to inspect.', events };
-      }
-      player.arcs -= abDef.arcCost;
-      const peeked = target.hand[0];
-      state.secretPeekResults[player.id] = state.secretPeekResults[player.id] ?? [];
-      state.secretPeekResults[player.id].push({
-        targetPlayerId: target.id,
-        cardId: peeked.cardId,
-        round: state.round
-      });
-      pushLog(
+  if (state.beast.health <= content.beast.roarThreshold && state.beast.health > 0) {
+    const roarTargets = getLivingExplorers(state);
+    if (roarTargets.length > 0) {
+      const victim = withRng(state, (r) => r.pick(roarTargets));
+      state.beast.roarTriggeredCount += 1;
+      const dealt = applyDamageToExplorer(
+        state,
+        victim,
+        content.beast.roarDamage,
+        { ignoresShield: content.beast.roarIgnoresShield, source: `${state.beast.name} Roar` },
+        events
+      );
+      emitEvent(
         state,
         events,
-        'traitor_peek',
-        `You peeked at ${target.name}'s hand and saw ${peeked.cardId}.`,
-        { actorId: player.id, privateToPlayerId: player.id, data: { targetPlayerId: target.id, cardId: peeked.cardId } }
+        'beast_roar',
+        `${state.beast.name} unleashes a Roar! ${victim.name} takes ${dealt} damage (ignores Shield).`,
+        { actorId: state.beast.id, data: { targetExplorerId: victim.id, damage: dealt } }
       );
-      return { ok: true, events };
-    }
-    default:
-      return { ok: false, error: `Unknown traitor ability: ${abDef.id}`, events };
-  }
-}
-
-function handleTraitorSecretReveal(
-  state: GameState,
-  player: PlayerState,
-  intent: Extract<PlayerIntent, { type: 'traitor_secret_reveal' }>,
-  events: GameLogEntry[]
-): ActionResult {
-  if (!player.isTraitor) {
-    return { ok: false, error: 'Only the traitor can secretly reveal a card.', events };
-  }
-  if (player.traitorSecretRevealUsedThisRound) {
-    return { ok: false, error: 'Secret card reveal can only be used once per round.', events };
-  }
-  const toPlayer = state.players[intent.toPlayerId];
-  if (!toPlayer || toPlayer.eliminated || toPlayer.id === player.id) {
-    return { ok: false, error: 'Invalid target player.', events };
-  }
-  const card = player.hand.find((c) => c.instanceId === intent.cardInstanceId);
-  if (!card) return { ok: false, error: 'Card not found in hand.', events };
-
-  player.traitorSecretRevealUsedThisRound = true;
-  state.secretPeekResults[toPlayer.id] = state.secretPeekResults[toPlayer.id] ?? [];
-  state.secretPeekResults[toPlayer.id].push({
-    targetPlayerId: player.id,
-    cardId: card.cardId,
-    round: state.round
-  });
-  pushLog(
-    state,
-    events,
-    'traitor_secret_reveal',
-    `${player.name} secretly showed you their card: ${card.cardId}.`,
-    { actorId: player.id, privateToPlayerId: toPlayer.id, data: { cardId: card.cardId } }
-  );
-  return { ok: true, events };
-}
-
-function handleUnmask(
-  state: GameState,
-  accuser: PlayerState,
-  targetPlayerId: string,
-  content: ContentBundle,
-  events: GameLogEntry[]
-): ActionResult {
-  if (state.unmaskUsedInGame) {
-    return { ok: false, error: 'A traitor discovery has already occurred in this game.', events };
-  }
-  const target = state.players[targetPlayerId];
-  if (!target || target.eliminated || target.id === accuser.id) {
-    return { ok: false, error: 'Invalid Unmask target.', events };
-  }
-  if (!isOnSameTile(accuser, target)) {
-    return { ok: false, error: 'You must be on the same tile to Unmask a player.', events };
-  }
-  const cost = content.config.game.unmaskArcCost;
-  if (accuser.arcs < cost) {
-    return { ok: false, error: `Unmask costs ${cost} arcs.`, events };
-  }
-
-  accuser.arcs -= cost;
-  if (target.isTraitor && !target.traitorRevealed) {
-    state.unmaskUsedInGame = true;
-    target.traitorRevealed = true;
-    state.traitorSharedPowerActive = true;
-    const charDef = content.characters.get(target.characterId);
-    // Shared explorer power on discovery: +1 max HP immediately, campsite heals +3/round
-    const bonusHp = content.config.game.traitorSharedPowerBonusMaxHealth;
-    for (const p of getLivingPlayers(state)) {
-      if (!p.isTraitor) {
-        p.maxHealth += bonusHp;
-        p.health = Math.min(p.maxHealth, p.health + bonusHp);
-      }
-    }
-    pushLog(
-      state,
-      events,
-      'traitor_discovered',
-      `${accuser.name} UNMASKED ${target.name} as the Traitor! The Traitor transforms into their monstrous form and the Explorers gain the Hearth's Shared Power (+${bonusHp} Max HP)!`,
-      {
-        actorId: accuser.id,
-        data: {
-          traitorId: target.id,
-          revealScript: charDef?.revealScript ?? '// TODO(TBD): Reveal script text.'
-        }
-      }
-    );
-  } else {
-    const penalty = content.config.game.unmaskWrongPenaltyHealth;
-    pushLog(
-      state,
-      events,
-      'unmask_failed',
-      `${accuser.name} falsely accused ${target.name} and lost ${penalty} health!`,
-      { actorId: accuser.id, data: { targetId: target.id, penalty } }
-    );
-    damagePlayer(state, accuser, penalty, 'arcane', content, events, 'False Unmask Accusation');
-  }
-  return { ok: true, events };
-}
-
-function finishPlayerTurn(state: GameState, content: ContentBundle, events: GameLogEntry[]): void {
-  if (state.phase === 'ended') return;
-
-  // Small monsters act after EACH player turn (Section 5 & 14)
-  runSmallMonsterPhase(state, content, events);
-  if (checkWinConditions(state, content, events)) return;
-
-  // Advance to next living player
-  const count = state.turnOrder.length;
-  let nextIdx = state.activeTurnIndex + 1;
-  let wrappedRound = false;
-
-  for (let steps = 0; steps < count; steps++) {
-    if (nextIdx >= count) {
-      nextIdx = 0;
-      wrappedRound = true;
-    }
-    const candidate = state.players[state.turnOrder[nextIdx]];
-    if (candidate && !candidate.eliminated) {
-      break;
-    }
-    nextIdx += 1;
-  }
-
-  if (wrappedRound) {
-    runEndOfRound(state, content, events);
-    if (isGameEnded(state)) return;
-    // Re-pick first living player in turn order for the new round
-    const firstLivingIdx = state.turnOrder.findIndex((id) => !state.players[id].eliminated);
-    if (firstLivingIdx < 0) {
-      checkWinConditions(state, content, events);
-      return;
-    }
-    state.activeTurnIndex = firstLivingIdx;
-  } else {
-    state.activeTurnIndex = nextIdx;
-  }
-
-  beginPlayerTurn(state, content, events);
-}
-
-function runEndOfRound(state: GameState, content: ContentBundle, events: GameLogEntry[]): void {
-  if (state.phase === 'ended') return;
-
-  // 1. Building round-end effects (Section 10)
-  runBuildingRoundEndEffects(state, content, events);
-  if (checkWinConditions(state, content, events)) return;
-
-  // 2. Campsite upgrade round-end effects & Traitor discovery shared power
-  if (!state.campsite.destroyed) {
-    if (state.campsite.upgrades.includes('bigger_hearth')) {
-      for (const p of getLivingPlayers(state)) {
-        if (state.tiles[coordKey(p.position)]?.biome === 'campsite') {
-          healPlayer(state, null, p, 1, content, events, 'Bigger Hearth');
-        }
-      }
-    }
-    if (state.campsite.upgrades.includes('watch_post')) {
-      const nextFog = Object.values(state.tiles).find(
-        (t) => !t.explored && isAdjacentToExplored(state.tiles, t)
-      );
-      if (nextFog) {
-        nextFog.explored = true;
-        pushLog(state, events, 'watch_post_reveal', `Watch Post revealed (${nextFog.x}, ${nextFog.y}).`);
-      }
-    }
-    if (state.traitorSharedPowerActive) {
-      const sharedHeal = content.config.game.traitorSharedPowerCampsiteHeal;
-      for (const p of getLivingPlayers(state)) {
-        if (!p.isTraitor && state.tiles[coordKey(p.position)]?.biome === 'campsite') {
-          healPlayer(state, null, p, sharedHeal, content, events, 'Shared Power Hearth');
-        }
-      }
-    }
-  }
-
-  // 3. Boss round-end phase (movement, ability, Soul Drain healing)
-  runBossRoundEnd(state, content, events);
-  if (checkWinConditions(state, content, events)) return;
-
-  // 4. Monster traits at round end (Elder Treant regrow)
-  for (const m of state.monsters) {
-    if (m.trait === 'regrow' && m.health < m.maxHealth) {
-      m.health = Math.min(m.maxHealth, m.health + 1);
-    }
-    if (m.stunnedRounds > 0) m.stunnedRounds -= 1;
-    if (m.rootedRounds > 0) m.rootedRounds -= 1;
-    if (m.frozenRounds > 0) m.frozenRounds -= 1;
-    m.statChangePopup = undefined;
-  }
-
-  // 5. Event card at round end (Section 9)
-  triggerRoundEndEvent(state, content, events);
-  if (checkWinConditions(state, content, events)) return;
-
-  // 6. Decay barriers, per-round flags, and status timers
-  for (const tile of Object.values(state.tiles)) {
-    tile.locationVisitedThisRoundBy = [];
-    if (tile.barrier) {
-      tile.barrier.roundsRemaining -= 1;
-      if (tile.barrier.roundsRemaining <= 0) tile.barrier = null;
-    }
-  }
-  for (const p of Object.values(state.players)) {
-    p.sanctifiedGuardUsedThisRound = false;
-    p.ironBodyUsedThisRound = false;
-    p.bladeDanceUsedThisRound = false;
-    p.traitorSecretRevealUsedThisRound = false;
-    if (p.stealthRounds > 0) p.stealthRounds -= 1;
-    if (p.rootedTurns > 0) p.rootedTurns -= 1;
-    if (p.defenseBonusRounds > 0) {
-      p.defenseBonusRounds -= 1;
-      if (p.defenseBonusRounds <= 0) p.defenseBonus = 0;
-    }
-    for (const item of p.items) {
-      item.usedThisRound = false;
-    }
-  }
-
-  // 7. Increment round counter
-  state.round += 1;
-  pushLog(state, events, 'round_started', `Round ${state.round} begins!`, {
-    data: { round: state.round }
-  });
-
-  // Check rounds-survived unlocks (e.g., Dorvan's Unbroken)
-  for (const p of getLivingPlayers(state)) {
-    checkCharacterUnlock(state, p, content, events);
-  }
-
-  // 8. Boss spawn at start of round 10 if not already spawned
-  if (state.round >= content.config.game.bossSpawnRound && !state.boss.spawned && !state.boss.defeated) {
-    spawnBoss(state, content, events, `Round ${state.round} reached`);
-  }
-
-  checkWinConditions(state, content, events);
-}
-
-function runBuildingRoundEndEffects(state: GameState, content: ContentBundle, events: GameLogEntry[]): void {
-  for (const tile of Object.values(state.tiles)) {
-    const b = tile.building;
-    if (!b) continue;
-    const def = content.buildings.get(b.buildingId);
-    const stageDef = def?.stages.find((s) => s.stage === b.stage);
-    if (!def || !stageDef) continue;
-
-    switch (b.buildingId) {
-      case 'lookout': {
-        const count = stageDef.count ?? 1;
-        const nearbyFog = getNeighbors8(tile)
-          .map((c) => state.tiles[coordKey(c)])
-          .filter((t): t is Tile => Boolean(t && !t.explored))
-          .slice(0, count);
-        for (const f of nearbyFog) f.explored = true;
-        break;
-      }
-      case 'hearth_turret': {
-        const dmg = stageDef.amount ?? 1;
-        const adjMonsters = state.monsters.filter((m) => chebyshevDistance(tile, m.position) <= 1);
-        const targets = b.stage >= 3 ? adjMonsters : adjMonsters.slice(0, 1);
-        for (const m of targets) {
-          damageMonster(state, null, m, dmg, 'fire', content, events, 'Hearth Turret');
-        }
-        break;
-      }
-      case 'ice_wall': {
-        if (b.stage >= 2) {
-          for (const m of state.monsters) {
-            if (chebyshevDistance(tile, m.position) <= 1) {
-              m.frozenRounds = Math.max(m.frozenRounds, 1);
-            }
-          }
-        }
-        break;
-      }
-      case 'thornfence': {
-        if (b.stage >= 2) {
-          const dmg = stageDef.amount ?? 1;
-          for (const m of [...state.monsters]) {
-            if (chebyshevDistance(tile, m.position) <= 1) {
-              damageMonster(state, null, m, dmg, 'arcane', content, events, 'Thornfence');
-            }
-          }
-        }
-        break;
-      }
-      case 'forge_pit': {
-        if (b.stage >= 3) {
-          for (const p of getLivingPlayers(state)) {
-            if (chebyshevDistance(tile, p.position) <= 1) {
-              addMagic(p, stageDef.magicAmount ?? 1);
-            }
-          }
-        }
-        break;
-      }
-      case 'sun_shade': {
-        const heal = stageDef.amount ?? 1;
-        for (const p of getLivingPlayers(state)) {
-          if (chebyshevDistance(tile, p.position) <= 1) {
-            healPlayer(state, null, p, heal, content, events, 'Sun Shade');
-          }
-        }
-        break;
-      }
-      case 'stilt_hut': {
-        if (b.stage >= 3) {
-          for (const p of getLivingPlayers(state)) {
-            if (sameCoord(p.position, tile)) {
-              drawCardsForPlayer(state, p, stageDef.drawAmount ?? 1, content, events);
-            }
-          }
-        }
-        break;
-      }
     }
   }
 }
 
-function triggerRoundEndEvent(state: GameState, content: ContentBundle, events: GameLogEntry[]): void {
-  if (state.eventDeck.length === 0) {
-    if (state.eventDiscard.length === 0) return;
-    withRng(state, (rng) => {
-      state.eventDeck = rng.shuffle(state.eventDiscard);
-    });
-    state.eventDiscard = [];
+/** Ends the active explorer's turn (clears temporary card Speed bonuses), advances turn order, or runs end-of-round phases. */
+export function endTurn(state: GameState, content: ContentBundle = loadContent()): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
   }
-  const eventId = state.eventDeck.shift()!;
-  state.eventDiscard.push(eventId);
-  const ev = content.events.get(eventId);
-  if (!ev) return;
 
-  pushLog(state, events, 'event_card', `Event: ${ev.name}. ${ev.description}`, {
-    data: { eventId: ev.id, name: ev.name }
-  });
+  // Remove temporary Speed & Bow Shot mark bonuses at the end of the turn they were played
+  const finishing = getActiveExplorer(next);
+  if (finishing) {
+    finishing.tempSpeedBonusThisTurn = 0;
+    finishing.nextBowShotBonusDamage = 0;
+  }
 
-  switch (ev.effect.kind) {
-    case 'move_all_small_monsters': {
-      const steps = (ev.effect.tiles as number) ?? 1;
-      for (const m of state.monsters) {
-        const living = getLivingPlayers(state);
-        if (living.length === 0) break;
-        const nearest = [...living].sort(
-          (a, b) => chebyshevDistance(m.position, a.position) - chebyshevDistance(m.position, b.position)
-        )[0];
-        moveSmallMonsterToward(state, m, nearest.position, steps, content, events);
-      }
-      break;
-    }
-    case 'grant_item_all_players': {
-      const openItems = content.lists.openItems;
-      for (const p of getLivingPlayers(state)) {
-        const item = withRng(state, (rng) => rng.weightedPick(openItems, (i) => rarityWeight(i.rarity)));
-        grantItemToPlayer(state, p, item.id, content, events, 'Lucky Find');
-      }
-      break;
-    }
-    case 'buff_small_monsters_health': {
-      const amt = (ev.effect.amount as number) ?? 1;
-      for (const m of state.monsters) {
-        growMonsterStat(state, m, { health: amt }, 'Night Falls (Event Card)', events);
-      }
-      break;
-    }
-    case 'heal_campsite_players': {
-      if (!state.campsite.destroyed) {
-        const amt = (ev.effect.amount as number) ?? 1;
-        const arcAmt = (ev.effect.arcs as number) ?? 0;
-        for (const p of getLivingPlayers(state)) {
-          if (state.tiles[coordKey(p.position)]?.biome === 'campsite') {
-            healPlayer(state, null, p, amt, content, events, 'Hearth Warmth');
-            if (arcAmt > 0) addArcs(state, p, arcAmt, events, 'Hearth Warmth');
-          }
-        }
-      }
-      break;
-    }
-    case 'make_random_explored_dangerous': {
-      const candidates = Object.values(state.tiles).filter(
-        (t) => t.explored && t.biome !== 'campsite' && !t.isCliff && !t.isWall && !t.isDangerous
-      );
-      if (candidates.length > 0) {
-        const chosen = withRng(state, (rng) => rng.pick(candidates));
-        chosen.isDangerous = true;
-        chosen.dangerRevealed = true;
-      }
-      break;
-    }
-    case 'grow_random_small_monster': {
-      if (state.monsters.length > 0) {
-        const chosen = withRng(state, (rng) => rng.pick(state.monsters));
-        growMonsterStat(state, chosen, { health: (ev.effect.amount as number) ?? 1 }, 'Lure (Event Card)', events);
-      }
+  let foundNextInRound = false;
+  for (let idx = next.activeExplorerIndex + 1; idx < next.explorers.length; idx++) {
+    if (!next.explorers[idx].knockedOut) {
+      next.activeExplorerIndex = idx;
+      foundNextInRound = true;
       break;
     }
   }
-}
 
-/** Pure timer logic (M1 & M8): 45s turn skip, 90s table-wide idle pause. */
-export function tickTimers(
-  state: GameState,
-  deltaSeconds: number,
-  content: ContentBundle = loadDefaultContent()
-): GameLogEntry[] {
-  const events: GameLogEntry[] = [];
-  if (state.phase === 'ended' || state.timers.paused || deltaSeconds <= 0) {
-    return events;
-  }
-
-  state.timers.turnSecondsElapsed += deltaSeconds;
-  state.timers.tableIdleSecondsElapsed += deltaSeconds;
-
-  // 90s table-wide idle pauses the game until someone acts
-  if (state.timers.tableIdleSecondsElapsed >= content.config.game.tableIdlePauseSeconds) {
-    state.timers.paused = true;
-    state.timers.pauseReason = 'table_idle';
-    pushLog(state, events, 'game_paused', 'No actions for 90 seconds. Game paused until a player acts.', {
-      data: { reason: 'table_idle' }
-    });
-    return events;
-  }
-
-  // 45s turn timer skips the active player's turn
-  if (state.timers.turnSecondsElapsed >= content.config.game.turnTimerSeconds) {
-    const active = getActivePlayer(state);
-    state.timers.turnSecondsElapsed = 0;
-    pushLog(state, events, 'turn_timeout', `${active.name} did not act within 45 seconds. Turn skipped!`, {
-      actorId: active.id
-    });
-    finishPlayerTurn(state, content, events);
-  }
-
-  return events;
-}
-
-/** Handle player disconnect pause & reconnect resume (Section 3 & Section 6). */
-export function setPlayerConnection(
-  state: GameState,
-  playerId: string,
-  connected: boolean
-): GameLogEntry[] {
-  const events: GameLogEntry[] = [];
-  const player = state.players[playerId];
-  if (!player) return events;
-
-  player.disconnected = !connected;
-  if (!connected) {
-    if (!state.timers.disconnectedPlayerIds.includes(playerId)) {
-      state.timers.disconnectedPlayerIds.push(playerId);
+  if (foundNextInRound) {
+    startTurnInternal(next, content, events);
+    if (next.status === 'active' && getActiveExplorer(next).knockedOut) {
+      const follow = endTurn(next, content);
+      return { ok: true, state: follow.state, events: [...events, ...follow.events] };
     }
-    state.timers.paused = true;
-    state.timers.pauseReason = 'player_disconnect';
-    pushLog(state, events, 'player_disconnected', `${player.name} disconnected. Game paused until they reconnect.`, {
-      actorId: playerId
-    });
-  } else {
-    state.timers.disconnectedPlayerIds = state.timers.disconnectedPlayerIds.filter((id) => id !== playerId);
-    pushLog(state, events, 'player_reconnected', `${player.name} reconnected!`, {
-      actorId: playerId
-    });
-    if (
-      state.timers.disconnectedPlayerIds.length === 0 &&
-      state.timers.pauseReason === 'player_disconnect'
-    ) {
-      state.timers.paused = false;
-      state.timers.pauseReason = 'none';
-      pushLog(state, events, 'game_resumed', 'All players connected. Game resumed!');
-    }
-  }
-  return events;
-}
-
-/** Build end-of-game scoring summary (Section 18). */
-export function getGameSummary(state: GameState): GameSummary {
-  const players = state.turnOrder.map((id) => {
-    const p = state.players[id];
-    return {
-      id: p.id,
-      name: p.name,
-      characterId: p.characterId,
-      eliminated: p.eliminated,
-      wasTraitor: p.isTraitor,
-      wasWizard: p.isWizard,
-      stats: { ...p.stats }
-    };
-  });
-
-  let mvpPlayerId: string | null = null;
-  let maxDmg = -1;
-  for (const p of players) {
-    if (p.stats.damageDealt > maxDmg) {
-      maxDmg = p.stats.damageDealt;
-      mvpPlayerId = p.id;
-    }
+    return { ok: true, state: next, events };
   }
 
-  return {
-    outcome: state.outcome,
-    outcomeReason: state.outcomeReason,
-    roundsPlayed: state.round,
-    mvpPlayerId,
-    players
-  };
-}
+  // End of round: Monsters -> Beast -> Round + 1
+  runMonstersTurnInternal(next, content, events);
+  if (next.status === 'active') {
+    runBeastTurnInternal(next, content, events);
+  }
+  if (next.status !== 'active') {
+    return { ok: true, state: next, events };
+  }
 
-/**
- * Project authoritative GameState into a player-scoped view so secrets never leak to clients:
- * - Only the traitor sees their traitor role, ability, and border tint (until discovered).
- * - Dangerous tiles remain hidden until stepped on or revealed (except for Kestrel's Keen Eyes).
- * - Other players' hands and spell counts are hidden.
- * - Boss plannedNextMove is hidden except for Corin with Eagle Sight or a Stage 3 Lookout.
- */
-export function getPlayerView(
-  state: GameState,
-  viewerId: string,
-  content: ContentBundle = loadDefaultContent()
-) {
-  const viewer = state.players[viewerId];
-  const viewerChar = viewer ? content.characters.get(viewer.characterId) : undefined;
-  const canSeeHiddenDanger = viewerChar?.activeAbility.effect === 'see_dangerous_tiles';
+  emitEvent(next, events, 'round_ended', `Round ${next.round} ended.`);
+  next.round += 1;
 
-  const hasLookoutWarning = Object.values(state.tiles).some(
-    (t) => t.building?.buildingId === 'lookout' && t.building.stage >= 2
-  );
-  const canPreviewBossMove =
-    Boolean(
-      viewer &&
-        viewer.unlockedAbility &&
-        viewerChar?.unlock.effect.kind === 'preview_boss_next_move'
-    ) || hasLookoutWarning;
+  const firstLiving = next.explorers.findIndex((e) => !e.knockedOut);
+  if (firstLiving < 0) {
+    checkWinOrLoss(next, events);
+    return { ok: true, state: next, events };
+  }
+  next.activeExplorerIndex = firstLiving;
+  startTurnInternal(next, content, events);
+  if (next.status === 'active' && getActiveExplorer(next).knockedOut) {
+    const follow = endTurn(next, content);
+    return { ok: true, state: follow.state, events: [...events, ...follow.events] };
+  }
 
-  // Part 1: Full region layout, biome boundaries, transition features, walkable structures, and location icons are visible from start.
-  // Fog hides only the CONTENTS of unexplored regions (monsters, hidden dangers, crystals, dropped items).
-  const projectedTiles = Object.values(state.tiles).map((t) => {
-    if (!t.explored) {
-      return {
-        key: t.key,
-        x: t.x,
-        y: t.y,
-        blockX: t.blockX,
-        blockY: t.blockY,
-        explored: false,
-        biome: t.biome,
-        regionId: t.regionId,
-        surface: t.surface,
-        transition: t.transition,
-        exitInfo: t.exitInfo ?? null,
-        structureId: t.structureId,
-        structureType: t.structureType,
-        structureRole: t.structureRole,
-        structureName: t.structureName,
-        isCliff: t.isCliff,
-        isWall: t.isWall,
-        isDangerousVisible: false,
-        hasCrystal: false,
-        hasRubble: t.hasRubble,
-        hasLavaPatch: t.hasLavaPatch,
-        isBossTerritory: t.isBossTerritory,
-        locationId: t.locationId,
-        building: null,
-        barrier: null,
-        droppedItems: []
-      };
-    }
-    return {
-      key: t.key,
-      x: t.x,
-      y: t.y,
-      blockX: t.blockX,
-      blockY: t.blockY,
-      explored: true,
-      biome: t.biome,
-      regionId: t.regionId,
-      surface: t.surface,
-      transition: t.transition,
-      exitInfo: t.exitInfo ?? null,
-      structureId: t.structureId,
-      structureType: t.structureType,
-      structureRole: t.structureRole,
-      structureName: t.structureName,
-      isCliff: t.isCliff,
-      isWall: t.isWall,
-      isDangerousVisible: t.isDangerous && (t.dangerRevealed || canSeeHiddenDanger),
-      hasCrystal: t.hasCrystal && !t.crystalHarvested,
-      hasRubble: t.hasRubble,
-      hasLavaPatch: t.hasLavaPatch,
-      isBossTerritory: t.isBossTerritory,
-      locationId: t.locationId,
-      building: t.building,
-      barrier: t.barrier,
-      droppedItems: t.droppedItems
-    };
-  });
-
-  const projectedPlayers = state.turnOrder.map((id) => {
-    const p = state.players[id];
-    const isSelf = id === viewerId;
-    const showTraitor = p.traitorRevealed || state.phase === 'ended' || (isSelf && p.isTraitor);
-    const spellCount = p.hand.filter((c) => c.kind === 'spell').length + p.deck.filter((c) => c.kind === 'spell').length;
-    const effSpeed = getEffectiveSpeed(p, content);
-    return {
-      id: p.id,
-      name: p.name,
-      isBot: Boolean(p.isBot),
-      characterId: p.characterId,
-      position: p.position,
-      health: p.health,
-      maxHealth: p.maxHealth,
-      magic: 0,
-      maxMagic: 0,
-      arcs: p.arcs,
-      baseSpeed: p.baseSpeed,
-      speedModifier: p.speedModifier,
-      speed: effSpeed,
-      eliminated: p.eliminated,
-      disconnected: p.disconnected,
-      isWizard: p.isWizard,
-      visitedScriptorium: p.visitedScriptorium,
-      unlockedAbility: p.unlockedAbility,
-      unlockProgress: p.unlockProgress,
-      items: p.items,
-      handCount: p.hand.length,
-      hand: isSelf ? p.hand : [],
-      deckCount: p.deck.length,
-      spellCount: isSelf ? spellCount : null,
-      isTraitor: showTraitor ? p.isTraitor : false,
-      traitorRevealed: p.traitorRevealed,
-      traitorBorderTint: isSelf && p.isTraitor,
-      traitorAbilityId: isSelf && p.isTraitor ? p.traitorAbilityId : null,
-      usedSignatureThisTurn: p.usedSignatureThisTurn,
-      usedGeneralThisTurn: p.usedGeneralThisTurn,
-      usedCardThisTurn: Boolean(p.usedCardThisTurn || p.usedGeneralThisTurn),
-      marketOpenThisTurn: Boolean(p.marketOpenThisTurn),
-      freeMovesUsedThisTurn: p.freeMovesUsedThisTurn,
-      movesRemaining: Math.max(0, effSpeed - p.freeMovesUsedThisTurn),
-      riposteActive: p.riposteActive,
-      stealthRounds: isSelf ? p.stealthRounds : 0,
-      defenseBonus: p.defenseBonus,
-      rootedTurns: p.rootedTurns,
-      frozenTurns: p.frozenTurns
-    };
-  });
-
-  const visibleMonsters = state.monsters
-    .filter((m) => !m.hidden && state.tiles[coordKey(m.position)]?.explored)
-    .map((m) => ({ ...m }));
-
-  const visibleLog = state.log
-    .filter((entry) => !entry.privateToPlayerId || entry.privateToPlayerId === viewerId || state.phase === 'ended')
-    .slice(-50);
-
-  return {
-    seed: state.seed,
-    phase: state.phase,
-    outcome: state.outcome,
-    outcomeReason: state.outcomeReason,
-    round: state.round,
-    turnOrder: state.turnOrder,
-    activePlayerId: state.turnOrder[state.activeTurnIndex],
-    viewerId,
-    players: projectedPlayers,
-    tiles: projectedTiles,
-    monsters: visibleMonsters,
-    boss: {
-      ...buildHunterOverview(state, content),
-      position: state.boss.position,
-      defeated: state.boss.defeated,
-      plannedNextMove: canPreviewBossMove ? state.boss.plannedNextMove : null
-    },
-    campsite: state.campsite,
-    traitorAbilityPoolInPlay: state.traitorAbilityPoolInPlay,
-    traitorSharedPowerActive: state.traitorSharedPowerActive,
-    marketStock: state.marketStock,
-    pendingTrades: state.pendingTrades.filter((t) => t.fromPlayerId === viewerId || t.toPlayerId === viewerId),
-    pendingExplore: state.pendingExplore?.playerId === viewerId ? state.pendingExplore : null,
-    timers: {
-      turnSecondsRemaining: Math.max(0, content.config.game.turnTimerSeconds - state.timers.turnSecondsElapsed),
-      tableIdleSecondsElapsed: state.timers.tableIdleSecondsElapsed,
-      paused: state.timers.paused,
-      pauseReason: state.timers.pauseReason
-    },
-    secretPeekResults: state.secretPeekResults[viewerId] ?? [],
-    log: visibleLog,
-    summary: state.phase === 'ended' ? getGameSummary(state) : null
-  };
+  return { ok: true, state: next, events };
 }
