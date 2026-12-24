@@ -131,11 +131,13 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   create(): void {
-    // 1. Dark Polished Wood Table backdrop (fixed to viewport, low-contrast warm satin finish, thick raised rim)
-    this.buildTableTexture(this.scale.width || 1920, this.scale.height || 1080);
+    // 1. Dark Polished Wood Table backdrop (fixed to viewport, always fills 100% regardless of camera zoom)
+    const initW = this.scale.width || 1920;
+    const initH = this.scale.height || 1080;
+    this.buildTableTexture(initW, initH);
     this.tableImage = this.add
-      .image(0, 0, 'wood_table_bg')
-      .setOrigin(0, 0)
+      .image(initW / 2, initH / 2, 'wood_table_bg')
+      .setOrigin(0.5, 0.5)
       .setScrollFactor(0)
       .setDepth(0);
 
@@ -194,12 +196,15 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.input.on('wheel', (_p: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => {
       const nextZoom = Phaser.Math.Clamp(this.cameras.main.zoom - dy * 0.0006, 0.72, 1.45);
       this.cameras.main.setZoom(nextZoom);
+      this.syncTableBackdropToViewport();
     });
 
     this.scale.on('resize', (gameSize: Phaser.Structs.Size) => {
-      this.buildTableTexture(Math.max(320, Math.round(gameSize.width)), Math.max(240, Math.round(gameSize.height)));
+      const w = Math.max(320, Math.round(gameSize.width));
+      const h = Math.max(240, Math.round(gameSize.height));
+      this.buildTableTexture(w, h);
       if (this.tableImage) {
-        this.tableImage.setTexture('wood_table_bg').setPosition(0, 0);
+        this.tableImage.setTexture('wood_table_bg');
       }
       this.fitCameraToBoard();
     });
@@ -380,6 +385,15 @@ export class IsometricBoardScene extends Phaser.Scene {
     const boardCenter = gridToIso(4.5, 4.5, 0.35);
     const verticalShift = (238 - 102) / (2 * zoom);
     this.cameras.main.centerOn(boardCenter.x, boardCenter.y + verticalShift);
+    this.syncTableBackdropToViewport();
+  }
+
+  private syncTableBackdropToViewport(): void {
+    if (!this.tableImage || !this.cameras?.main) return;
+    const vw = this.scale.width || 1920;
+    const vh = this.scale.height || 1080;
+    const invZoom = 1 / Math.max(0.25, this.cameras.main.zoom);
+    this.tableImage.setOrigin(0.5, 0.5).setPosition(vw / 2, vh / 2).setScale(invZoom);
   }
 
   /**

@@ -1206,23 +1206,77 @@ body,
     padding: 10px 14px 10px;
   }
 
+  .top-hud {
+    gap: 8px;
+  }
+
   .explorer-card {
-    width: 380px;
+    width: 318px;
+  }
+
+  .explorer-card-header {
+    padding: 6px 9px;
+    gap: 6px;
+  }
+
+  .explorer-name {
+    font-size: 15px;
   }
 
   .explorer-role {
     display: none;
   }
 
+  .explorer-stat-row {
+    font-size: 10.5px;
+    gap: 4px;
+  }
+
+  .explorer-card-flavor {
+    font-size: 11.5px;
+    padding: 4px 9px;
+  }
+
+  .hud-roster-strip {
+    gap: 4px;
+    padding: 4px 6px;
+  }
+
+  .round-tag {
+    padding: 0 6px 0 2px;
+    margin-right: 0;
+  }
+
+  .round-value {
+    font-size: 13px;
+  }
+
   .roster-item {
-    min-width: 122px;
-    padding: 4px 7px;
+    min-width: 0;
+    padding: 4px 6px;
+  }
+
+  .hud-roster-name {
+    font-size: 11.5px;
+  }
+
+  .roster-stats {
+    font-size: 9px;
+  }
+
+  .roster-stats .stat-sep {
+    margin: 0 2px;
+  }
+
+  .corner-menu-btn {
+    padding: 7px 10px;
+    font-size: 10.5px;
   }
 
   .game-card {
     width: 136px;
-    height: 188px;
-    margin-left: -8px;
+    height: 186px;
+    margin-left: -6px;
   }
 
   .card-art {
@@ -1230,7 +1284,7 @@ body,
   }
 
   .action-btn {
-    min-width: 112px;
+    min-width: 110px;
     height: 40px;
     font-size: 12px;
   }
