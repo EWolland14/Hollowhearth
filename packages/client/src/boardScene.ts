@@ -155,6 +155,66 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.load.image('mob_overgrown_terraces', '/assets/props/mob_overgrown_terraces.png');
     this.load.image('boss_titan', '/assets/boss_titan.png');
     this.load.image('loc_campsite', '/assets/props/loc_campsite.png');
+
+    // High-detail sculpted 3D isometric terrain tile textures
+    for (const tk of [
+      'tile_grass',
+      'tile_ice',
+      'tile_lava',
+      'tile_moss_stone',
+      'tile_relic_spiral',
+      'tile_sunken_stone',
+      'tile_camp',
+      'tile_frost_ridge',
+      'tile_lava_vent',
+      'tile_fog'
+    ]) {
+      this.load.image(tk, `/assets/tiles/${tk}.png`);
+    }
+
+    // High-detail sculpted 3D miniature structures & ruin props
+    for (const sk of [
+      'struct_market',
+      'struct_watchtower',
+      'struct_pet_den',
+      'struct_healing_spring',
+      'struct_shrine',
+      'struct_monster_nest',
+      'struct_altar',
+      'struct_well',
+      'struct_pressure_plate',
+      'struct_collapsing_bridge',
+      'struct_spore_field',
+      'struct_camp_outpost',
+      'prop_ruined_temple',
+      'prop_stone_wall',
+      'prop_gatehouse',
+      'prop_rock_outcrop'
+    ]) {
+      this.load.image(sk, `/assets/structures/${sk}.png`);
+    }
+  }
+
+  private getTextureImage(key: string): HTMLImageElement | null {
+    if (!this.textures || !this.textures.exists(key)) return null;
+    const src = this.textures.get(key).getSourceImage() as HTMLImageElement | null;
+    return src && src.width > 0 ? src : null;
+  }
+
+  private pickTileTextureKey(tile: TileState): string {
+    if (tile.isCamp) return 'tile_camp';
+    if (tile.feature === 'relic_site') return 'tile_relic_spiral';
+    if (tile.feature === 'frost_ridge') return 'tile_frost_ridge';
+    if (tile.feature === 'vent') return 'tile_lava_vent';
+    if (tile.biome === 'overgrown_terraces') {
+      return tile.surface === 'moss_stone' || tile.surface === 'mossy_blocks' ? 'tile_moss_stone' : 'tile_grass';
+    }
+    if (tile.biome === 'frozen_span') return 'tile_ice';
+    if (tile.biome === 'lava_depths') return 'tile_lava';
+    if (tile.biome === 'sunken_ruins') {
+      return tile.surface === 'moss_paving' || tile.surface === 'spiral_stone' ? 'tile_moss_stone' : 'tile_sunken_stone';
+    }
+    return 'tile_sunken_stone';
   }
 
   create(): void {
@@ -1325,23 +1385,40 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.lineTo(cx, cy + HALF_TILE_H + skirt);
     ctx.stroke();
 
-    // 2. Top Diamond Surface clipped to diamond
-    ctx.save();
-    this.traceDiamond(ctx, cx, cy, 0);
-    ctx.clip();
+    // 2. Top Diamond Surface — draw high-detail sculpted 3D isometric tile PNG directly onto the diamond!
+    const tileTexKey = this.pickTileTextureKey(tile);
+    const tileImg = this.getTextureImage(tileTexKey);
+    if (tileImg) {
+      // Top diamond of the 192x120 tile PNG maps onto exact (HALF_TILE_W * 2, HALF_TILE_H * 2) with 12px sculpted bevel edge!
+      const drawW = HALF_TILE_W * 2;
+      const drawH = (drawW * tileImg.height) / tileImg.width;
+      ctx.save();
+      ctx.drawImage(tileImg, cx - HALF_TILE_W, cy - HALF_TILE_H, drawW, drawH);
+      // Subtle elevation brightness lift for height 1 and 2 plateaus
+      if (tile.height > 0) {
+        this.traceDiamond(ctx, cx, cy, 0);
+        ctx.fillStyle = tile.height === 2 ? 'rgba(255, 248, 228, 0.10)' : 'rgba(255, 248, 228, 0.04)';
+        ctx.fill();
+      }
+      ctx.restore();
+    } else {
+      ctx.save();
+      this.traceDiamond(ctx, cx, cy, 0);
+      ctx.clip();
 
-    // Soft top-down directional lighting gradient (brighter on higher elevation!)
-    const elevBoost = 1 + tile.height * 0.08;
-    const topGrad = ctx.createLinearGradient(cx - HALF_TILE_W, cy - HALF_TILE_H, cx + HALF_TILE_W, cy + HALF_TILE_H);
-    topGrad.addColorStop(0, shadeHex(baseHex, 1.12 * elevBoost));
-    topGrad.addColorStop(1, shadeHex(baseHex, 0.88 * elevBoost));
-    ctx.fillStyle = topGrad;
-    ctx.fillRect(cx - HALF_TILE_W, cy - HALF_TILE_H, HALF_TILE_W * 2, HALF_TILE_H * 2);
+      // Soft top-down directional lighting gradient (brighter on higher elevation!)
+      const elevBoost = 1 + tile.height * 0.08;
+      const topGrad = ctx.createLinearGradient(cx - HALF_TILE_W, cy - HALF_TILE_H, cx + HALF_TILE_W, cy + HALF_TILE_H);
+      topGrad.addColorStop(0, shadeHex(baseHex, 1.12 * elevBoost));
+      topGrad.addColorStop(1, shadeHex(baseHex, 0.88 * elevBoost));
+      ctx.fillStyle = topGrad;
+      ctx.fillRect(cx - HALF_TILE_W, cy - HALF_TILE_H, HALF_TILE_W * 2, HALF_TILE_H * 2);
 
-    // Paint reference-matched surface details for each of the 4 biomes & their 4 surface types
-    this.paintBiomeSurfaceDetail(ctx, tile, cx, cy);
+      // Paint reference-matched surface details for each of the 4 biomes & their 4 surface types
+      this.paintBiomeSurfaceDetail(ctx, tile, cx, cy);
 
-    ctx.restore();
+      ctx.restore();
+    }
 
     // Low-opacity grid edge ONLY on revealed tiles
     this.traceDiamond(ctx, cx, cy, 0.4);
@@ -1632,7 +1709,82 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.arc(cx - 12, cy + 1, 1.8, 0, Math.PI * 2);
       ctx.arc(cx + 10, cy - 4, 1.8, 0, Math.PI * 2);
       ctx.fill();
-    } else if (tile.feature === 'market') {
+    } else if (
+      tile.feature === 'market' ||
+      tile.feature === 'watchtower' ||
+      tile.feature === 'pet_den' ||
+      tile.feature === 'healing_spring' ||
+      tile.feature === 'shrine' ||
+      tile.feature === 'monster_nest' ||
+      tile.feature === 'altar' ||
+      tile.feature === 'well' ||
+      tile.feature === 'pressure_plate' ||
+      tile.feature === 'collapsing_bridge' ||
+      tile.feature === 'spore_field' ||
+      tile.feature === 'camp_outpost'
+    ) {
+      // High-detail sculpted 3D tabletop miniature sprite for every structure & map feature!
+      const spriteKey = `struct_${tile.feature}`;
+      const img = this.getTextureImage(spriteKey);
+      const isDepleted = Boolean(
+        (tile.feature === 'shrine' && tile.shrineUsed) ||
+          (tile.feature === 'monster_nest' && this.state?.monsterNest?.destroyed) ||
+          ((tile.feature === 'altar' || tile.feature === 'well' || tile.feature === 'pressure_plate') && tile.featureUsed)
+      );
+      if (img) {
+        // Distinct tabletop scale so Watchtower towers gracefully, Market fills its bazaar plaza, and flat plates sit flush!
+        const targetW =
+          tile.feature === 'market'
+            ? 88
+            : tile.feature === 'watchtower'
+              ? 46
+              : tile.feature === 'pet_den'
+                ? 68
+                : tile.feature === 'healing_spring' || tile.feature === 'camp_outpost' || tile.feature === 'altar'
+                  ? 76
+                  : tile.feature === 'collapsing_bridge'
+                    ? 74
+                    : tile.feature === 'pressure_plate'
+                      ? 58
+                      : 66;
+        const targetH = (targetW * img.height) / Math.max(1, img.width);
+        const anchorY =
+          tile.feature === 'pressure_plate' || tile.feature === 'collapsing_bridge'
+            ? cy + targetH * 0.44
+            : cy + 16;
+
+        // Subtle warm/arcane ambient glow under active hero structures
+        if (!isDepleted && tile.feature !== 'pressure_plate' && tile.feature !== 'collapsing_bridge') {
+          const glowCol =
+            tile.feature === 'market' || tile.feature === 'camp_outpost'
+              ? 'rgba(248, 200, 96, 0.34)'
+              : tile.feature === 'healing_spring' || tile.feature === 'well'
+                ? 'rgba(92, 234, 224, 0.38)'
+                : tile.feature === 'shrine'
+                  ? 'rgba(186, 98, 255, 0.42)'
+                  : tile.feature === 'altar' || tile.feature === 'monster_nest'
+                    ? 'rgba(248, 102, 48, 0.36)'
+                    : tile.feature === 'spore_field'
+                      ? 'rgba(166, 240, 88, 0.36)'
+                      : 'rgba(182, 214, 255, 0.28)';
+          const g = ctx.createRadialGradient(cx, cy + 2, 2, cx, cy + 2, 34);
+          g.addColorStop(0, glowCol);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy + 3, 34, 16, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.save();
+        if (isDepleted) ctx.globalAlpha = 0.46;
+        ctx.drawImage(img, cx - targetW / 2, anchorY - targetH, targetW, targetH);
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+    }
+    if (tile.feature === 'market') {
       // Phase 3.1: Golden-canopy Hollow Market stall with glowing lantern
       const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 26);
       glow.addColorStop(0, 'rgba(245, 206, 108, 0.48)');
@@ -1976,106 +2128,195 @@ export class IsometricBoardScene extends Phaser.Scene {
       case 'stone_wall':
       case 'rock_wall':
       case 'ice_wall': {
-        // Reference 6: Tall stacked cracked stone wall (taller than 1 height level!)
-        const wallH = 38;
-        const topCol = tile.obstacle === 'ice_wall' ? '#8fd0f2' : tile.obstacle === 'rock_wall' ? '#5c4b44' : '#8b8f94';
-        const leftCol = tile.obstacle === 'ice_wall' ? '#4f8db8' : tile.obstacle === 'rock_wall' ? '#40342f' : '#686c72';
-        const rightCol = tile.obstacle === 'ice_wall' ? '#336285' : tile.obstacle === 'rock_wall' ? '#2c2320' : '#4b4f54';
-        const w = 28;
-        const h = 14;
-        // Left face
-        ctx.fillStyle = leftCol;
+        const wallImg = this.getTextureImage('prop_stone_wall');
+        if (wallImg && tile.obstacle !== 'ice_wall') {
+          const w = 64;
+          const h = (w * wallImg.height) / Math.max(1, wallImg.width);
+          ctx.drawImage(wallImg, cx - w / 2, cy + 16 - h, w, h);
+          break;
+        }
+        // Sculpted multi-faceted translucent glacial ice spire cluster for Ice Wall!
+        const shadowG = ctx.createRadialGradient(cx, cy + 4, 3, cx, cy + 4, 32);
+        shadowG.addColorStop(0, 'rgba(8, 24, 46, 0.56)');
+        shadowG.addColorStop(1, 'rgba(8, 24, 46, 0)');
+        ctx.fillStyle = shadowG;
         ctx.beginPath();
-        ctx.moveTo(cx - w, cy - wallH);
-        ctx.lineTo(cx, cy + h - wallH);
-        ctx.lineTo(cx, cy + h);
-        ctx.lineTo(cx - w, cy);
-        ctx.closePath();
+        ctx.ellipse(cx, cy + 4, 32, 14, 0, 0, Math.PI * 2);
         ctx.fill();
-        // Right face
-        ctx.fillStyle = rightCol;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy + h - wallH);
-        ctx.lineTo(cx + w, cy - wallH);
-        ctx.lineTo(cx + w, cy);
-        ctx.lineTo(cx, cy + h);
-        ctx.closePath();
-        ctx.fill();
-        // Top cap
-        ctx.fillStyle = topCol;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy - h - wallH);
-        ctx.lineTo(cx + w, cy - wallH);
-        ctx.lineTo(cx, cy + h - wallH);
-        ctx.lineTo(cx - w, cy - wallH);
-        ctx.closePath();
-        ctx.fill();
-        // Cracked masonry brick lines
-        ctx.strokeStyle = 'rgba(16, 18, 22, 0.58)';
-        ctx.lineWidth = 1.2;
-        for (let r = 8; r < wallH; r += 9) {
+
+        const spires: Array<{ ox: number; oy: number; hw: number; h: number; tilt: number }> = [
+          { ox: -16, oy: 2, hw: 10, h: 28, tilt: -5 },
+          { ox: 15, oy: 1, hw: 11, h: 32, tilt: 4 },
+          { ox: 0, oy: 5, hw: 14, h: 46, tilt: -1 }
+        ];
+        for (const sp of spires) {
+          const bx = cx + sp.ox;
+          const by = cy + sp.oy;
+          const tipX = bx + sp.tilt;
+          const tipY = by - sp.h;
+          // Left lit crystal facet
+          const leftG = ctx.createLinearGradient(tipX, tipY, bx - sp.hw, by);
+          leftG.addColorStop(0, '#eefaff');
+          leftG.addColorStop(0.35, '#89d4ff');
+          leftG.addColorStop(1, '#316ea8');
+          ctx.fillStyle = leftG;
           ctx.beginPath();
-          ctx.moveTo(cx - w, cy - wallH + r);
-          ctx.lineTo(cx, cy + h - wallH + r);
-          ctx.lineTo(cx + w, cy - wallH + r);
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(bx - sp.hw, by - 3);
+          ctx.lineTo(bx, by + 5);
+          ctx.closePath();
+          ctx.fill();
+          // Right shaded crystal facet
+          const rightG = ctx.createLinearGradient(tipX, tipY, bx + sp.hw, by);
+          rightG.addColorStop(0, '#a8e2ff');
+          rightG.addColorStop(0.4, '#4589c4');
+          rightG.addColorStop(1, '#193c69');
+          ctx.fillStyle = rightG;
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(bx, by + 5);
+          ctx.lineTo(bx + sp.hw, by - 3);
+          ctx.closePath();
+          ctx.fill();
+          // Razor frost ridge highlight
+          ctx.strokeStyle = 'rgba(232, 250, 255, 0.78)';
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(bx, by + 5);
           ctx.stroke();
         }
         break;
       }
       case 'deep_water':
       case 'frozen_lake': {
-        this.traceDiamond(ctx, cx, cy, 3);
-        ctx.fillStyle = tile.obstacle === 'frozen_lake' ? '#275978' : '#184259';
+        this.traceDiamond(ctx, cx, cy, 2);
+        const wGrad = ctx.createRadialGradient(cx, cy - 2, 4, cx, cy, 46);
+        if (tile.obstacle === 'frozen_lake') {
+          wGrad.addColorStop(0, '#4482a8');
+          wGrad.addColorStop(0.65, '#255373');
+          wGrad.addColorStop(1, '#16354d');
+        } else {
+          wGrad.addColorStop(0, '#235e78');
+          wGrad.addColorStop(0.65, '#133a52');
+          wGrad.addColorStop(1, '#0b2233');
+        }
+        ctx.fillStyle = wGrad;
         ctx.fill();
-        ctx.strokeStyle = 'rgba(148, 222, 245, 0.42)';
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = 'rgba(176, 234, 255, 0.45)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.moveTo(cx - 20, cy - 2);
-        ctx.quadraticCurveTo(cx, cy - 8, cx + 20, cy - 2);
+        ctx.moveTo(cx - 22, cy - 3);
+        ctx.quadraticCurveTo(cx - 4, cy - 8, cx + 18, cy - 2);
         ctx.moveTo(cx - 14, cy + 7);
-        ctx.quadraticCurveTo(cx + 4, cy + 2, cx + 18, cy + 7);
+        ctx.quadraticCurveTo(cx + 4, cy + 2, cx + 22, cy + 7);
         ctx.stroke();
         break;
       }
       case 'lava_river': {
-        this.traceDiamond(ctx, cx, cy, 2);
-        ctx.fillStyle = '#ff4414';
+        this.traceDiamond(ctx, cx, cy, 1.5);
+        const lGrad = ctx.createRadialGradient(cx, cy, 3, cx, cy, 46);
+        lGrad.addColorStop(0, '#fff07a');
+        lGrad.addColorStop(0.28, '#ff7d1a');
+        lGrad.addColorStop(0.7, '#d4290e');
+        lGrad.addColorStop(1, '#4d1009');
+        ctx.fillStyle = lGrad;
         ctx.fill();
-        ctx.strokeStyle = '#ffbe42';
-        ctx.lineWidth = 2.4;
+        // Flowing molten veins + dark obsidian crusts on banks
+        ctx.strokeStyle = 'rgba(255, 240, 148, 0.85)';
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.moveTo(cx - 24, cy - 6);
-        ctx.quadraticCurveTo(cx, cy + 5, cx + 24, cy - 4);
+        ctx.moveTo(cx - 26, cy - 7);
+        ctx.bezierCurveTo(cx - 8, cy + 6, cx + 8, cy - 9, cx + 26, cy + 5);
         ctx.stroke();
+        ctx.fillStyle = '#2d2222';
+        ctx.beginPath();
+        ctx.ellipse(cx - 20, cy + 4, 8, 3.5, 0.3, 0, Math.PI * 2);
+        ctx.ellipse(cx + 19, cy - 6, 7, 3, -0.25, 0, Math.PI * 2);
+        ctx.fill();
         break;
       }
       case 'thicket': {
-        // Tangled mossy roots & fern bushes (walkable at 2 Speed)
-        for (const [ox, oy, r] of [[-18, -2, 10], [16, -4, 9], [-4, 6, 8], [8, 5, 9]]) {
-          ctx.fillStyle = '#33592c';
+        // Sculpted tangled bramble roots & layered fern fronds (walkable at 2 Speed)
+        ctx.fillStyle = 'rgba(12, 22, 10, 0.44)';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + 4, 30, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Dark twisted woody vines
+        ctx.strokeStyle = '#3d2a1b';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(cx - 22, cy + 4);
+        ctx.quadraticCurveTo(cx - 6, cy - 10, cx + 10, cy + 5);
+        ctx.moveTo(cx - 12, cy - 5);
+        ctx.quadraticCurveTo(cx + 6, cy + 8, cx + 22, cy - 3);
+        ctx.stroke();
+        // Rich layered foliage clusters with sunlit top highlights
+        for (const [ox, oy, rx, ry] of [
+          [-16, -2, 11, 7],
+          [14, -4, 11, 7],
+          [-2, 5, 12, 7.5],
+          [3, -7, 10, 6.5]
+        ]) {
+          ctx.fillStyle = '#22451d';
           ctx.beginPath();
-          ctx.arc(cx + ox, cy + oy, r, 0, Math.PI * 2);
+          ctx.ellipse(cx + ox, cy + oy + 2, rx, ry, 0, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = '#538a42';
+          ctx.fillStyle = '#3d7430';
           ctx.beginPath();
-          ctx.arc(cx + ox - 2, cy + oy - 2, r * 0.65, 0, Math.PI * 2);
+          ctx.ellipse(cx + ox - 1, cy + oy, rx * 0.82, ry * 0.78, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#73b349';
+          ctx.beginPath();
+          ctx.ellipse(cx + ox - 3, cy + oy - 2, rx * 0.45, ry * 0.42, 0, 0, Math.PI * 2);
           ctx.fill();
         }
         break;
       }
       case 'tall_tree': {
-        // Trunk + layered canopy blocking LOS
-        ctx.fillStyle = '#4e3522';
-        ctx.fillRect(cx - 4, cy - 22, 8, 22);
-        for (const [oy, r, col] of [[-26, 18, '#2c5426'], [-34, 15, '#3f7333'], [-41, 10, '#5a9447']] as const) {
+        // Sculpted ancient forest tree with gnarled roots, textured bark, and rich dappled canopy
+        ctx.fillStyle = 'rgba(10, 18, 9, 0.5)';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + 6, 26, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Gnarled roots & tapered bark trunk
+        ctx.fillStyle = '#47301d';
+        ctx.strokeStyle = '#23160c';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(cx - 11, cy + 6);
+        ctx.quadraticCurveTo(cx - 5, cy - 2, cx - 5, cy - 24);
+        ctx.lineTo(cx + 5, cy - 24);
+        ctx.quadraticCurveTo(cx + 5, cy - 2, cx + 11, cy + 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Multi-tiered shaded foliage crown
+        const puffs: Array<[number, number, number, number, string]> = [
+          [-12, -26, 15, 11, '#1f421a'],
+          [12, -25, 14, 11, '#1b3a17'],
+          [0, -24, 18, 12, '#285222'],
+          [-9, -35, 14, 11, '#366b2b'],
+          [10, -34, 13, 10, '#2d5c24'],
+          [0, -39, 15, 11, '#4c8839'],
+          [-4, -44, 10, 7, '#72b050']
+        ];
+        for (const [ox, oy, rx, ry, col] of puffs) {
           ctx.fillStyle = col;
           ctx.beginPath();
-          ctx.arc(cx, cy + oy, r, 0, Math.PI * 2);
+          ctx.ellipse(cx + ox, cy + oy, rx, ry, 0, 0, Math.PI * 2);
           ctx.fill();
         }
         break;
       }
       case 'mountain_outcrop': {
+        const rockImg = this.getTextureImage('prop_rock_outcrop');
+        if (rockImg) {
+          const w = 78;
+          const h = (w * rockImg.height) / Math.max(1, rockImg.width);
+          ctx.drawImage(rockImg, cx - w / 2, cy + 14 - h, w, h);
+          break;
+        }
         // Reference 9: Mossy grey rock outcrop sitting on a grass base!
         ctx.fillStyle = '#62a34b';
         ctx.beginPath();
@@ -2121,6 +2362,14 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
 
     if (tile.structureType === 'gatehouse') {
+      const ghImg = this.getTextureImage('prop_gatehouse');
+      if (ghImg) {
+        const w = 74;
+        const h = (w * ghImg.height) / Math.max(1, ghImg.width);
+        ctx.drawImage(ghImg, cx - w / 2, cy + 16 - h, w, h);
+        ctx.restore();
+        return;
+      }
       // Reference 8: Carved stone gateway with twin pillars & open arch
       ctx.fillStyle = '#7e807b';
       ctx.strokeStyle = '#2d2f2e';
@@ -2134,26 +2383,31 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.fillRect(cx - 26, cy - 42, 52, 11);
       ctx.strokeRect(cx - 26, cy - 42, 52, 11);
     } else if (tile.structureType === 'ruined_temple') {
-      // Reference 5: Mossy ruined stone temple columns & arched walls
-      ctx.fillStyle = '#a8a28e';
-      ctx.strokeStyle = '#38352d';
-      ctx.lineWidth = 1.5;
-      if (tile.structureRole === 'entrance') {
-        // Open arched doorway pillars
-        ctx.fillRect(cx - 20, cy - 28, 7, 28);
-        ctx.fillRect(cx + 13, cy - 28, 7, 28);
-        ctx.fillRect(cx - 22, cy - 34, 44, 7);
-        ctx.fillStyle = '#5f9c46';
-        ctx.fillRect(cx - 18, cy - 36, 16, 4);
-      } else {
-        // Mossy temple cornice & broken roof block
-        ctx.fillRect(cx - 24, cy - 30, 48, 24);
-        ctx.strokeRect(cx - 24, cy - 30, 48, 24);
-        ctx.fillStyle = '#629e47';
+      const rtImg = this.getTextureImage('prop_ruined_temple');
+      if (rtImg && tile.structureRole === 'entrance') {
+        const w = 88;
+        const h = (w * rtImg.height) / Math.max(1, rtImg.width);
+        ctx.drawImage(rtImg, cx - w / 2, cy + 16 - h, w, h);
+        ctx.restore();
+        return;
+      }
+      // Interior / wing tiles of the ruined temple: sculpted broken mossy temple wall & columns!
+      const wallImg = this.getTextureImage('prop_stone_wall');
+      if (wallImg) {
+        const w = 52;
+        const h = (w * wallImg.height) / Math.max(1, wallImg.width);
+        ctx.save();
+        ctx.globalAlpha = explorerInside ? 0.24 : 0.92;
+        ctx.drawImage(wallImg, cx - w / 2, cy + 12 - h, w, h);
+        // Drape lush green moss across the ruined wall top
+        ctx.fillStyle = '#558e3b';
         ctx.beginPath();
-        ctx.ellipse(cx - 6, cy - 30, 14, 5, 0, 0, Math.PI * 2);
-        ctx.ellipse(cx + 12, cy - 28, 10, 4, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx - 6, cy + 14 - h, 14, 5, -0.1, 0, Math.PI * 2);
+        ctx.ellipse(cx + 8, cy + 16 - h, 10, 4, 0.15, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
+        ctx.restore();
+        return;
       }
     }
     ctx.restore();

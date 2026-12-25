@@ -2394,12 +2394,13 @@ body,
   }
 
   .explorer-card {
-    width: 300px;
+    width: 348px;
   }
 
   .explorer-card-header {
     padding: 5px 8px;
-    gap: 6px;
+    gap: 5px 8px;
+    flex-wrap: wrap;
   }
 
   .explorer-mini-portrait {
