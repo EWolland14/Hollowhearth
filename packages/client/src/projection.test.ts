@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeBoardTableAlignment,
   computeMapWorldBounds,
   computeRoundTableMetrics,
+  computeTableLegGeometry,
   computeTileDepthAngle,
   degToRad,
   getBoardOuterCorners,
@@ -98,6 +100,43 @@ describe('Hollowhearth Continuous 360-Degree Isometric Projection, Table Geometr
         const norm = Math.sqrt((c.x / table.rx) ** 2 + (c.y / table.ry) ** 2);
         expect(norm).toBeGreaterThan(0.58);
         expect(norm).toBeLessThan(0.72);
+      }
+    }
+  });
+
+  it('centers the board on the tabletop ellipse within 4px, keeps all four side margins equal at default angle, and enforces 4-leg layout and depth order at every angle', () => {
+    const table = computeRoundTableMetrics(W, H, 1.5);
+    const viewports = [
+      { width: 1920, height: 1080, zoom: 0.44 },
+      { width: 1366, height: 768, zoom: 0.31 }
+    ];
+
+    for (const deg of [0, 37, 90, 142, 180, 270]) {
+      const rad = degToRad(deg);
+      const align = computeBoardTableAlignment(W, H, rad, table.rx, table.ry, 0.24);
+      for (const vp of viewports) {
+        const dxScreen = Math.abs(align.boardCenter.x - align.tableTopCenter.x) * vp.zoom;
+        const dyScreen = Math.abs(align.boardCenter.y - align.tableTopCenter.y) * vp.zoom;
+        expect(dxScreen).toBeLessThanOrEqual(4);
+        expect(dyScreen).toBeLessThanOrEqual(4);
+        expect(align.minCornerRimGapWorld * vp.zoom).toBeGreaterThanOrEqual(12);
+      }
+
+      if (deg === 0) {
+        // Default angle: all 4 sides of the board have identical screen margins (diff <= 4px)
+        const marginsPx = align.sideMarginsWorld.map((m) => m * 0.44);
+        const spread = Math.max(...marginsPx) - Math.min(...marginsPx);
+        expect(spread).toBeLessThanOrEqual(4);
+      }
+
+      // 4 legs placed at exact 45, 135, 225, 315 degrees at identical radial distance from center
+      const legs = computeTableLegGeometry(table.rx, table.ry, table.rimThicknessPx, rad);
+      expect(legs).toHaveLength(4);
+      expect(legs.map((l) => l.baseAngleDeg)).toEqual([45, 135, 225, 315]);
+      for (const leg of legs) {
+        expect(leg.orbitRatio).toBe(legs[0].orbitRatio);
+        // Back legs have sinA <= 0 (drawn before tabletop); front legs have sinA > 0 (drawn after tabletop rim)
+        expect(leg.isFront).toBe(leg.sinA > 0);
       }
     }
   });

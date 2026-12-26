@@ -357,6 +357,120 @@ export function computeRoundTableMetrics(
   return { centerX: 0, centerY: 0, radiusGrid, rx, ry, rimThicknessPx, legDropPx, bounds };
 }
 
+export interface TableLegGeometry {
+  index: number;
+  baseAngleDeg: 45 | 135 | 225 | 315;
+  angleRad: number;
+  sinA: number;
+  cosA: number;
+  /** True when the leg is on the front half of the table (drawn after the table rim, clipped below rimBottomY). */
+  isFront: boolean;
+  /** Ground-plane radial distance ratio from table center (identical for all 4 legs at every angle). */
+  orbitRatio: number;
+  x: number;
+  /** Y coordinate on the underside of the table where the leg post attaches. */
+  undersideY: number;
+  /** Bottom Y of the table's cylindrical rim directly at this leg's X coordinate. */
+  rimBottomY: number;
+  /** Floor Y coordinate where the bottom of the iron foot cap rests. */
+  footY: number;
+}
+
+/**
+ * Computes exact geometry for the 4 wooden table legs placed at 45, 135, 225, and 315 degrees around
+ * the table's center at a constant radial distance. Back legs (sinA <= 0) are drawn before the tabletop;
+ * front legs (sinA > 0) are drawn after the tabletop rim starting flush at rimBottomY so no leg ever
+ * draws over the tabletop.
+ */
+export function computeTableLegGeometry(
+  rx: number,
+  ry: number,
+  rimThicknessPx: number,
+  angleRad: number,
+  orbitRatio = 0.8,
+  legHeightPx = 515
+): TableLegGeometry[] {
+  const baseAngles: Array<45 | 135 | 225 | 315> = [45, 135, 225, 315];
+  const legs: TableLegGeometry[] = [];
+  for (let i = 0; i < 4; i++) {
+    const baseDeg = baseAngles[i];
+    const a = angleRad + degToRad(baseDeg);
+    const cosA = Math.cos(a);
+    const sinA = Math.sin(a);
+    const x = cosA * rx * orbitRatio;
+    const undersideY = sinA * ry * orbitRatio + rimThicknessPx * 0.72;
+    const normX = Math.min(0.999, Math.abs(x) / Math.max(1, rx));
+    const rimBottomY = rimThicknessPx + ry * Math.sqrt(Math.max(0, 1 - normX * normX));
+    const footY = undersideY + legHeightPx;
+    legs.push({
+      index: i,
+      baseAngleDeg: baseDeg,
+      angleRad: a,
+      sinA,
+      cosA,
+      isFront: sinA > 0,
+      orbitRatio,
+      x,
+      undersideY,
+      rimBottomY,
+      footY
+    });
+  }
+  return legs;
+}
+
+/**
+ * Computes exact world-space centering and rim-margin metrics between the 4 projected square board
+ * corners and the round table top ellipse centered at (0, 0).
+ */
+export function computeBoardTableAlignment(
+  width: number,
+  height: number,
+  angleRad: number,
+  rx: number,
+  ry: number,
+  gridPad = 0.24
+): {
+  boardCenter: IsoPoint;
+  tableTopCenter: IsoPoint;
+  boardCorners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint];
+  /** Radial world distances from each of the 4 board side midpoints to the tabletop ellipse rim. */
+  sideMarginsWorld: [number, number, number, number];
+  /** Minimum world distance from any board corner to the tabletop ellipse rim along its ray from center. */
+  minCornerRimGapWorld: number;
+} {
+  const boardCorners = getBoardOuterCorners(width, height, angleRad, gridPad);
+  const boardCenter: IsoPoint = {
+    x: (boardCorners[0].x + boardCorners[1].x + boardCorners[2].x + boardCorners[3].x) / 4,
+    y: (boardCorners[0].y + boardCorners[1].y + boardCorners[2].y + boardCorners[3].y) / 4
+  };
+  const tableTopCenter: IsoPoint = { x: 0, y: 0 };
+
+  const rayToRimDist = (p: IsoPoint): number => {
+    const t = Math.hypot(p.x / rx, p.y / ry);
+    if (t <= 1e-6) return Math.min(rx, ry);
+    const rimX = p.x / t;
+    const rimY = p.y / t;
+    return Math.hypot(rimX - p.x, rimY - p.y);
+  };
+
+  const sideMarginsWorld: [number, number, number, number] = [0, 1, 2, 3].map((i) => {
+    const a = boardCorners[i];
+    const b = boardCorners[(i + 1) % 4];
+    return rayToRimDist({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  }) as [number, number, number, number];
+
+  const minCornerRimGapWorld = Math.min(...boardCorners.map(rayToRimDist));
+
+  return {
+    boardCenter,
+    tableTopCenter,
+    boardCorners,
+    sideMarginsWorld,
+    minCornerRimGapWorld
+  };
+}
+
 /**
  * Projects all (width * height) tiles at the given angle and computes the exact world-space
  * bounding box of the map (including tile corners and elevated height/skirt bounds).

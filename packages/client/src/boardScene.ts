@@ -20,8 +20,10 @@ import {
   type TileState
 } from '@hollowhearth/engine';
 import {
+  computeBoardTableAlignment,
   computeMapWorldBounds,
   computeRoundTableMetrics,
+  computeTableLegGeometry,
   computeTileDepthAngle,
   degToRad,
   getBoardOuterCorners,
@@ -36,7 +38,8 @@ import {
   tileSkirtPx,
   type BoundingBox,
   type IsoPoint,
-  type RotationStep
+  type RotationStep,
+  type TableLegGeometry
 } from './projection.js';
 
 export type BoardInteractionMode =
@@ -961,11 +964,18 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.applyCameraTransform();
   }
 
-  /** Returns live screen-pixel bounding boxes & centering deltas for board vs round table (used by verification). */
+  /** Returns exact screen-pixel centering & margin metrics for board corners vs tabletop ellipse center. */
   public getCenteringMetrics(): {
     viewport: { width: number; height: number };
     rotation: RotationStep;
     angleDeg: number;
+    boardCenterScreen: IsoPoint;
+    tableTopCenterScreen: IsoPoint;
+    centerDeltaX: number;
+    centerDeltaY: number;
+    sideMarginsScreen: [number, number, number, number];
+    sideMarginSpreadPx: number;
+    minCornerRimGapPx: number;
     mapScreenBox: BoundingBox;
     matScreenBox: BoundingBox;
     deltaX: number;
@@ -975,14 +985,28 @@ export class IsometricBoardScene extends Phaser.Scene {
     const cam = this.cameras.main;
     const vw = this.scale.width || window.innerWidth;
     const vh = this.scale.height || window.innerHeight;
+    const angleRad = this.getAngleRad();
     const mapW = computeMapWorldBounds(
       Object.values(this.state.tiles),
       this.state.width,
       this.state.height,
       0,
-      this.getAngleRad()
+      angleRad
     );
-    const tableW = computeRoundTableMetrics(this.state.width, this.state.height, 1.5).bounds;
+    const tableMetrics = computeRoundTableMetrics(this.state.width, this.state.height, 1.5);
+    const align = computeBoardTableAlignment(
+      this.state.width,
+      this.state.height,
+      angleRad,
+      tableMetrics.rx,
+      tableMetrics.ry,
+      0.24
+    );
+
+    const toScreenPt = (p: IsoPoint): IsoPoint => ({
+      x: (p.x - cam.worldView.x) * cam.zoom,
+      y: (p.y - cam.worldView.y) * cam.zoom
+    });
 
     const toScreenBox = (b: BoundingBox): BoundingBox => {
       const sx1 = (b.minX - cam.worldView.x) * cam.zoom;
@@ -1001,16 +1025,40 @@ export class IsometricBoardScene extends Phaser.Scene {
       };
     };
 
+    const boardCenterScreen = toScreenPt(align.boardCenter);
+    const tableTopCenterScreen = toScreenPt(align.tableTopCenter);
+    const centerDeltaX = Math.abs(boardCenterScreen.x - tableTopCenterScreen.x);
+    const centerDeltaY = Math.abs(boardCenterScreen.y - tableTopCenterScreen.y);
+    const sideMarginsScreen = align.sideMarginsWorld.map((m) => m * cam.zoom) as [number, number, number, number];
+    const sideMarginSpreadPx = Math.max(...sideMarginsScreen) - Math.min(...sideMarginsScreen);
+    const minCornerRimGapPx = align.minCornerRimGapWorld * cam.zoom;
+
     const mapScreenBox = toScreenBox(mapW);
-    const matScreenBox = toScreenBox(tableW);
+    const matScreenBox = toScreenBox({
+      minX: -tableMetrics.rx,
+      maxX: tableMetrics.rx,
+      minY: -tableMetrics.ry,
+      maxY: tableMetrics.ry,
+      width: tableMetrics.rx * 2,
+      height: tableMetrics.ry * 2,
+      centerX: 0,
+      centerY: 0
+    });
     return {
       viewport: { width: vw, height: vh },
       rotation: this.getRotation(),
       angleDeg: this.getAngleDeg(),
+      boardCenterScreen,
+      tableTopCenterScreen,
+      centerDeltaX,
+      centerDeltaY,
+      sideMarginsScreen,
+      sideMarginSpreadPx,
+      minCornerRimGapPx,
       mapScreenBox,
       matScreenBox,
-      deltaX: Math.abs(mapScreenBox.centerX - matScreenBox.centerX),
-      deltaY: Math.abs(mapScreenBox.centerY - matScreenBox.centerY)
+      deltaX: centerDeltaX,
+      deltaY: centerDeltaY
     };
   }
 
@@ -1355,8 +1403,123 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   /**
-   * Section 2: Thick plank round wooden table with carved beveled wood rim, dark iron band straps,
-   * iron rivets, and grounded splayed iron-banded timber legs resting on the medieval room floor.
+   * Draws a single wooden table leg post with an iron top collar, iron foot cap, and soft blurred
+   * contact shadow (opacity <= 35%, centered directly under the foot).
+   */
+  private paintSingleTableLeg(
+    ctx: CanvasRenderingContext2D,
+    leg: TableLegGeometry,
+    cx: number,
+    cy: number
+  ): void {
+    const legX = cx + leg.x;
+    const footY = cy + leg.footY;
+    // Front legs attach cleanly flush underneath the curved outer table rim (never overlapping the tabletop or rim);
+    // back legs start at their true underside attachment behind the tabletop (drawn before tabletop).
+    const startY = leg.isFront ? cy + leg.rimBottomY - 1 : cy + leg.undersideY;
+    const shaftH = footY - startY;
+    if (shaftH <= 4) return;
+
+    const halfW = 42;
+    const isRear = !leg.isFront;
+
+    ctx.save();
+
+    // 1. Soft blurred contact shadow centered directly under the foot (strictly <= 35% opacity, no hard edge!)
+    const shadowRx = halfW * 1.38;
+    const shadowRy = 24;
+    const footShadow = ctx.createRadialGradient(legX, footY + 4, 4, legX, footY + 4, shadowRx);
+    footShadow.addColorStop(0, 'rgba(4, 2, 2, 0.34)');
+    footShadow.addColorStop(0.5, 'rgba(4, 2, 2, 0.20)');
+    footShadow.addColorStop(0.82, 'rgba(4, 2, 2, 0.06)');
+    footShadow.addColorStop(1, 'rgba(4, 2, 2, 0)');
+    ctx.fillStyle = footShadow;
+    ctx.beginPath();
+    ctx.ellipse(legX, footY + 4, shadowRx, shadowRy, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Carved solid oak wood post
+    const postGrad = ctx.createLinearGradient(legX - halfW, startY, legX + halfW, startY);
+    postGrad.addColorStop(0, isRear ? '#22140a' : '#351f10');
+    postGrad.addColorStop(0.36, isRear ? '#4a2d18' : '#764b29');
+    postGrad.addColorStop(0.7, isRear ? '#372010' : '#57351b');
+    postGrad.addColorStop(1, '#1c0f06');
+    ctx.fillStyle = postGrad;
+    ctx.beginPath();
+    ctx.roundRect(legX - halfW, startY, halfW * 2, shaftH, [3, 3, 5, 5]);
+    ctx.fill();
+    ctx.strokeStyle = '#150b05';
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+
+    // Subtle vertical oak grain grooves along the wood post
+    ctx.strokeStyle = 'rgba(18, 9, 4, 0.42)';
+    ctx.lineWidth = 1.6;
+    for (const f of [-0.45, -0.05, 0.36]) {
+      ctx.beginPath();
+      ctx.moveTo(legX + halfW * f, startY + 26);
+      ctx.lineTo(legX + halfW * f, footY - 28);
+      ctx.stroke();
+    }
+
+    // 3. Forged iron top collar right where the leg meets the underside of the table
+    const collarH = Math.min(34, shaftH * 0.28);
+    const collarGrad = ctx.createLinearGradient(legX - halfW - 4, startY, legX + halfW + 4, startY);
+    collarGrad.addColorStop(0, '#181a1f');
+    collarGrad.addColorStop(0.4, '#343842');
+    collarGrad.addColorStop(1, '#14161b');
+    ctx.fillStyle = collarGrad;
+    ctx.beginPath();
+    ctx.roundRect(legX - halfW - 4, startY, (halfW + 4) * 2, collarH, 3);
+    ctx.fill();
+    ctx.strokeStyle = '#0e1014';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Domed iron rivet on the top collar
+    ctx.fillStyle = '#5e6470';
+    ctx.beginPath();
+    ctx.arc(legX, startY + collarH * 0.52, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#a4acbe';
+    ctx.beginPath();
+    ctx.arc(legX - 1.6, startY + collarH * 0.52 - 1.6, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4. Forged iron foot cap at the bottom of the leg resting squarely on the floor
+    const capH = Math.min(32, shaftH * 0.26);
+    const capY = footY - capH;
+    const capGrad = ctx.createLinearGradient(legX - halfW - 4, capY, legX + halfW + 4, capY);
+    capGrad.addColorStop(0, '#17191e');
+    capGrad.addColorStop(0.38, '#383c47');
+    capGrad.addColorStop(0.75, '#252830');
+    capGrad.addColorStop(1, '#121419');
+    ctx.fillStyle = capGrad;
+    ctx.beginPath();
+    ctx.roundRect(legX - halfW - 4, capY, (halfW + 4) * 2, capH, [2, 2, 6, 6]);
+    ctx.fill();
+    ctx.strokeStyle = '#0d0f13';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Foot cap rivets
+    for (const rxOff of [-halfW * 0.45, halfW * 0.45]) {
+      ctx.fillStyle = '#626876';
+      ctx.beginPath();
+      ctx.arc(legX + rxOff, capY + capH * 0.48, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#a8b0c2';
+      ctx.beginPath();
+      ctx.arc(legX + rxOff - 1.2, capY + capH * 0.48 - 1.2, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Section 2: Round wooden table with carved oak planks, forged iron rim bands & rivets, and 4 legs
+   * at 45/135/225/315 deg. Back legs draw BEFORE the tabletop; front legs draw AFTER the tabletop rim.
    */
   private paintRoundWoodenTable(
     ctx: CanvasRenderingContext2D,
@@ -1368,162 +1531,29 @@ export class IsometricBoardScene extends Phaser.Scene {
   ): void {
     const cx = this.boardOriginX;
     const cy = this.boardOriginY;
-    const floorCenterY = cy + rimH + ry + legDropPx * 0.58;
+    const floorCenterY = cy + rimH + ry + legDropPx * 0.56;
 
     ctx.save();
 
-    // 1. Grounded floor shadow cast beneath the table & legs onto the medieval rug
-    const floorShadow = ctx.createRadialGradient(cx, floorCenterY, rx * 0.14, cx, floorCenterY, rx * 0.88);
-    floorShadow.addColorStop(0, 'rgba(3, 2, 2, 0.82)');
-    floorShadow.addColorStop(0.55, 'rgba(3, 2, 2, 0.54)');
-    floorShadow.addColorStop(0.85, 'rgba(3, 2, 2, 0.20)');
+    // 1. Broad soft ambient floor shadow under the whole table (strictly <= 35% opacity, soft blur)
+    const floorShadow = ctx.createRadialGradient(cx, floorCenterY, rx * 0.12, cx, floorCenterY, rx * 0.92);
+    floorShadow.addColorStop(0, 'rgba(3, 2, 2, 0.34)');
+    floorShadow.addColorStop(0.55, 'rgba(3, 2, 2, 0.22)');
+    floorShadow.addColorStop(0.84, 'rgba(3, 2, 2, 0.08)');
     floorShadow.addColorStop(1, 'rgba(3, 2, 2, 0)');
     ctx.fillStyle = floorShadow;
     ctx.beginPath();
-    ctx.ellipse(cx, floorCenterY, rx * 0.86, ry * 0.44, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, floorCenterY, rx * 0.90, ry * 0.46, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Four sturdy splayed carved-oak legs with forged iron collar bands & arched trestle cross-beam (matching reference table!)
-    interface LegSpec {
-      topX: number;
-      topY: number;
-      footX: number;
-      footY: number;
-      sinA: number;
-      cosA: number;
-    }
-    const legs: LegSpec[] = [];
-    // Attach under the oak table rim and splay visibly downward onto the medieval room floor below the rim!
-    const legSpanY = 460; // physical table leg height in world pixels (~0.48x table radius, matching reference proportions)
-    for (let i = 0; i < 4; i++) {
-      const a = angleRad + Math.PI * 0.22 + i * (Math.PI / 2);
-      const cosA = Math.cos(a);
-      const sinA = Math.sin(a);
-      const topX = cx + cosA * (rx * 0.44);
-      const topY = cy + sinA * (ry * 0.48) + rimH - 10;
-      const footX = cx + cosA * (rx * 0.62);
-      const footY = cy + sinA * (ry * 0.68) + rimH + legSpanY;
-      legs.push({ topX, topY, footX, footY, sinA, cosA });
-    }
-    // Sort legs back-to-front by floor Y so rear legs sit properly behind the central stretcher & front legs
-    legs.sort((a, b) => a.footY - b.footY);
+    // Compute exact 4-leg geometry at 45, 135, 225, 315 degrees (equal distance from center at every angle)
+    const allLegs = computeTableLegGeometry(rx, ry, rimH, angleRad, 0.8, 515);
+    const backLegs = allLegs.filter((l) => !l.isFront).sort((a, b) => a.footY - b.footY);
+    const frontLegs = allLegs.filter((l) => l.isFront).sort((a, b) => a.footY - b.footY);
 
-    // Draw dark curved under-apron timber stretcher arch connecting the legs visibly beneath the front rim!
-    const visibleFrontLegs = legs.filter((l) => l.sinA > -0.15);
-    if (visibleFrontLegs.length >= 2) {
-      const leftLeg = visibleFrontLegs.reduce((a, b) => (a.footX < b.footX ? a : b));
-      const rightLeg = visibleFrontLegs.reduce((a, b) => (a.footX > b.footX ? a : b));
-      const lx = leftLeg.topX * 0.35 + leftLeg.footX * 0.65;
-      const ly = leftLeg.topY * 0.35 + leftLeg.footY * 0.65;
-      const rxArch = rightLeg.topX * 0.35 + rightLeg.footX * 0.65;
-      const ryArch = rightLeg.topY * 0.35 + rightLeg.footY * 0.65;
-      const midX = (lx + rxArch) / 2;
-      const archCrownY = cy + ry + rimH + 14;
-      ctx.strokeStyle = '#190e06';
-      ctx.lineWidth = 54;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(lx, ly);
-      ctx.quadraticCurveTo(midX, archCrownY, rxArch, ryArch);
-      ctx.stroke();
-      ctx.strokeStyle = '#4e3018';
-      ctx.lineWidth = 44;
-      ctx.stroke();
-      ctx.strokeStyle = '#734a28';
-      ctx.lineWidth = 18;
-      ctx.stroke();
-    }
-
-    // Draw each splayed carved oak leg with foot contact shadow, wood grain, iron band, and rivets
-    for (const leg of legs) {
-      // Only draw legs whose feet peek visibly out from behind the tabletop ellipse
-      const rimYAtFootX =
-        Math.abs(leg.footX - cx) < rx
-          ? cy + rimH + ry * Math.sqrt(Math.max(0, 1 - ((leg.footX - cx) / rx) ** 2))
-          : cy + rimH;
-      if (leg.footY < rimYAtFootX - 10) continue;
-      const isRear = leg.sinA < 0.05;
-
-      // Crisp dark contact shadow right under each wooden foot planting it firmly on the floor
-      ctx.fillStyle = 'rgba(2, 1, 1, 0.88)';
-      ctx.beginPath();
-      ctx.ellipse(leg.footX, leg.footY + 6, 72, 26, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Splayed thick carved timber leg shaft (chunky medieval oak matching the reference table)
-      const dx = leg.footX - leg.topX;
-      const dy = leg.footY - leg.topY;
-      const len = Math.max(1, Math.hypot(dx, dy));
-      const nx = -dy / len;
-      const ny = dx / len;
-      const topHalfW = 46;
-      const botHalfW = 54;
-
-      const pTL = { x: leg.topX - nx * topHalfW, y: leg.topY - ny * topHalfW };
-      const pTR = { x: leg.topX + nx * topHalfW, y: leg.topY + ny * topHalfW };
-      const pBR = { x: leg.footX + nx * botHalfW, y: leg.footY + ny * botHalfW };
-      const pBL = { x: leg.footX - nx * botHalfW, y: leg.footY - ny * botHalfW };
-
-      const legGrad = ctx.createLinearGradient(pBL.x, pBL.y, pBR.x, pBR.y);
-      legGrad.addColorStop(0, isRear ? '#221309' : '#3a2211');
-      legGrad.addColorStop(0.35, isRear ? '#492c17' : '#7b4e2b');
-      legGrad.addColorStop(0.68, isRear ? '#382111' : '#5c381d');
-      legGrad.addColorStop(1, '#1d1007');
-      ctx.fillStyle = legGrad;
-      ctx.beginPath();
-      ctx.moveTo(pTL.x, pTL.y);
-      ctx.lineTo(pTR.x, pTR.y);
-      ctx.lineTo(pBR.x, pBR.y);
-      ctx.lineTo(pBL.x, pBL.y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#140a04';
-      ctx.lineWidth = 3.2;
-      ctx.stroke();
-
-      // Carved vertical oak wood grain grooves along the leg
-      ctx.strokeStyle = 'rgba(20, 10, 4, 0.46)';
-      ctx.lineWidth = 2;
-      for (const f of [-0.42, -0.08, 0.28, 0.54]) {
-        ctx.beginPath();
-        ctx.moveTo(leg.topX + nx * topHalfW * f, leg.topY + ny * topHalfW * f);
-        ctx.lineTo(leg.footX + nx * botHalfW * f, leg.footY + ny * botHalfW * f);
-        ctx.stroke();
-      }
-
-      // Forged iron collar band + large domed iron rivet positioned prominently on the visible lower leg shaft!
-      const b0 = 0.74;
-      const b1 = 0.85;
-      const bandHW0 = topHalfW + (botHalfW - topHalfW) * b0 + 4;
-      const bandHW1 = topHalfW + (botHalfW - topHalfW) * b1 + 4;
-      const bx0 = leg.topX + dx * b0;
-      const by0 = leg.topY + dy * b0;
-      const bx1 = leg.topX + dx * b1;
-      const by1 = leg.topY + dy * b1;
-
-      ctx.fillStyle = '#252830';
-      ctx.beginPath();
-      ctx.moveTo(bx0 - nx * bandHW0, by0 - ny * bandHW0);
-      ctx.lineTo(bx0 + nx * bandHW0, by0 + ny * bandHW0);
-      ctx.lineTo(bx1 + nx * bandHW1, by1 + ny * bandHW1);
-      ctx.lineTo(bx1 - nx * bandHW1, by1 - ny * bandHW1);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#111216';
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
-
-      // Domed metallic iron rivet centered on the leg collar band
-      const rxRiv = (bx0 + bx1) / 2;
-      const ryRiv = (by0 + by1) / 2;
-      ctx.fillStyle = '#5c616c';
-      ctx.beginPath();
-      ctx.arc(rxRiv, ryRiv, 9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#aab2c4';
-      ctx.beginPath();
-      ctx.arc(rxRiv - 2.4, ryRiv - 2.4, 3, 0, Math.PI * 2);
-      ctx.fill();
+    // 2. Draw BACK legs strictly BEFORE the tabletop and rim so depth order is always exact!
+    for (const leg of backLegs) {
+      this.paintSingleTableLeg(ctx, leg, cx, cy);
     }
 
     // 3. Thick cylindrical carved wood outer rim & lower iron edge band
@@ -1553,7 +1583,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.ellipse(cx, cy + rimH - 16, rx - 2, ry - 2, 0, 0.06, Math.PI - 0.06);
     ctx.stroke();
 
-    // 4. Twelve forged iron vertical rim straps + domed iron rivets orbiting smoothly around the front edge!
+    // 4. Twelve forged iron vertical rim straps + domed iron rivets orbiting smoothly around the front edge
     const strapCount = 12;
     for (let i = 0; i < strapCount; i++) {
       const a = angleRad + (i * Math.PI * 2) / strapCount;
@@ -1580,7 +1610,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.fill();
     }
 
-    // 5. Rotating circular oak-plank tabletop surface (actual reference plank wood texture warped to higher-angle ellipse!)
+    // 5. Rotating circular oak-plank tabletop surface (centered concentrically at cx, cy)
     const topImg = this.getTextureImage('round_table_top');
     ctx.save();
     ctx.beginPath();
@@ -1617,6 +1647,11 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.beginPath();
     ctx.ellipse(cx, cy + rimH, rx, ry, 0, 0.02, Math.PI - 0.02);
     ctx.stroke();
+
+    // 6. Draw FRONT legs strictly AFTER the tabletop & rim, attached flush under rimBottomY so no leg draws over the tabletop!
+    for (const leg of frontLegs) {
+      this.paintSingleTableLeg(ctx, leg, cx, cy);
+    }
 
     ctx.restore();
   }
