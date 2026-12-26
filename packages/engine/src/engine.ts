@@ -2205,6 +2205,9 @@ function dealDamageToEnemyTarget(
       actorId: attacker.id,
       data: { damage: totalDamage, formationBonus, remainingHealth: state.beast.health, coord: { ...state.beast.position } }
     });
+    if (state.chapterMode && totalDamage > 0) {
+      tryCompleteObjective(state, 'defeat_small_monster', attacker, content, events);
+    }
     if (state.beast.health === 0) {
       state.beast.defeatedAtPosition = { ...state.beast.position };
       state.beast.telegraphedTarget = null;

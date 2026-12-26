@@ -196,9 +196,9 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.load.image('medieval_room_bg', '/assets/medieval_room_bg.jpg');
     this.load.image('round_table_top', '/assets/round_table_top.png');
 
-    // Phase 3: Painted boss preview portraits (used on Book pages and board boss tokens)
+    // Standing boss figures (transparent full-body standees matching explorer style; portraits stay in Book only!)
     for (const bk of ['frost_warden', 'bone_abbot', 'magma_tyrant', 'thorn_mother', 'hollow_beast']) {
-      this.load.image(`boss_${bk}`, `/assets/bosses/${bk}.jpg`);
+      this.load.image(`boss_standee_${bk}`, `/assets/bosses/${bk}_standee.png`);
     }
 
     // High-detail sculpted 3D isometric terrain tile textures
@@ -868,8 +868,9 @@ export class IsometricBoardScene extends Phaser.Scene {
         tableMetrics.legHeightPx
       );
       const frontFootWorldY = Math.max(...defaultLegs.map((l) => l.footY));
-      const targetScreenX = vw <= 1440 ? vw * 0.452 : vw * 0.448;
-      const targetFootScreenY = vw <= 1440 ? vh * 0.840 : vh * 0.848;
+      // Match reference image table position: centered cleanly on the crimson carpet between Book & Prep panel
+      const targetScreenX = vw <= 1440 ? vw * 0.468 : vw * 0.515;
+      const targetFootScreenY = vw <= 1440 ? vh * 0.885 : vh * 0.892;
       return {
         x: tableMetrics.centerX - (targetScreenX - vw / 2) / roomZoom,
         y: frontFootWorldY - (targetFootScreenY - vh / 2) / roomZoom,
@@ -3830,14 +3831,18 @@ export class IsometricBoardScene extends Phaser.Scene {
 
   private paintBeastLairSigil(
     ctx: CanvasRenderingContext2D,
-    _cx: number,
-    _cy: number,
+    cx: number,
+    cy: number,
     corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
   ): void {
+    // Subtle carved bronze-stone floor rune (NO red outline; red outline shows ONLY on telegraph or valid target!)
     ctx.save();
     this.tracePoly(ctx, corners);
-    ctx.strokeStyle = '#d9483b';
-    ctx.lineWidth = 2.4;
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(186, 152, 92, 0.45)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 22, 11, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -4058,10 +4063,10 @@ export class IsometricBoardScene extends Phaser.Scene {
           }
         }
 
-        // Highlight valid targets within range prominently in gold/red
+        // Highlight valid targets within range prominently (red outline on boss tile ONLY when valid target!)
         for (const t of targets) {
           if (t.targetBeast) {
-            drawHighlight(state.beast.position, 0xf2c96b, 1.0, 3.2, 0.28);
+            drawHighlight(state.beast.position, 0xe05242, 1.0, 3.2, 0.24);
           } else if (t.monsterId) {
             const mon = state.monsters.find((m) => m.id === t.monsterId && !m.hidden);
             if (mon) drawHighlight(mon.position, 0xf2c96b, 1.0, 3.2, 0.28);
@@ -4354,69 +4359,64 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
     }
 
-    // Monsters / Bosses (always show Name + HP + intent while on board!)
+    // Small monsters are never drawn in chapter mode (Phase 3 & 4: Bosses are the only enemies!)
     const isTargeting = this.mode.kind === 'basic_strike' || this.mode.kind === 'card';
-    const intentMap = new Map(
-      (this.content ? getMonsterIntents(state, this.content) : []).map((i) => [i.monsterId, i])
-    );
-    for (const m of state.monsters) {
-      if (m.hidden) continue;
-      const tile = state.tiles[coordKey(m.position)];
-      const iso = this.project(m.position.x, m.position.y, tile?.revealed ? tile.height : 0);
-      const isHovered = this.hoveredCoord?.x === m.position.x && this.hoveredCoord?.y === m.position.y;
-      const dist = active ? manhattanDistance(active.position, m.position) : 99;
-      const targetable = isHovered || (isTargeting && dist <= 4) || dist <= 1;
+    if (!state.chapterMode) {
+      const intentMap = new Map(
+        (this.content ? getMonsterIntents(state, this.content) : []).map((i) => [i.monsterId, i])
+      );
+      for (const m of state.monsters) {
+        if (m.hidden) continue;
+        const tile = state.tiles[coordKey(m.position)];
+        const iso = this.project(m.position.x, m.position.y, tile?.revealed ? tile.height : 0);
+        const isHovered = this.hoveredCoord?.x === m.position.x && this.hoveredCoord?.y === m.position.y;
+        const dist = active ? manhattanDistance(active.position, m.position) : 99;
+        const targetable = isHovered || (isTargeting && dist <= 4) || dist <= 1;
 
-      if (targetable) {
-        this.tokenGfx.fillStyle(0xc2462f, 0.16);
-        this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 58, 28);
-        this.tokenGfx.fillStyle(0xe05542, 0.24);
-        this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 38, 18);
+        if (targetable) {
+          this.tokenGfx.fillStyle(0xc2462f, 0.16);
+          this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 58, 28);
+          this.tokenGfx.fillStyle(0xe05542, 0.24);
+          this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 38, 18);
+        }
+
+        this.tokenGfx.fillStyle(0x05060c, 0.54);
+        this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 34, 15);
+
+        const mobTex = `mob_${m.biomeId}`;
+        const spr = upsertSprite(`mob_${m.id}`, mobTex, iso.x, iso.y + 4, 62, 0.9);
+        if (spr) spr.clearTint();
+
+        const intent = intentMap.get(m.id);
+        const intentSub = intent ? `moves ${intent.moves}, hits ${intent.damage}` : `moves 1, hits ${m.attack}`;
+        addLabel(iso.x, iso.y - 56, `${m.name}  HP ${m.health}/${m.maxHealth}\n${intentSub}`, {
+          color: '#ffe0db',
+          plateBg: 'rgba(14, 8, 10, 0.80)'
+        });
       }
-
-      this.tokenGfx.fillStyle(0x05060c, 0.54);
-      this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 34, 15);
-
-      const mobTex = `mob_${m.biomeId}`;
-      const spr = upsertSprite(`mob_${m.id}`, mobTex, iso.x, iso.y + 4, 62, 0.9);
-      if (spr) spr.clearTint();
-
-      const intent = intentMap.get(m.id);
-      const intentSub = intent ? `moves ${intent.moves}, hits ${intent.damage}` : `moves 1, hits ${m.attack}`;
-      addLabel(iso.x, iso.y - 56, `${m.name}  HP ${m.health}/${m.maxHealth}\n${intentSub}`, {
-        color: '#ffe0db',
-        plateBg: 'rgba(14, 8, 10, 0.80)'
-      });
     }
 
-    // Awakened Boss / Beast (always shows "Name, Health, moves N, hits D" at >= 14px once on board!)
+    // Awakened Boss: Standing figure matching explorer scale/style, feet on tile surface, thin HP bar <= tile width, readable label >= 14px!
     if (state.beast.awakened && state.beast.health > 0 && !state.beast.hiddenByShadow) {
       const tile = state.tiles[coordKey(state.beast.position)];
       const iso = this.project(state.beast.position.x, state.beast.position.y, tile?.revealed ? tile.height : 0);
-      this.tokenGfx.fillStyle(0xc2462f, 0.28);
-      this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 76, 36);
-      this.tokenGfx.fillStyle(0x05060c, 0.62);
-      this.tokenGfx.fillEllipse(iso.x, iso.y + 6, 52, 22);
+
+      // Neutral soft ground shadow under the standing figure's feet (same grounding language as explorers!)
+      this.tokenGfx.fillStyle(0x05060c, 0.58);
+      this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 38, 16);
 
       const bossTexKey =
-        state.beast.bossId && this.textures.exists(`boss_${state.beast.bossId}`)
-          ? `boss_${state.beast.bossId}`
+        state.beast.bossId && this.textures.exists(`boss_standee_${state.beast.bossId}`)
+          ? `boss_standee_${state.beast.bossId}`
           : 'boss_titan';
-      const spr = upsertSprite('boss_titan', bossTexKey, iso.x, iso.y + 2, 74, 0.92);
+      const spr = upsertSprite('boss_titan', bossTexKey, iso.x, iso.y + 5, 74, 0.94);
       if (spr) spr.setVisible(true);
 
-      // Ornate gold-rimmed miniature frame around painted boss token
-      if (bossTexKey !== 'boss_titan') {
-        this.tokenGfx.lineStyle(3, 0xe8bd60, 0.95);
-        this.tokenGfx.strokeRect(iso.x - 37, iso.y - 68, 74, 74);
-        this.tokenGfx.lineStyle(1.5, 0x1a0c08, 0.9);
-        this.tokenGfx.strokeRect(iso.x - 39, iso.y - 70, 78, 78);
-      }
-
-      const barW = 84;
-      const barH = 6;
+      // Thin HP bar sitting just above the standing figure, strictly no wider than the tile (62px < 104px tile width)
+      const barW = 62;
+      const barH = 5;
       const bx = iso.x - barW / 2;
-      const by = iso.y - 80;
+      const by = iso.y - 78;
       const pct = Math.max(0, Math.min(1, state.beast.health / Math.max(1, state.beast.maxHealth)));
       this.tokenGfx.fillStyle(0x160a0d, 0.92);
       this.tokenGfx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
@@ -4428,7 +4428,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       const bossMoves = state.beast.moveSteps ?? this.content?.beast.moveSteps ?? 1;
       addLabel(
         iso.x,
-        iso.y - 102,
+        iso.y - 96,
         `${state.beast.name}, ${state.beast.health}/${state.beast.maxHealth} HP, moves ${bossMoves}, hits ${state.beast.attack}`,
         {
           fontFamily: 'Cinzel, Georgia, serif',
@@ -4612,10 +4612,10 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
 
     if (!tile.revealed) {
-      lines.push('Face down. Move nearby to scout terrain, or enter to discover.');
+      lines.push('Face down. Move nearby or use Scout to reveal terrain.');
     } else if (tile.isCamp) {
-      title = 'Camp';
-      lines.push('Fixed starting camp on the southern edge.');
+      title = 'Entrance';
+      lines.push('Chapter entrance camp on the southern edge.');
     } else {
       const bDef = this.content.biomes.get(tile.biome as any);
       title = bDef?.name ?? 'Revealed Tile';
@@ -4638,19 +4638,13 @@ export class IsometricBoardScene extends Phaser.Scene {
           } else if (tile.feature === 'pet_den') {
             lines.push('Structure: Pet Den (Adopt Ember Pup for 4 Arcs; 1 pet per run)');
           } else if (tile.feature === 'watchtower') {
-            lines.push('Structure: Watchtower (Reveals all tiles within 3 spaces permanently)');
-          } else if (tile.feature === 'monster_nest' && this.state.monsterNest) {
-            lines.push(
-              this.state.monsterNest.destroyed
-                ? 'Monster Nest (Destroyed)'
-                : `Monster Nest: HP ${this.state.monsterNest.health}/${this.state.monsterNest.maxHealth} (spawns 1 monster every 3 rounds)`
-            );
+            lines.push('Structure: Watchtower (Reveals nearby terrain around the tower)');
           } else if (tile.feature === 'altar') {
             lines.push(`Hollow Altar (${tile.featureUsed ? 'Used' : 'Spend 2 Arcs for 1 earned card'})`);
           } else if (tile.feature === 'well') {
             lines.push(`Ancient Well (${tile.featureUsed ? 'Used' : 'Heal to full Health once per run'})`);
           } else if (tile.feature === 'pressure_plate') {
-            lines.push(`Pressure Plate (${tile.featureUsed ? 'Triggered' : 'Reveals 1 hidden monster within 3 tiles'})`);
+            lines.push(`Pressure Plate (${tile.featureUsed ? 'Triggered' : 'Reveals nearby terrain'})`);
           } else if (tile.feature === 'collapsing_bridge') {
             lines.push('Collapsing Bridge (Cross once, then collapses into deep water)');
           } else if (tile.feature === 'spore_field') {
@@ -4667,7 +4661,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         this.state.beast.telegraphedTarget.x === tile.x &&
         this.state.beast.telegraphedTarget.y === tile.y
       ) {
-        lines.push(`Beast Telegraph: ${this.state.beast.telegraphedDamage} damage at start of next round (move off to avoid!)`);
+        lines.push(`${this.state.beast.name} Telegraph: ${this.state.beast.telegraphedDamage} damage at start of next round (move off to avoid!)`);
       }
       if (
         this.state.emberTideWarningCoord &&
@@ -4684,7 +4678,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         lines.push(`Monument of ${tile.monument.ownerName} (+1 Arc while adjacent)`);
       }
       if (tile.isBeastLair) {
-        lines.push("The Beast's Lair");
+        lines.push(`${this.state.beast.name}'s Lair`);
       }
     }
 
@@ -4693,10 +4687,12 @@ export class IsometricBoardScene extends Phaser.Scene {
         lines.push(`${e.name}: HP ${e.health}/${e.maxHealth} | SPD ${e.speedRemaining} | ARCS ${e.arcs}`);
       }
     }
-    const mon = this.state.monsters.find((m) => !m.hidden && m.position.x === tile.x && m.position.y === tile.y);
-    if (mon) {
-      const intent = getMonsterIntents(this.state, this.content).find((i) => i.monsterId === mon.id);
-      lines.push(intent ? intent.label : `${mon.name}: HP ${mon.health}/${mon.maxHealth}, Attack ${mon.attack}`);
+    if (!this.state.chapterMode) {
+      const mon = this.state.monsters.find((m) => !m.hidden && m.position.x === tile.x && m.position.y === tile.y);
+      if (mon) {
+        const intent = getMonsterIntents(this.state, this.content).find((i) => i.monsterId === mon.id);
+        lines.push(intent ? intent.label : `${mon.name}: HP ${mon.health}/${mon.maxHealth}, Attack ${mon.attack}`);
+      }
     }
     if (this.state.pet && this.state.pet.position.x === tile.x && this.state.pet.position.y === tile.y) {
       lines.push(

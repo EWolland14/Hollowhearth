@@ -42,7 +42,7 @@
     {
       "chapter": 5,
       "bossId": "hollow_beast",
-      "mapSize": 12,
+      "mapSize": 10,
       "primaryBiome": "sunken_ruins",
       "multiBiome": true,
       "hasPetDen": false

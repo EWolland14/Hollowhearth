@@ -20,7 +20,7 @@ describe('Hollowhearth Phase 3 — Five Chapters, Bosses, Scouting & Boss Story 
       { ch: 2, id: 'bone_abbot', name: 'Bone Abbot', hp: 18, atk: 3, spd: 1, size: 6, petDen: false },
       { ch: 3, id: 'magma_tyrant', name: 'Magma Tyrant', hp: 22, atk: 4, spd: 2, size: 6, petDen: true },
       { ch: 4, id: 'thorn_mother', name: 'Thorn Mother', hp: 26, atk: 4, spd: 0, size: 6, petDen: false },
-      { ch: 5, id: 'hollow_beast', name: 'The Hollow Beast', hp: 40, atk: 6, spd: 1, size: 12, petDen: true }
+      { ch: 5, id: 'hollow_beast', name: 'The Hollow Beast', hp: 40, atk: 6, spd: 1, size: 10, petDen: true }
     ];
 
     for (const ex of expected) {
@@ -264,5 +264,65 @@ describe('Hollowhearth Phase 3 — Five Chapters, Bosses, Scouting & Boss Story 
     expect(ch2.explorers[0].health).toBe(7);
     expect(ch2.explorers[0].arcs).toBe(5); // 4 carried over + 1 Turn-1 start-of-turn Arc
     expect(ch2.explorers[0].earnedCardIds).toEqual(['heavy_strike']);
+  });
+
+  it('Phase 4: validates Chapter 5 10x10 four-quarter map across 50 seeds (quarters, bottom-center entrance, top-right lair >= 6, border transitions, <=1 structure/type/quarter, no structure on lair, no small-monster text)', () => {
+    // No small-monster text in objectives, and exact Emmett / Noémie spellings
+    for (const obj of content.lists.objectives) {
+      expect(obj.description.toLowerCase()).not.toContain('small monster');
+      expect(obj.name.toLowerCase()).not.toContain('small monster');
+    }
+    expect(content.explorers.get('emmett')?.name).toBe('Emmett');
+    expect(content.explorers.get('noemie')?.name).toBe('Noémie');
+
+    for (let i = 0; i < 50; i++) {
+      const st = createGame({ seed: `p4-ch5-${i}`, explorerIds: ['emmett'], singlePlayer: true, chapter: 5 });
+      expect(st.width).toBe(10);
+      expect(st.height).toBe(10);
+      expect(st.monsters.length).toBe(0);
+      // Entrance at bottom center on seam between bottom-left (0..4) and bottom-right (5..9)
+      expect(st.campPosition).toEqual({ x: 4, y: 9 });
+      // Boss lair in top-right quarter (5..9, 0..4), >= 6 tiles from entrance
+      expect(st.beastLairPosition.x).toBeGreaterThanOrEqual(5);
+      expect(st.beastLairPosition.x).toBeLessThanOrEqual(9);
+      expect(st.beastLairPosition.y).toBeGreaterThanOrEqual(0);
+      expect(st.beastLairPosition.y).toBeLessThanOrEqual(4);
+      expect(manhattanDistance(st.campPosition, st.beastLairPosition)).toBeGreaterThanOrEqual(6);
+
+      // No structure sits on the lair
+      const lairTile = st.tiles[coordKey(st.beastLairPosition)];
+      expect(lairTile.isBeastLair).toBe(true);
+      expect(lairTile.feature).toBeNull();
+
+      // Verify exact 4-quarter biomes (excluding camp tile at 4,9)
+      const quarterStructures: Record<string, Set<string>> = {
+        tl: new Set(),
+        tr: new Set(),
+        br: new Set(),
+        bl: new Set()
+      };
+      for (const t of Object.values(st.tiles)) {
+        if (t.isCamp) continue;
+        const qKey = t.x < 5 ? (t.y < 5 ? 'tl' : 'bl') : (t.y < 5 ? 'tr' : 'br');
+        const expectedBiome =
+          qKey === 'tl'
+            ? 'frozen_span'
+            : qKey === 'tr'
+              ? 'sunken_ruins'
+              : qKey === 'br'
+                ? 'lava_depths'
+                : 'overgrown_terraces';
+        expect(t.biome).toBe(expectedBiome);
+        if (t.feature && ['healing_spring', 'watchtower', 'market', 'pet_den'].includes(t.feature)) {
+          expect(quarterStructures[qKey].has(t.feature)).toBe(false);
+          quarterStructures[qKey].add(t.feature);
+        }
+      }
+
+      // Verify borders between quarters have stone roads, bridges, or shorelines
+      expect(st.tiles[coordKey({ x: 4, y: 2 })].transition).toBe('bridge');
+      expect(st.tiles[coordKey({ x: 5, y: 7 })].transition).toBe('road');
+      expect(st.tiles[coordKey({ x: 2, y: 4 })].transition).toBe('shoreline');
+    }
   });
 });

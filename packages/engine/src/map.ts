@@ -1301,10 +1301,255 @@ export function generateMap(
 }
 
 /**
- * Phase 3 (Section 6): Generates a 6x6 single-biome chapter map for Chapters 1-4 from hand-designed biome templates,
- * or delegates to the 12x12 multi-biome map for Chapter 5.
- * Each 6x6 map has: entrance on bottom edge, boss lair >= 4 tiles from entrance, Healing Spring, Watchtower,
- * Pet Den on chapters 1 and 3 only, biome hazards & obstacles from templates, and entrance + structures visible from start.
+ * Phase 4 (Section 1): Generates the Chapter 5 10x10 four-quarter map:
+ * - Top left (x 0..4, y 0..4): Frozen Span
+ * - Top right (x 5..9, y 0..4): Sunken Ruins
+ * - Bottom right (x 5..9, y 5..9): Lava Depths
+ * - Bottom left (x 0..4, y 5..9): Overgrown Terraces
+ * - Entrance at bottom center seam (4, 9) between the two bottom quarters.
+ * - Boss lair (The Hollow Beast) in the top right quarter, >= 6 tiles from entrance.
+ * - Borders between quarters use stone roads, bridges, or shorelines.
+ * - At most one structure of each type per quarter, placed by seeded RNG, never on the lair.
+ */
+export function generateChapter5Map(
+  content: ContentBundle,
+  rng: SeededRng
+): GeneratedMapResult & { width: number; height: number } {
+  const size = 10;
+  const campPosition: Coord = { x: 4, y: 9 }; // bottom center on seam between bottom-left (0..4) and bottom-right (5..9)
+  const tiles: Record<string, TileState> = {};
+
+  const quarterBiomeAt = (x: number, y: number): BiomeId => {
+    if (x < 5 && y < 5) return 'frozen_span';
+    if (x >= 5 && y < 5) return 'sunken_ruins';
+    if (x >= 5 && y >= 5) return 'lava_depths';
+    return 'overgrown_terraces';
+  };
+
+  const chosenTemplates: Record<BiomeId, MapTemplateDef | null> = {
+    frozen_span: null,
+    sunken_ruins: null,
+    lava_depths: null,
+    overgrown_terraces: null
+  };
+  for (const bId of ['frozen_span', 'sunken_ruins', 'lava_depths', 'overgrown_terraces'] as BiomeId[]) {
+    const list = content.mapTemplates.get(bId) ?? [];
+    if (list.length > 0) chosenTemplates[bId] = rng.pick([...list]);
+  }
+
+  // 1. Build 10x10 grid with 4 strict 5x5 quarters and template heights
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const k = coordKey({ x, y });
+      const biomeId = quarterBiomeAt(x, y);
+      const biomeDef = content.biomes.get(biomeId)!;
+      const lx = x % 5;
+      const ly = y % 5;
+      const tpl = chosenTemplates[biomeId];
+      const rawH = tpl?.heights?.[ly]?.[lx] ?? 0;
+      // Keep seam tiles gently leveled (height <= 1) so quarter transitions connect cleanly
+      const onSeam = x === 4 || x === 5 || y === 4 || y === 5;
+      const height: HeightLevel = onSeam ? 0 : rawH === 2 ? 2 : rawH === 1 ? 1 : 0;
+      const surface = biomeDef.surfaces[(x * 3 + y * 5 + 5) % biomeDef.surfaces.length] ?? biomeDef.surfaces[0];
+
+      tiles[k] = {
+        key: k,
+        x,
+        y,
+        biome: biomeId,
+        height,
+        surface,
+        obstacle: null,
+        feature: null,
+        crossing: null,
+        transition: null,
+        structureId: null,
+        structureType: null,
+        structureRole: null,
+        isCamp: false,
+        isBeastLair: false,
+        revealed: false,
+        entered: false,
+        cracked: false,
+        shrineUsed: false,
+        isEmberTideLava: false,
+        tempLavaUntilRound: null,
+        crackedSealMark: false,
+        scouted: false,
+        cliffSides: [],
+        herbConsumed: false,
+        discoveryOutcome: null,
+        monument: null
+      };
+    }
+  }
+
+  // 2. Apply template ramps, obstacles, and biome features inside each 5x5 quarter
+  const quarterOffsets: Array<{ biomeId: BiomeId; ox: number; oy: number }> = [
+    { biomeId: 'frozen_span', ox: 0, oy: 0 },
+    { biomeId: 'sunken_ruins', ox: 5, oy: 0 },
+    { biomeId: 'lava_depths', ox: 5, oy: 5 },
+    { biomeId: 'overgrown_terraces', ox: 0, oy: 5 }
+  ];
+  for (const q of quarterOffsets) {
+    const tpl = chosenTemplates[q.biomeId];
+    if (!tpl) continue;
+    for (const [rx, ry] of tpl.ramps) {
+      if (rx < 5 && ry < 5) {
+        const t = tiles[coordKey({ x: q.ox + rx, y: q.oy + ry })];
+        if (t) t.crossing = 'ramp';
+      }
+    }
+    for (const obs of tpl.obstacles) {
+      if (obs.x < 5 && obs.y < 5) {
+        const tx = q.ox + obs.x;
+        const ty = q.oy + obs.y;
+        const onSeam = tx === 4 || tx === 5 || ty === 4 || ty === 5;
+        const t = tiles[coordKey({ x: tx, y: ty })];
+        if (t && !onSeam && !sameCoord(t, campPosition)) {
+          t.obstacle = obs.id;
+          if (obs.crossing) t.crossing = obs.crossing;
+        }
+      }
+    }
+    for (const feat of tpl.features) {
+      if (feat.x < 5 && feat.y < 5) {
+        const tx = q.ox + feat.x;
+        const ty = q.oy + feat.y;
+        const onSeam = tx === 4 || tx === 5 || ty === 4 || ty === 5;
+        const t = tiles[coordKey({ x: tx, y: ty })];
+        if (t && !onSeam && !sameCoord(t, campPosition) && !t.obstacle) {
+          t.feature = feat.id;
+        }
+      }
+    }
+  }
+
+  // 3. Quarter border transitions (stone roads, bridges, shorelines) along x=4|5 and y=4|5
+  for (let i = 0; i < size; i++) {
+    // Vertical seam between left quarters (Frozen/Overgrown) and right quarters (Sunken/Lava)
+    const vTrans: 'road' | 'bridge' | 'shoreline' = i < 5 ? 'bridge' : 'road';
+    for (const sx of [4, 5]) {
+      const vt = tiles[coordKey({ x: sx, y: i })];
+      if (vt) {
+        vt.transition = vTrans;
+        vt.obstacle = null;
+        if (vTrans === 'bridge' && (i === 2 || i === 3)) vt.crossing = 'bridge';
+      }
+    }
+    // Horizontal seam between top quarters (Frozen/Sunken) and bottom quarters (Overgrown/Lava)
+    const hTrans: 'road' | 'bridge' | 'shoreline' = i < 5 ? 'shoreline' : 'road';
+    for (const sy of [4, 5]) {
+      const ht = tiles[coordKey({ x: i, y: sy })];
+      if (ht) {
+        ht.transition = hTrans;
+        ht.obstacle = null;
+      }
+    }
+  }
+
+  // 4. Configure bottom-center Entrance (Camp) at (4, 9), flat & revealed with neighbors
+  const campTile = tiles[coordKey(campPosition)];
+  campTile.biome = 'camp';
+  campTile.height = 0;
+  campTile.surface = 'stone_hearth';
+  campTile.obstacle = null;
+  campTile.feature = null;
+  campTile.crossing = null;
+  campTile.isCamp = true;
+  campTile.revealed = true;
+  campTile.entered = true;
+
+  for (const n of getCardinalNeighbors(campPosition, size, size)) {
+    const nt = tiles[coordKey(n)];
+    if (nt) {
+      if (nt.height === 2) nt.height = 1;
+      nt.obstacle = null;
+      nt.revealed = true;
+    }
+  }
+
+  // 5. BFS reachable set from entrance
+  const reachable = getReachableTileKeysFrom(tiles, campPosition, size, size, content);
+
+  // 6. Place Boss Lair (The Hollow Beast) strictly in the Top-Right quarter (x: 5..9, y: 0..4), >= 6 tiles from entrance
+  const lairCandidates = Object.values(tiles).filter(
+    (t) =>
+      t.x >= 5 &&
+      t.x <= 9 &&
+      t.y >= 0 &&
+      t.y <= 4 &&
+      reachable.has(t.key) &&
+      !t.isCamp &&
+      !isObstacleBlockingMovement(t, content) &&
+      manhattanDistance(t, campPosition) >= 6
+  );
+  lairCandidates.sort((a, b) => manhattanDistance(b, campPosition) - manhattanDistance(a, campPosition));
+  const topLairPool = lairCandidates.slice(0, Math.min(6, lairCandidates.length));
+  const lairTile =
+    topLairPool.length > 0 ? rng.pick(topLairPool) : tiles[coordKey({ x: 8, y: 1 })];
+  lairTile.isBeastLair = true;
+  lairTile.obstacle = null;
+  lairTile.feature = null;
+  lairTile.height = Math.min(lairTile.height, 1) as HeightLevel;
+
+  // 7. Place at most one structure of each type per quarter via seeded RNG, NEVER on the lair or entrance!
+  const used = new Set<string>([campTile.key, lairTile.key]);
+  const pickInQuarter = (qxMin: number, qxMax: number, qyMin: number, qyMax: number): TileState => {
+    const pool = Object.values(tiles).filter(
+      (t) =>
+        t.x >= qxMin &&
+        t.x <= qxMax &&
+        t.y >= qyMin &&
+        t.y <= qyMax &&
+        reachable.has(t.key) &&
+        !used.has(t.key) &&
+        !t.isBeastLair &&
+        !t.isCamp &&
+        !isObstacleBlockingMovement(t, content)
+    );
+    const chosen =
+      pool.length > 0
+        ? rng.pick(pool)
+        : Object.values(tiles).find((t) => !used.has(t.key) && !t.isBeastLair && !t.isCamp)!;
+    used.add(chosen.key);
+    chosen.obstacle = null;
+    chosen.revealed = true;
+    return chosen;
+  };
+
+  // One structure in each quarter (strictly <= 1 of each type per quarter, none on lair)
+  const healingSpringTile = pickInQuarter(0, 4, 5, 9); // Overgrown Terraces (BL)
+  healingSpringTile.feature = 'healing_spring';
+
+  const watchtowerTile = pickInQuarter(0, 4, 0, 4); // Frozen Span (TL)
+  watchtowerTile.feature = 'watchtower';
+
+  const marketTile = pickInQuarter(5, 9, 5, 9); // Lava Depths (BR)
+  marketTile.feature = 'market';
+
+  const petDenTile = pickInQuarter(5, 9, 0, 4); // Sunken Ruins (TR, guaranteed != lair)
+  petDenTile.feature = 'pet_den';
+
+  // Ensure every quarter keeps its key biome surfaces represented
+  computeCliffSides(tiles, size, size, content.config.cliffHeightDifference);
+
+  return {
+    width: size,
+    height: size,
+    tiles,
+    campPosition,
+    marketPosition: { x: marketTile.x, y: marketTile.y },
+    healingSpringPosition: { x: healingSpringTile.x, y: healingSpringTile.y },
+    petDenPosition: { x: petDenTile.x, y: petDenTile.y },
+    watchtowerPosition: { x: watchtowerTile.x, y: watchtowerTile.y },
+    beastLairPosition: { x: lairTile.x, y: lairTile.y }
+  };
+}
+
+/**
+ * Phase 3 & 4: Generates a 6x6 single-biome chapter map for Chapters 1-4 from hand-designed biome templates,
+ * or the 10x10 four-quarter map for Chapter 5.
  */
 export function generateChapterMap(
   chapter: number,
@@ -1312,9 +1557,8 @@ export function generateChapterMap(
   rng: SeededRng
 ): GeneratedMapResult & { width: number; height: number } {
   const chCfg = content.bosses.chapters.find((c) => c.chapter === chapter);
-  if (!chCfg || chCfg.multiBiome || chCfg.mapSize >= 12) {
-    const full = generateMap(content, rng);
-    return { ...full, width: content.config.gridWidth, height: content.config.gridHeight };
+  if (!chCfg || chCfg.multiBiome || chCfg.mapSize >= 10) {
+    return generateChapter5Map(content, rng);
   }
 
   const size = chCfg.mapSize; // 6x6

@@ -715,6 +715,21 @@ class HollowhearthApp {
         }
         return res;
       },
+      revealAllTilesForTest: () => {
+        for (const t of Object.values(this.state.tiles)) {
+          t.revealed = true;
+        }
+        this.syncAll();
+      },
+      wakeBossOnlyForTest: () => {
+        this.state.beast.awakened = true;
+        this.state.beast.hiddenByShadow = false;
+        this.state.beast.telegraphedTarget = null;
+        this.state.beast.telegraphedDamage = 0;
+        const lairTile = this.state.tiles[coordKey(this.state.beast.position)];
+        if (lairTile) lairTile.revealed = true;
+        this.syncAll();
+      },
       wakeAndTelegraphBossForTest: () => {
         const active = getActiveExplorer(this.state);
         this.state.beast.awakened = true;
@@ -1341,7 +1356,7 @@ class HollowhearthApp {
             this.boardScene.spawnFloatingLabel(coord, `-${ev.data?.damage ?? 2} Trap`, '#ff6e5a');
           } else if (out === 'clue') {
             this.boardScene.spawnFloatingLabel(coord, 'Lair Region Revealed!', '#f2c96b');
-            this.showToast('Clue found! The Beast lair region is revealed.', 'success');
+            this.showToast('Clue found! The boss lair region is revealed.', 'success');
           }
         }
       } else if (ev.type === 'arcs_full') {
@@ -1968,7 +1983,7 @@ class HollowhearthApp {
 
           <div class="stone-panel start-menu-panel">
             <button type="button" id="btn-start-single" class="primary start-primary-btn">SINGLE PLAYER</button>
-            <p class="start-subcopy">Choose one explorer and venture solo across a new 12 by 12 Hollow.</p>
+            <p class="start-subcopy">Choose one explorer and face five chapters across the Hollow.</p>
 
             <div class="start-divider"></div>
 
@@ -2403,26 +2418,27 @@ class HollowhearthApp {
 
     const metaTagHtml = roomCode
       ? `<div class="code-tag"><span class="round-label">Room</span><span class="code-value">${escapeHtml(roomCode)}</span></div>`
-      : `<div class="code-tag seed-tag" title="Shareable run seed"><span class="round-label">Seed</span><span class="code-value">${escapeHtml(this.state.seed)}</span></div>`;
+      : '';
 
     const compass = getLairCompassDirection(this.state);
     const rotDeg = this.boardScene ? this.boardScene.getAngleDeg() : 0;
     // Grid-north in isometric view points up-right (-45deg); add sector*45deg + continuous camera angle
     const needleDeg = compass.sectorIndex * 45 - 45 + rotDeg;
+    const chapterNum = this.state.chapter ?? this.currentChapter;
 
     const topHudHtml = `
       <header class="top-hud">
         ${explorerCardHtml}
         <nav class="hud-roster-strip" aria-label="Explorers">
-          <div class="round-tag">
-            <span class="round-label">Round</span>
-            <span class="round-value">${this.state.isSinglePlayer ? `${this.state.round}/${this.content.config.maxRounds}` : this.state.round}</span>
+          <div class="round-tag chapter-counter-tag" id="chapter-counter">
+            <span class="round-label">Chapter</span>
+            <span class="round-value">Chapter ${chapterNum} of 5</span>
           </div>
           ${metaTagHtml}
           <div class="roster-items-grid">${rosterItemsHtml}</div>
         </nav>
         <div class="corner-actions">
-          <div class="lair-compass" id="lair-compass" title="General direction of the Beast's lair">
+          <div class="lair-compass" id="lair-compass" title="General direction of the boss's lair">
             <div class="compass-dial" aria-hidden="true">
               <svg width="26" height="26" viewBox="0 0 28 28" style="transform: rotate(${needleDeg}deg)">
                 <circle cx="14" cy="14" r="11.5" fill="none" stroke="#8b6b37" stroke-width="1.4" opacity="0.75"/>

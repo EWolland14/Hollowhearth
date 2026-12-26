@@ -1,8 +1,8 @@
 [
   {
     "id": "defeat_small_monster",
-    "name": "Cull the Pack",
-    "description": "Defeat one small monster.",
+    "name": "Draw First Blood",
+    "description": "Strike the chapter boss.",
     "rewardArcs": 1,
     "multiplayerOnly": false
   },
@@ -16,7 +16,7 @@
   {
     "id": "reach_beast_lair",
     "name": "Find the Lair",
-    "description": "Reach the Beast's lair.",
+    "description": "Reach the boss's lair.",
     "rewardArcs": 1,
     "multiplayerOnly": false
   },
