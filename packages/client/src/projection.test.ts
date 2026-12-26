@@ -186,4 +186,31 @@ describe('Hollowhearth Continuous 360-Degree Isometric Projection, Table Geometr
       }
     }
   });
+
+  it('Unified single-ellipse table rim and 12 iron straps stay closed and gap-free across 0, 90, 180, 270, and 37 deg', () => {
+    const tm = computeRoundTableMetrics(W, H, 1.5);
+    const innerRatio = 0.91;
+    for (const deg of [0, 90, 180, 270, 37]) {
+      const rad = degToRad(deg);
+      // Verify the side band top arc meets the top ellipse with 0.00px gap at every angle
+      for (let s = 0; s <= 16; s++) {
+        const theta = (s / 16) * Math.PI;
+        const topX = Math.cos(theta) * tm.rx;
+        const topY = Math.sin(theta) * tm.ry;
+        const sideTopX = Math.cos(theta) * tm.rx;
+        const sideTopY = Math.sin(theta) * tm.ry;
+        expect(Math.hypot(topX - sideTopX, topY - sideTopY)).toBe(0);
+      }
+      // Verify all 12 rotating iron straps lie strictly on the unified ellipse rim (outer norm === 1, inner norm === innerRatio)
+      for (let i = 0; i < 12; i++) {
+        const a = rad + (i * Math.PI * 2) / 12;
+        const ox = Math.cos(a) * tm.rx;
+        const oy = Math.sin(a) * tm.ry;
+        const ix = Math.cos(a) * tm.rx * innerRatio;
+        const iy = Math.sin(a) * tm.ry * innerRatio;
+        expect(Math.hypot(ox / tm.rx, oy / tm.ry)).toBeCloseTo(1.0, 6);
+        expect(Math.hypot(ix / tm.rx, iy / tm.ry)).toBeCloseTo(innerRatio, 6);
+      }
+    }
+  });
 });

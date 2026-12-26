@@ -830,19 +830,9 @@ export class IsometricBoardScene extends Phaser.Scene {
     const tableMetrics = computeRoundTableMetrics(w, h, 1.5);
 
     if (targetMode === 'room') {
-      // Keep exact table size (roomZoom) and leg length unchanged; place table down over the crimson rug!
-      const bookReserveLeft = Math.round(vw * 0.39);
-      const rightPad = vw <= 1440 ? 22 : 34;
-      const topPad = vw <= 1440 ? 58 : 74;
-      const prepReserveBottom = Math.round(vh * 0.31);
-      const usableW = Math.max(320, vw - bookReserveLeft - rightPad);
-      const usableH = Math.max(240, vh - topPad - prepReserveBottom);
-      const roomZoom = Phaser.Math.Clamp(
-        Math.min(usableW / (tableMetrics.bounds.width + 24), usableH / (tableMetrics.bounds.height + 24)),
-        0.22,
-        0.48
-      );
-      // Position the table over the crimson rug (left of hearth, clear of Book) with front leg feet landing squarely on the rug surface!
+      // Quick Fix: Table is SMALL in the background, resting all 4 feet squarely on the crimson carpet,
+      // clear of both the Book (left) and Prep panels (bottom-right), with the entire rim uncropped!
+      const roomZoom = Phaser.Math.Clamp(0.195 * (vw / 1920), 0.135, 0.21);
       const defaultLegs = computeTableLegGeometry(
         tableMetrics.rx,
         tableMetrics.ry,
@@ -852,9 +842,8 @@ export class IsometricBoardScene extends Phaser.Scene {
         515
       );
       const frontFootWorldY = Math.max(...defaultLegs.map((l) => l.footY));
-      const targetScreenX = vw <= 1440 ? vw * 0.575 : vw * 0.545;
-      // Rug floor plane sits cleanly on the crimson rug above the Prep Panel (top ~80.8% at 1080p, ~77.5% at 768p)
-      const targetFootScreenY = vw <= 1440 ? vh * 0.765 : vh * 0.788;
+      const targetScreenX = vw <= 1440 ? vw * 0.485 : vw * 0.455;
+      const targetFootScreenY = vw <= 1440 ? vh * 0.728 : vh * 0.760;
       return {
         x: tableMetrics.centerX - (targetScreenX - vw / 2) / roomZoom,
         y: frontFootWorldY - (targetFootScreenY - vh / 2) / roomZoom,
@@ -968,10 +957,11 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   /**
-   * Section 3: Smoothly transitions from Room View to Table View over 3.0s (0.5s cut under Reduced Motion).
-   * Room backdrop and table legs fade out during the last 1.0 second while the party walks from camp to entrance.
+   * Section 3: Smoothly transitions from Room View to Table View.
+   * - Full lock-in uses durationMs=3000 with party walk; Preview Table uses durationMs=1000 without walk.
+   * - Room backdrop and table legs fade out during the final third of the transition.
    */
-  public transitionToTableView(onComplete?: () => void): void {
+  public transitionToTableView(onComplete?: () => void, durationMs = 3000, withWalk = true): void {
     if (this.transitionTween) {
       this.transitionTween.stop();
       this.transitionTween = null;
@@ -982,12 +972,13 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.panOffsetX = 0;
     this.panOffsetY = 0;
 
-    // Kick off the party travel walk across the board (3.2s normal, 1.0s under Reduced Motion)
-    this.playPartyTravelWalk(false);
+    if (withWalk) {
+      this.playPartyTravelWalk(false);
+    }
 
     if (this.reducedMotion || !this.tweens) {
-      // Section 3 Reduced Motion: cut to Table View over 0.5s with no fade and no camera move; walk runs 1s
-      this.time.delayedCall(500, () => {
+      const cutMs = durationMs <= 1200 ? 320 : 500;
+      this.time.delayedCall(cutMs, () => {
         this.viewMode = 'table';
         this.roomVisibility = 0;
         this.transitionCamPose = null;
@@ -1005,7 +996,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.transitionTween = this.tweens.add({
       targets: proxy,
       t: 1,
-      duration: 3000,
+      duration: durationMs,
       ease: 'Cubic.easeInOut',
       onUpdate: () => {
         this.applyTransitionProgress(proxy.t, fromPose, toPose, true);
@@ -1023,9 +1014,9 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   /**
-   * Section 3: Smoothly returns from Table View to Room View over 2.5s (0.5s under Reduced Motion) for camp prep.
+   * Section 3: Smoothly returns from Table View to Room View (2500ms after round end, 1000ms for Preview Back).
    */
-  public transitionToRoomView(onComplete?: () => void): void {
+  public transitionToRoomView(onComplete?: () => void, durationMs = 2500): void {
     if (this.transitionTween) {
       this.transitionTween.stop();
       this.transitionTween = null;
@@ -1036,7 +1027,8 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.panOffsetY = 0;
 
     if (this.reducedMotion || !this.tweens) {
-      this.time.delayedCall(500, () => {
+      const cutMs = durationMs <= 1200 ? 320 : 500;
+      this.time.delayedCall(cutMs, () => {
         this.viewMode = 'room';
         this.roomVisibility = 1;
         this.transitionCamPose = null;
@@ -1054,7 +1046,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.transitionTween = this.tweens.add({
       targets: proxy,
       t: 1,
-      duration: 2500,
+      duration: durationMs,
       ease: 'Cubic.easeInOut',
       onUpdate: () => {
         this.applyTransitionProgress(proxy.t, fromPose, toPose, false);
@@ -1533,7 +1525,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     if (!this.cameras?.main) return;
     const vw = this.scale.width || 1920;
     const vh = this.scale.height || 1080;
-    const invZoom = 1 / Math.max(0.25, this.cameras.main.zoom);
+    const invZoom = 1 / Math.max(0.05, this.cameras.main.zoom);
 
     if (this.tableImage) {
       this.tableImage.setOrigin(0.5, 0.5).setPosition(vw / 2, vh / 2).setScale(invZoom);
@@ -1720,7 +1712,7 @@ export class IsometricBoardScene extends Phaser.Scene {
 
   /** Renders the Round Iron-Banded Wooden Table + Centered Square Board + all 360-deg rotated 3D isometric tiles. */
   private redrawBoardCanvas(): void {
-    if (!this.state || !this.content) return;
+    if (!this.state || !this.content || !this.boardTex) return;
     const ctx = this.boardTex.getContext();
     ctx.clearRect(0, 0, this.boardCanvasW, this.boardCanvasH);
 
@@ -1991,25 +1983,26 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   /**
-   * Section 2: Round wooden table with carved oak planks, forged iron rim bands & rivets, and 4 legs
-   * at 45/135/225/315 deg. Back legs draw BEFORE the tabletop; front legs draw AFTER the tabletop rim.
+   * TABLE RIM (required): Builds the table top and its cylindrical side rim from ONE single ellipse shape
+   * so top and rim meet with zero gap and zero overlap, continuous oak plank wood grain runs unbroken across
+   * both top and rim, and all 12 forged iron straps & domed rivets rotate strictly from the same geometry.
    */
   private paintRoundWoodenTable(
     ctx: CanvasRenderingContext2D,
     rx: number,
     ry: number,
     rimH: number,
-    legDropPx: number,
+    _legDropPx: number,
     angleRad: number
   ): void {
     const cx = this.boardOriginX;
     const cy = this.boardOriginY;
-    // Broad floor shadow sits strictly on the rug floor plane beneath all four feet (opacity <= 34%)
+    // Broad soft floor shadow sits on the carpet directly beneath all four feet (opacity <= 34%)
     const floorCenterY = cy + rimH + ry * 0.56 + 435;
 
     ctx.save();
 
-    // 1. Broad soft ambient floor shadow under the whole table (Room View & transition ONLY — never in Table View!)
+    // 1. Broad soft ambient floor shadow + BACK legs (Room View & transition ONLY — never in Table View!)
     const showRoomAndLegs = this.roomVisibility > 0.01;
     const allLegs = showRoomAndLegs ? computeTableLegGeometry(rx, ry, rimH, angleRad, 0.8, 515) : [];
     const backLegs = allLegs.filter((l) => !l.isFront).sort((a, b) => a.footY - b.footY);
@@ -2028,106 +2021,254 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.ellipse(cx, floorCenterY, rx * 0.90, ry * 0.46, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. Draw BACK legs strictly BEFORE the tabletop and rim so depth order is always exact!
       for (const leg of backLegs) {
         this.paintSingleTableLeg(ctx, leg, cx, cy);
       }
       ctx.restore();
     }
 
-    // 3. Thick cylindrical carved wood outer rim & lower iron edge band
-    const rimGrad = ctx.createLinearGradient(cx - rx, cy, cx + rx, cy);
-    rimGrad.addColorStop(0, '#2a180d');
-    rimGrad.addColorStop(0.22, '#5a3820');
-    rimGrad.addColorStop(0.5, '#6b4528');
-    rimGrad.addColorStop(0.78, '#462a16');
-    rimGrad.addColorStop(1, '#22130a');
-    ctx.fillStyle = rimGrad;
+    // 2. SINGLE UNIFIED SHAPE (top ellipse + side band of the exact same ellipse shifted down by rimH)
+    // Continuous carved oak planks & wood grain run across BOTH the top AND the rim without restarting!
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, Math.PI, Math.PI * 2); // back/top half of top ellipse
+    ctx.lineTo(cx + rx, cy + rimH);
+    ctx.ellipse(cx, cy + rimH, rx, ry, 0, 0, Math.PI); // front/bottom half of rim base ellipse
+    ctx.lineTo(cx - rx, cy);
+    ctx.closePath();
+    ctx.clip();
+
+    // Paint continuous rotating oak planks & fine flowing grain in the table's exact ground plane
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    ctx.rotate(angleRad);
+
+    const span = rx * 1.38;
+    const plankCount = 9;
+    const plankH = (span * 2) / plankCount;
+    const plankColors = [
+      '#5b381e',
+      '#694224',
+      '#4f3018',
+      '#633e22',
+      '#56351c',
+      '#6c4526',
+      '#513219',
+      '#603c20',
+      '#54341b'
+    ];
+
+    for (let p = 0; p < plankCount; p++) {
+      const py = -span + p * plankH;
+      const pGrad = ctx.createLinearGradient(-span, py, span, py + plankH);
+      pGrad.addColorStop(0, '#3a2211');
+      pGrad.addColorStop(0.24, plankColors[p % plankColors.length]);
+      pGrad.addColorStop(0.55, plankColors[(p + 1) % plankColors.length]);
+      pGrad.addColorStop(0.84, plankColors[p % plankColors.length]);
+      pGrad.addColorStop(1, '#341e0e');
+      ctx.fillStyle = pGrad;
+      ctx.fillRect(-span, py, span * 2, plankH + 1);
+
+      // Flowing continuous wood grain fibers running unbroken across top & rim
+      for (let g = 0; g < 9; g++) {
+        const gy = py + ((g + 0.5) / 9) * plankH;
+        const darkLine = g % 3 !== 1;
+        ctx.strokeStyle = darkLine ? 'rgba(22, 11, 5, 0.28)' : 'rgba(210, 156, 98, 0.13)';
+        ctx.lineWidth = darkLine ? 2.2 : 1.5;
+        ctx.beginPath();
+        for (let gx = -span; gx <= span; gx += 64) {
+          const wave =
+            Math.sin(gx * 0.0042 + p * 1.7 + g * 0.65) * 9.5 +
+            Math.cos(gx * 0.011 + p * 0.9 - g * 1.1) * 3.4;
+          if (gx === -span) ctx.moveTo(gx, gy + wave);
+          else ctx.lineTo(gx, gy + wave);
+        }
+        ctx.stroke();
+      }
+
+      // Subtle natural oak knot on alternating planks
+      if (p % 2 === 1) {
+        const kx = ((p * 277) % 900) - 450;
+        const ky = py + plankH * 0.52;
+        ctx.strokeStyle = 'rgba(20, 10, 4, 0.34)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(kx, ky, 34, 11, 0.06, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(kx, ky, 18, 6, 0.06, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Recessed dark plank seam + warm top bevel highlight
+      if (p > 0) {
+        ctx.strokeStyle = 'rgba(18, 9, 4, 0.68)';
+        ctx.lineWidth = 4.2;
+        ctx.beginPath();
+        ctx.moveTo(-span, py);
+        ctx.lineTo(span, py);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(222, 174, 118, 0.14)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-span, py + 3);
+        ctx.lineTo(span, py + 3);
+        ctx.stroke();
+      }
+    }
+    ctx.restore(); // end rotated plank transform
+    ctx.restore(); // end combined silhouette clip
+
+    // 3. TOP ELLIPSE LIGHTING + CLOSED-LOOP CARVED BEVEL RING (exact same ellipse!)
+    const innerRatio = 0.91;
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Soft overhead warm ambient illumination across the top surface
+    const topLight = ctx.createRadialGradient(cx, cy - ry * 0.16, rx * 0.14, cx, cy, rx * 1.02);
+    topLight.addColorStop(0, 'rgba(255, 224, 178, 0.11)');
+    topLight.addColorStop(0.62, 'rgba(0, 0, 0, 0)');
+    topLight.addColorStop(0.89, 'rgba(14, 7, 3, 0.18)');
+    topLight.addColorStop(1, 'rgba(10, 5, 2, 0.38)');
+    ctx.fillStyle = topLight;
+    ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+
+    // Closed carved inner rim groove (0..2π complete loop)
+    ctx.strokeStyle = 'rgba(16, 8, 4, 0.72)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * innerRatio, ry * innerRatio, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(228, 180, 122, 0.22)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * innerRatio + 3, ry * innerRatio + 2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // 4. SIDE RIM BAND SHADING (exact crescent between top ellipse front arc & bottom ellipse front arc — ZERO gap/overlap!)
+    ctx.save();
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI);
     ctx.lineTo(cx - rx, cy + rimH);
     ctx.ellipse(cx, cy + rimH, rx, ry, 0, Math.PI, 0, true);
     ctx.closePath();
-    ctx.fill();
+    ctx.clip();
 
-    // Lower forged dark-iron rim band hugging the bottom curve of the table edge
-    ctx.strokeStyle = '#25272d';
+    // Cylindrical side-wall shading over the continuous wood grain
+    const sideShade = ctx.createLinearGradient(cx - rx, cy, cx + rx, cy);
+    sideShade.addColorStop(0, 'rgba(12, 6, 3, 0.62)');
+    sideShade.addColorStop(0.24, 'rgba(18, 10, 5, 0.28)');
+    sideShade.addColorStop(0.50, 'rgba(22, 12, 6, 0.16)');
+    sideShade.addColorStop(0.76, 'rgba(14, 7, 3, 0.36)');
+    sideShade.addColorStop(1, 'rgba(8, 4, 2, 0.66)');
+    ctx.fillStyle = sideShade;
+    ctx.fillRect(cx - rx, cy, rx * 2, ry + rimH + 4);
+
+    // Lower forged dark-iron rim band hugging the exact bottom curve of the side band
+    ctx.strokeStyle = '#23262d';
     ctx.lineWidth = 12;
     ctx.beginPath();
-    ctx.ellipse(cx, cy + rimH - 10, rx - 1, ry - 1, 0, 0.04, Math.PI - 0.04);
+    ctx.ellipse(cx, cy + rimH - 9, rx - 1, ry - 1, 0, 0, Math.PI);
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(130, 136, 148, 0.28)';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = 'rgba(142, 149, 164, 0.32)';
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.ellipse(cx, cy + rimH - 16, rx - 2, ry - 2, 0, 0.06, Math.PI - 0.06);
+    ctx.ellipse(cx, cy + rimH - 15, rx - 1.5, ry - 1.5, 0, 0, Math.PI);
     ctx.stroke();
+    ctx.restore();
 
-    // 4. Twelve forged iron vertical rim straps + domed iron rivets orbiting smoothly around the front edge
+    // 5. TWELVE UNIFIED FORGED IRON STRAPS & DOMED RIVETS (computed strictly from the SAME ellipse geometry!)
     const strapCount = 12;
     for (let i = 0; i < strapCount; i++) {
       const a = angleRad + (i * Math.PI * 2) / strapCount;
+      const cosA = Math.cos(a);
       const sinA = Math.sin(a);
-      if (sinA < 0.02) continue;
-      const sx = cx + Math.cos(a) * rx;
-      const sy = cy + sinA * ry;
-      const strapW = 18 + sinA * 12;
-      ctx.fillStyle = '#23262c';
-      ctx.strokeStyle = '#111216';
+      const ox = cx + cosA * rx;
+      const oy = cy + sinA * ry;
+      const ix = cx + cosA * rx * innerRatio;
+      const iy = cy + sinA * ry * innerRatio;
+
+      // Tangent direction on the ellipse for crisp strap width
+      const txRaw = -sinA * rx;
+      const tyRaw = cosA * ry;
+      const tLen = Math.max(1, Math.hypot(txRaw, tyRaw));
+      const tx = (txRaw / tLen) * 14;
+      const ty = (tyRaw / tLen) * 14;
+
+      // Top-rim iron bracket connecting exact inner bevel ring to exact outer ellipse edge
+      ctx.fillStyle = '#24272e';
+      ctx.strokeStyle = '#101216';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.roundRect(sx - strapW / 2, sy - 2, strapW, rimH + 2, 3);
+      ctx.moveTo(ix - tx, iy - ty);
+      ctx.lineTo(ox - tx, oy - ty);
+      ctx.lineTo(ox + tx, oy + ty);
+      ctx.lineTo(ix + tx, iy + ty);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#5c616c';
+      // Domed iron rivet centered on the top-rim bracket
+      const rvx = (ix + ox) * 0.5;
+      const rvy = (iy + oy) * 0.5;
+      ctx.fillStyle = '#5a606c';
       ctx.beginPath();
-      ctx.arc(sx, sy + rimH * 0.5, 5.2, 0, Math.PI * 2);
+      ctx.arc(rvx, rvy, 5.2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#9aa1b0';
+      ctx.fillStyle = '#a2aab8';
       ctx.beginPath();
-      ctx.arc(sx - 1.5, sy + rimH * 0.5 - 1.5, 1.8, 0, Math.PI * 2);
+      ctx.arc(rvx - 1.4, rvy - 1.4, 1.8, 0, Math.PI * 2);
       ctx.fill();
+
+      // Front half (sinA >= 0): continue the EXACT SAME strap seamlessly down the cylindrical side rim!
+      if (sinA >= 0) {
+        const sideHalfW = Math.max(8, 12 + sinA * 5);
+        ctx.fillStyle = '#20232a';
+        ctx.strokeStyle = '#0f1115';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(ox - sideHalfW, oy);
+        ctx.lineTo(ox + sideHalfW, oy);
+        ctx.lineTo(ox + sideHalfW, oy + rimH);
+        ctx.lineTo(ox - sideHalfW, oy + rimH);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Matching side-band domed rivet
+        ctx.fillStyle = '#5d6370';
+        ctx.beginPath();
+        ctx.arc(ox, oy + rimH * 0.5, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#a6aebc';
+        ctx.beginPath();
+        ctx.arc(ox - 1.3, oy + rimH * 0.5 - 1.3, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
-    // 5. Rotating circular oak-plank tabletop surface (centered concentrically at cx, cy)
-    const topImg = this.getTextureImage('round_table_top');
-    ctx.save();
+    // 6. CLOSED-LOOP RIM EDGES (zero gaps, zero cut-offs at every angle 0..360!)
+    ctx.strokeStyle = 'rgba(226, 180, 124, 0.34)';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-    ctx.clip();
-    if (topImg) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(1, ry / rx);
-      ctx.rotate(angleRad);
-      ctx.drawImage(topImg, -rx, -rx, rx * 2, rx * 2);
-      ctx.restore();
-    } else {
-      ctx.fillStyle = '#4f321c';
-      ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
-    }
-
-    const topLight = ctx.createRadialGradient(cx, cy - ry * 0.2, rx * 0.15, cx, cy, rx * 1.02);
-    topLight.addColorStop(0, 'rgba(255, 224, 176, 0.08)');
-    topLight.addColorStop(0.7, 'rgba(0, 0, 0, 0)');
-    topLight.addColorStop(1, 'rgba(12, 6, 3, 0.36)');
-    ctx.fillStyle = topLight;
-    ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
-    ctx.restore();
-
-    ctx.strokeStyle = 'rgba(222, 174, 118, 0.38)';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx - 1, ry - 1, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(10, 6, 4, 0.80)';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(12, 7, 4, 0.86)';
+    ctx.lineWidth = 3.2;
     ctx.beginPath();
-    ctx.ellipse(cx, cy + rimH, rx, ry, 0, 0.02, Math.PI - 0.02);
+    ctx.ellipse(cx, cy, rx + 1, ry + 1, 0, Math.PI, Math.PI * 2);
+    ctx.lineTo(cx + rx + 1, cy + rimH);
+    ctx.ellipse(cx, cy + rimH, rx + 1, ry + 1, 0, 0, Math.PI);
+    ctx.lineTo(cx - rx - 1, cy);
+    ctx.closePath();
     ctx.stroke();
 
-    // 6. Draw FRONT legs strictly AFTER the tabletop & rim (Room View & transition ONLY — never in Table View!)
+    // 7. Draw FRONT legs strictly AFTER the tabletop & rim (Room View & transition ONLY — never in Table View!)
     if (showRoomAndLegs) {
       ctx.save();
       ctx.globalAlpha = this.roomVisibility;
@@ -3839,6 +3980,7 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   private redrawTokensAndLabels(): void {
+    if (!this.tokenGfx || !this.labelLayer) return;
     this.tokenGfx.clear();
     this.labelLayer.removeAll(true);
     this.lastBoardLabelMetrics = [];

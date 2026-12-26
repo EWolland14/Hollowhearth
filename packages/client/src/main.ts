@@ -505,8 +505,15 @@ class HollowhearthApp {
   private beastBanner: { title: string; line: string } | null = null;
   private beastBannerTimer: number | null = null;
 
-  // Two Camera Views (Room View & Table View) + Book & Prep Lock-In Gate state
-  private viewPhase: 'room' | 'transition_to_table' | 'table' | 'transition_to_room' = 'room';
+  // Two Camera Views (Room View & Table View) + Preview Table + One-Way Lock-In Gate state
+  private viewPhase:
+    | 'room'
+    | 'preview_to_table'
+    | 'table_preview'
+    | 'preview_to_room'
+    | 'transition_to_table'
+    | 'table'
+    | 'transition_to_room' = 'room';
   private currentChapter = 1;
   private bookOpen = true;
   private bookSelectedChapter = 1;
@@ -566,9 +573,18 @@ class HollowhearthApp {
     }
 
     this.boardScene = new IsometricBoardScene({
-      onTileClick: (coord) => this.handleTileClick(coord),
-      onTargetEnemyClick: (target) => this.handleTargetEnemy(target),
-      onTargetAllyClick: (explorerId) => this.handleTargetAlly(explorerId),
+      onTileClick: (coord) => {
+        if (this.viewPhase !== 'table') return;
+        this.handleTileClick(coord);
+      },
+      onTargetEnemyClick: (target) => {
+        if (this.viewPhase !== 'table') return;
+        this.handleTargetEnemy(target);
+      },
+      onTargetAllyClick: (explorerId) => {
+        if (this.viewPhase !== 'table') return;
+        this.handleTargetAlly(explorerId);
+      },
       onSelectTile: (coord) => {
         if (!coord && this.mode.kind !== 'move') {
           this.cancelSelection();
@@ -649,9 +665,12 @@ class HollowhearthApp {
       }),
       closeBook: () => this.handleCloseBook(),
       openBook: () => {
+        if (this.prepLockedIn) return;
         this.bookOpen = true;
         this.renderGameHud();
       },
+      previewTable: () => this.handlePreviewTable(),
+      previewBack: () => this.handlePreviewBack(),
       lockInPrep: () => this.handleTogglePrepLockIn(),
       setViewModeImmediate: (mode: 'room' | 'table') => {
         this.viewPhase = mode;
@@ -666,6 +685,11 @@ class HollowhearthApp {
         this.renderGameHud();
       },
       returnToRoomPrep: () => this.returnToRoomView(),
+      forceRoundEndForTest: (outcome: 'won' | 'lost') => {
+        if (!this.state) return;
+        this.state.status = outcome;
+        this.renderGameHud();
+      },
       setReducedMotion: (enabled: boolean) => {
         this.boardScene.setReducedMotion(enabled);
       },
@@ -752,7 +776,7 @@ class HollowhearthApp {
     this.boardScene.setViewModeImmediate('room');
   }
 
-  /** Strict Lock-In Gate (Section 3 & 5): transition NEVER starts until BOTH book is closed AND prep is locked in! */
+  /** Strict One-Way Lock-In Gate: book MUST be closed before locking in; once locked in, Preview & Back hide and full transition plays! */
   private checkAndTriggerTableTransition(): void {
     if (this.viewPhase !== 'room') return;
     if (!this.prepLockedIn || this.bookOpen) {
@@ -762,33 +786,78 @@ class HollowhearthApp {
     this.viewPhase = 'transition_to_table';
     this.hudFadeIn = false;
     this.renderGameHud();
-    this.boardScene.transitionToTableView(() => {
-      this.viewPhase = 'table';
-      this.hudFadeIn = true;
-      this.renderGameHud();
-      window.setTimeout(() => {
-        this.hudFadeIn = false;
-      }, 600);
-    });
+    this.boardScene.transitionToTableView(
+      () => {
+        this.viewPhase = 'table';
+        this.hudFadeIn = true;
+        this.renderGameHud();
+        window.setTimeout(() => {
+          this.hudFadeIn = false;
+        }, 600);
+      },
+      3000,
+      true
+    );
   }
 
   private handleCloseBook(): void {
     if (!this.bookOpen) return;
     this.bookOpen = false;
-    this.checkAndTriggerTableTransition();
+    this.renderGameHud();
   }
 
+  /** Section 3: Short (~1s) non-destructive preview of the board in Table View with a Back button; repeatable until lock-in! */
+  private handlePreviewTable(): void {
+    if (this.viewPhase !== 'room' || this.prepLockedIn) return;
+    this.viewPhase = 'preview_to_table';
+    this.renderGameHud();
+    this.boardScene.transitionToTableView(
+      () => {
+        this.viewPhase = 'table_preview';
+        this.renderGameHud();
+      },
+      1000,
+      false
+    );
+  }
+
+  /** Section 3: Short (~1s) return from Table Preview to Room View without altering book or prep choices! */
+  private handlePreviewBack(): void {
+    if (this.viewPhase !== 'table_preview' || this.prepLockedIn) return;
+    this.viewPhase = 'preview_to_room';
+    this.renderGameHud();
+    this.boardScene.transitionToRoomView(() => {
+      this.viewPhase = 'room';
+      this.renderGameHud();
+    }, 1000);
+  }
+
+  /** Section 4: One-way lock-in for the round. Book must be closed first! */
   private handleTogglePrepLockIn(): void {
-    if (this.viewPhase !== 'room') return;
-    this.prepLockedIn = !this.prepLockedIn;
-    if (this.prepLockedIn && this.bookOpen) {
-      this.showToast('Locked in! Close the book to travel to the board.');
+    if (this.viewPhase !== 'room' || this.prepLockedIn) return;
+    if (this.bookOpen) {
+      this.showToast('Close the book before locking in.');
+      return;
     }
+    this.prepLockedIn = true;
     this.checkAndTriggerTableTransition();
   }
 
-  /** Returns from Table View to Room View over 2.5s (0.5s Reduced Motion) for next chapter prep. */
-  public returnToRoomView(): void {
+  /** Section 4: Returning to Room View is strictly blocked during an active round; allowed only after win or loss for next prep! */
+  public returnToRoomView(): boolean {
+    if (this.state && this.state.status === 'active') {
+      return false;
+    }
+    if (this.viewPhase === 'room' || this.viewPhase === 'transition_to_room') {
+      return false;
+    }
+    if (this.isSinglePlayer && this.state && this.state.status !== 'active') {
+      const activeExp = getActiveExplorer(this.state);
+      const nextSeed = `hollow-${Date.now().toString(36)}-${Math.floor(Math.random() * 999)}`;
+      this.state = this.createSinglePlayerState(nextSeed, activeExp.id);
+      this.inspectedExplorerId = activeExp.id;
+      this.mode = { kind: 'move' };
+    }
     this.viewPhase = 'transition_to_room';
     this.renderGameHud();
     this.boardScene.transitionToRoomView(() => {
@@ -797,8 +866,9 @@ class HollowhearthApp {
       this.bookSelectedChapter = this.currentChapter;
       this.prepLockedIn = false;
       this.prepHealUsed = false;
-      this.renderGameHud();
-    });
+      this.syncAll();
+    }, 2500);
+    return true;
   }
 
   private openPrivateMultiplayerLobby(): void {
@@ -2621,7 +2691,8 @@ class HollowhearthApp {
             <div class="end-actions">
               ${
                 this.isSinglePlayer
-                  ? `<button type="button" class="action-btn end-turn-btn" id="btn-play-again">NEW RUN</button>
+                  ? `<button type="button" class="action-btn end-turn-btn" id="btn-next-prep-room">NEXT PREP</button>
+                     <button type="button" class="action-btn move-btn" id="btn-play-again">NEW RUN</button>
                      <button type="button" class="action-btn move-btn" id="btn-end-game-modal">START SCREEN</button>`
                   : isHost
                     ? `<button type="button" class="action-btn end-turn-btn" id="btn-end-game-modal">RETURN TO LOBBY</button>`
@@ -2784,10 +2855,53 @@ class HollowhearthApp {
       `
       : '';
 
-    // Section 1, 3, 4: Room View (Book open on left, round table + board on right, Prep panels under board on right)
+    // Section 3: Table View Preview Mode (short 1s camera move, readable board labels, Back button, NO lock-in!)
+    if (this.viewPhase === 'table_preview') {
+      const zoomPct = `${this.boardScene.getUserZoom().toFixed(1)}x`;
+      this.hudOverlay.innerHTML = `
+        <div class="preview-table-shell" id="preview-table-shell">
+          <div class="preview-top-bar">
+            <div class="preview-badge">TABLE PREVIEW &middot; CHAPTER ${this.currentChapter}</div>
+            <div class="preview-controls-right">
+              <div class="zoom-controls" aria-label="Board zoom controls">
+                <button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out (-)">−</button>
+                <span class="zoom-readout num" id="zoom-readout">${zoomPct}</span>
+                <button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom in (+)">+</button>
+                <button type="button" class="zoom-btn reset-btn" id="btn-reset-view" title="Reset view (0)">RESET</button>
+              </div>
+              <button type="button" class="preview-back-btn" id="btn-preview-back">BACK</button>
+            </div>
+          </div>
+          ${rotateButtonsHtml}
+        </div>
+      `;
+      this.hudOverlay.querySelector('#btn-preview-back')?.addEventListener('click', () => {
+        this.handlePreviewBack();
+      });
+      this.hudOverlay.querySelector('#btn-rotate-left')?.addEventListener('click', () => {
+        this.boardScene.rotateByDegrees(-15);
+      });
+      this.hudOverlay.querySelector('#btn-rotate-right')?.addEventListener('click', () => {
+        this.boardScene.rotateByDegrees(15);
+      });
+      this.hudOverlay.querySelector('#btn-zoom-in')?.addEventListener('click', () => {
+        this.boardScene.setUserZoom(this.boardScene.getUserZoom() + 0.2);
+      });
+      this.hudOverlay.querySelector('#btn-zoom-out')?.addEventListener('click', () => {
+        this.boardScene.setUserZoom(this.boardScene.getUserZoom() - 0.2);
+      });
+      this.hudOverlay.querySelector('#btn-reset-view')?.addEventListener('click', () => {
+        this.boardScene.resetView();
+      });
+      return;
+    }
+
+    // Section 1, 3, 4: Room View (Book open on left, small table on carpet in background, Prep panels on right)
     if (this.viewPhase !== 'table') {
-      const isSlidingOut = this.viewPhase === 'transition_to_table';
-      const isReturning = this.viewPhase === 'transition_to_room';
+      const isSlidingOut =
+        this.viewPhase === 'transition_to_table' || this.viewPhase === 'preview_to_table';
+      const isReturning =
+        this.viewPhase === 'transition_to_room' || this.viewPhase === 'preview_to_room';
       const bookPages = this.content.bossBook.pages;
       const selectedPage =
         bookPages.find((p) => p.chapter === this.bookSelectedChapter) ?? bookPages[0];
@@ -2938,9 +3052,16 @@ class HollowhearthApp {
               <span class="gate-chip ${this.prepLockedIn ? 'done' : ''}">${this.prepLockedIn ? '✓' : '○'} Prep Locked In</span>
               <span class="prep-gate-hint">${escapeHtml(gateHint)}</span>
             </div>
-            <button type="button" class="prep-lockin-btn ${this.prepLockedIn ? 'locked' : ''}" id="btn-prep-lock-in">
-              ${this.prepLockedIn ? 'LOCKED IN' : 'LOCK IN'}
-            </button>
+            <div class="prep-footer-actions">
+              ${
+                !this.prepLockedIn
+                  ? `<button type="button" class="prep-preview-btn" id="btn-preview-table">PREVIEW TABLE</button>`
+                  : ''
+              }
+              <button type="button" class="prep-lockin-btn ${this.prepLockedIn ? 'locked' : ''}" id="btn-prep-lock-in" ${this.prepLockedIn ? 'disabled' : ''}>
+                ${this.prepLockedIn ? 'LOCKED IN' : 'LOCK IN'}
+              </button>
+            </div>
           </div>
         </section>
       `;
@@ -2978,6 +3099,9 @@ class HollowhearthApp {
             this.renderGameHud();
           }
         });
+      });
+      this.hudOverlay.querySelector('#btn-preview-table')?.addEventListener('click', () => {
+        this.handlePreviewTable();
       });
       this.hudOverlay.querySelector('#btn-prep-lock-in')?.addEventListener('click', () => {
         this.handleTogglePrepLockIn();
@@ -3330,6 +3454,10 @@ class HollowhearthApp {
 
     this.hudOverlay.querySelector('#btn-cancel-card')?.addEventListener('click', () => {
       this.cancelSelection();
+    });
+
+    this.hudOverlay.querySelector('#btn-next-prep-room')?.addEventListener('click', () => {
+      this.returnToRoomView();
     });
 
     this.hudOverlay.querySelector('#btn-play-again')?.addEventListener('click', () => {
