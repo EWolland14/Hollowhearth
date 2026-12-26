@@ -3931,6 +3931,7 @@ export class IsometricBoardScene extends Phaser.Scene {
 
   /** Renders highlights aligned to the exact rotated 360-degree tile polygons. */
   private redrawHighlights(): void {
+    if (!this.highlightGfx) return;
     this.highlightGfx.clear();
     if (!this.state || !this.content) return;
 
