@@ -6,6 +6,7 @@
       "bossId": "frost_warden",
       "bossName": "Frost Warden",
       "biomeId": "frozen_span",
+      "imagePath": "/assets/bosses/frost_warden.jpg",
       "clue": "Follow the frozen ridges where the wind cuts thin across open ice.",
       "story": "The Warden has walked the Frozen Span since the last thaw. Its armor is rimed with frost that never melts, and a bitter wind follows every stride. Those who have crossed blades with it say the hardest part is the cold that settles into their hands and boots, numbing their pace long after the strike lands. Scouts who watched from the high ledges claim it lumbers slowly across wide open drifts, yet lunges with sudden grace wherever the ice grows thin beneath careless feet."
     },
@@ -14,6 +15,7 @@
       "bossId": "bone_abbot",
       "bossName": "Bone Abbot",
       "biomeId": "sunken_ruins",
+      "imagePath": "/assets/bosses/bone_abbot.jpg",
       "clue": "Keep your lantern on the spiral paving, for shadows answer its bell.",
       "story": "Beneath the flooded colonnades of the Sunken Ruins, the Bone Abbot still tolls a cracked bronze censer. No explorer has ever trapped it in a single chamber for long. Whenever eyes turn away or a crumbling pillar breaks your line of sight, the Abbot slips into the dark stone behind you and steps out anew only a few paces from where it stood. Old journal scraps warn that bright, open halls leave it nowhere to vanish, while blind corners turn every pursuit into an ambush."
     },
@@ -22,6 +24,7 @@
       "bossId": "magma_tyrant",
       "bossName": "Magma Tyrant",
       "biomeId": "lava_depths",
+      "imagePath": "/assets/bosses/magma_tyrant.jpg",
       "clue": "Do not linger in the glowing footsteps left behind its iron stride.",
       "story": "Forged when the deep vents split the cavern floor, the Magma Tyrant marches through the Lava Depths with terrifying haste. It covers twice the ground of lesser foes in a single breath, and every slab it steps away from splits open into molten slag that burns until the stone cools a turn later. Survivors swear a raised shield turns aside the blistering floor heat, and that striking from the rim of a solid ridge keeps your boots clear of the blazing trail it leaves behind."
     },
@@ -30,6 +33,7 @@
       "bossId": "thorn_mother",
       "bossName": "Thorn Mother",
       "biomeId": "overgrown_terraces",
+      "imagePath": "/assets/bosses/thorn_mother.jpg",
       "clue": "Her roots never wander, yet they seize anyone who stands within arm's reach.",
       "story": "Deep among the mossy stones of the Overgrown Terraces, the Thorn Mother has grown into the ancient terrace walls themselves. She never shifts from her gnarled throne, relying instead on thick subterranean briars that coil around the ankles of any hunter who ends a turn beside her bark. Once snared, a warrior cannot take a step until the vines loosen at dawn. Rangers who survived her grove kept a breath of distance, firing along clear lanes and stepping back before dusk fell."
     },
@@ -38,8 +42,9 @@
       "bossId": "hollow_beast",
       "bossName": "The Hollow Beast",
       "biomeId": "sunken_ruins",
+      "imagePath": "/assets/bosses/hollow_beast.jpg",
       "clue": "Where four broken borders meet, its roar shakes stone and shield alike.",
-      "story": "At the farthest corner where ice, ruin, magma, and wild growth bleed into one chamber waits The Hollow Beast. Veterans who wounded it past half its strength saw the ground itself splinter into treacherous fissures around its claws, slowing anyone who rushed in. Near death, its howl calls kin from the dark and cuts straight through raised shields, while every passing round beyond the fifteenth hour only feeds its fury. Bring sharpened steel, full flasks, and clear footing before you wake it."
+      "story": "At the farthest corner where ice, ruin, magma, and wild growth bleed into one chamber waits The Hollow Beast. Veterans who wounded it past half its strength saw the ground itself splinter into treacherous fissures around its claws, slowing anyone who rushed in. Near death, its howl shakes the stone and cuts straight through raised shields, while every passing round beyond the fifteenth hour only feeds its fury. Bring sharpened steel, full flasks, and clear footing before you wake it."
     }
   ]
 }

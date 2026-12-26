@@ -56,6 +56,7 @@ export interface BoardLabelMetric {
 
 export type BoardInteractionMode =
   | { kind: 'move' }
+  | { kind: 'scout' }
   | { kind: 'basic_strike' }
   | { kind: 'card'; cardInstanceId: string; cardId: string };
 
@@ -194,6 +195,11 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.load.image('loc_campsite', '/assets/props/loc_campsite.png');
     this.load.image('medieval_room_bg', '/assets/medieval_room_bg.jpg');
     this.load.image('round_table_top', '/assets/round_table_top.png');
+
+    // Phase 3: Painted boss preview portraits (used on Book pages and board boss tokens)
+    for (const bk of ['frost_warden', 'bone_abbot', 'magma_tyrant', 'thorn_mother', 'hollow_beast']) {
+      this.load.image(`boss_${bk}`, `/assets/bosses/${bk}.jpg`);
+    }
 
     // High-detail sculpted 3D isometric terrain tile textures
     for (const tk of [
@@ -850,15 +856,16 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     if (targetMode === 'room') {
       // Section 1: Table is small, in the background on the left of the room view, lowered onto the crimson rug
-      // so ALL FOUR feet and their soft <=35% contact shadows sit fully inside the rug's edges (clear of Book & right Prep panel)!
-      const roomZoom = Phaser.Math.Clamp(0.188 * (vw / 1920), 0.132, 0.20);
+      // so ALL FOUR feet and their soft <=35% contact shadows sit fully inside the rug's edges (identical physical size for 6x6 & 12x12)!
+      const baseRefZoom = Phaser.Math.Clamp(0.188 * (vw / 1920), 0.132, 0.20);
+      const roomZoom = baseRefZoom / Math.max(0.25, tableMetrics.scaleRatio);
       const defaultLegs = computeTableLegGeometry(
         tableMetrics.rx,
         tableMetrics.ry,
         tableMetrics.rimThicknessPx,
         0,
         0.8,
-        515
+        tableMetrics.legHeightPx
       );
       const frontFootWorldY = Math.max(...defaultLegs.map((l) => l.footY));
       const targetScreenX = vw <= 1440 ? vw * 0.452 : vw * 0.448;
@@ -914,9 +921,9 @@ export class IsometricBoardScene extends Phaser.Scene {
       worldY >= 0 && (worldX / (tm.rx + 16)) ** 2 + ((worldY - tm.rimThicknessPx) / (tm.ry + 16)) ** 2 <= 1;
     if (onTop || onRim) return true;
     if (this.roomVisibility > 0.01) {
-      const legs = computeTableLegGeometry(tm.rx, tm.ry, tm.rimThicknessPx, this.getAngleRad(), 0.8, 515);
+      const legs = computeTableLegGeometry(tm.rx, tm.ry, tm.rimThicknessPx, this.getAngleRad(), 0.8, tm.legHeightPx);
       for (const leg of legs) {
-        if (Math.abs(worldX - leg.x) <= 60 && worldY >= leg.undersideY && worldY <= leg.footY + 26) {
+        if (Math.abs(worldX - leg.x) <= 60 * tm.scaleRatio && worldY >= leg.undersideY && worldY <= leg.footY + 26 * tm.scaleRatio) {
           return true;
         }
       }
@@ -1297,7 +1304,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     const rimBottom = (tm.ry + tm.rimThicknessPx - cam.worldView.y) * effZoom;
     const rimOnScreen = rimLeft >= -2 && rimRight <= vw + 2 && rimTop >= -2 && rimBottom <= vh + 2;
 
-    const legs = computeTableLegGeometry(tm.rx, tm.ry, tm.rimThicknessPx, this.getAngleRad(), 0.8, 515);
+    const legs = computeTableLegGeometry(tm.rx, tm.ry, tm.rimThicknessPx, this.getAngleRad(), 0.8, tm.legHeightPx);
     const legFeetScreen = legs.map((l) => {
       const sx = Math.round((l.x - cam.worldView.x) * effZoom);
       const sy = Math.round((l.footY - cam.worldView.y) * effZoom);
@@ -1814,6 +1821,12 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (tile.cracked) {
         this.paintCrackedGround(ctx, cx, cy, corners);
       }
+      if (tile.tempLavaUntilRound && state.round <= tile.tempLavaUntilRound) {
+        this.paintTempBossLava(ctx, cx, cy, corners);
+      }
+      if (tile.crackedSealMark) {
+        this.paintCrackedSealMark(ctx, cx, cy, corners);
+      }
       if (tile.cliffSides.length > 0) {
         this.paintMarkedCliffEdges(ctx, tile, cx, cy, corners);
       }
@@ -1891,23 +1904,22 @@ export class IsometricBoardScene extends Phaser.Scene {
 
   /**
    * Draws a single wooden table leg post with an iron top collar, iron foot cap, and soft blurred
-   * contact shadow (opacity <= 35%, centered directly under the foot).
+   * contact shadow (opacity <= 35%, centered directly under the foot). Scales proportionally for 6x6 & 12x12 boards!
    */
   private paintSingleTableLeg(
     ctx: CanvasRenderingContext2D,
     leg: TableLegGeometry,
     cx: number,
-    cy: number
+    cy: number,
+    scaleRatio = 1
   ): void {
     const legX = cx + leg.x;
     const footY = cy + leg.footY;
-    // Front legs attach cleanly flush underneath the curved outer table rim (never overlapping the tabletop or rim);
-    // back legs start at their true underside attachment behind the tabletop (drawn before tabletop).
     const startY = leg.isFront ? cy + leg.rimBottomY - 1 : cy + leg.undersideY;
     const shaftH = footY - startY;
     if (shaftH <= 4) return;
 
-    const halfW = 42;
+    const halfW = Math.max(16, Math.round(42 * scaleRatio));
     const isRear = !leg.isFront;
 
     ctx.save();
@@ -2019,14 +2031,16 @@ export class IsometricBoardScene extends Phaser.Scene {
   ): void {
     const cx = this.boardOriginX;
     const cy = this.boardOriginY;
+    const tm = computeRoundTableMetrics(this.state?.width ?? 12, this.state?.height ?? 12, 1.5);
+    const sr = tm.scaleRatio;
     // Broad soft floor shadow sits on the carpet directly beneath all four feet (opacity <= 34%)
-    const floorCenterY = cy + rimH + ry * 0.56 + 435;
+    const floorCenterY = cy + rimH + ry * 0.56 + Math.round(435 * sr);
 
     ctx.save();
 
     // 1. Broad soft ambient floor shadow + BACK legs (Room View & transition ONLY — never in Table View!)
     const showRoomAndLegs = this.roomVisibility > 0.01;
-    const allLegs = showRoomAndLegs ? computeTableLegGeometry(rx, ry, rimH, angleRad, 0.8, 515) : [];
+    const allLegs = showRoomAndLegs ? computeTableLegGeometry(rx, ry, rimH, angleRad, 0.8, tm.legHeightPx) : [];
     const backLegs = allLegs.filter((l) => !l.isFront).sort((a, b) => a.footY - b.footY);
     const frontLegs = allLegs.filter((l) => l.isFront).sort((a, b) => a.footY - b.footY);
 
@@ -2044,7 +2058,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.fill();
 
       for (const leg of backLegs) {
-        this.paintSingleTableLeg(ctx, leg, cx, cy);
+        this.paintSingleTableLeg(ctx, leg, cx, cy, sr);
       }
       ctx.restore();
     }
@@ -2295,12 +2309,137 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.save();
       ctx.globalAlpha = this.roomVisibility;
       for (const leg of frontLegs) {
-        this.paintSingleTableLeg(ctx, leg, cx, cy);
+        this.paintSingleTableLeg(ctx, leg, cx, cy, sr);
       }
       ctx.restore();
     }
 
     ctx.restore();
+  }
+
+  /** Phase 3 (Ch. 3 Magma Tyrant): Glowing 1-round temporary molten lava trail overlay. */
+  private paintTempBossLava(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
+    ctx.save();
+    this.tracePoly(ctx, corners);
+    ctx.clip();
+    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 44);
+    grad.addColorStop(0, 'rgba(255, 196, 68, 0.85)');
+    grad.addColorStop(0.45, 'rgba(242, 82, 28, 0.72)');
+    grad.addColorStop(1, 'rgba(140, 26, 12, 0.42)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - 56, cy - 36, 112, 72);
+    ctx.strokeStyle = '#ffbe55';
+    ctx.lineWidth = 2;
+    this.tracePoly(ctx, corners);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Phase 3 (Section 3, Step 2): Persistent cracked seal mark left on the tile where the boss fell. */
+  private paintCrackedSealMark(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
+    ctx.save();
+    this.tracePoly(ctx, corners);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(18, 12, 10, 0.46)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 30, 17, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#e5b858';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 24, 13.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#18100d';
+    ctx.lineWidth = 2.6;
+    for (const [dx, dy] of [[-26, -12], [24, -10], [-18, 14], [22, 12], [0, -16]]) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + dx * 0.55, cy + dy * 0.45);
+      ctx.lineTo(cx + dx, cy + dy);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(246, 206, 118, 0.8)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 14, cy - 6);
+    ctx.lineTo(cx + 14, cy + 6);
+    ctx.moveTo(cx + 14, cy - 6);
+    ctx.lineTo(cx - 14, cy + 6);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Phase 3 (Section 3, Step 2): Boss fades & collapses in place over ~900ms, revealing the cracked seal mark. */
+  public playBossCollapseAnimation(onComplete?: () => void): void {
+    const spr = this.entitySprites.get('boss_titan');
+    if (!spr || this.reducedMotion || !this.tweens) {
+      if (spr) spr.setVisible(false);
+      this.redrawAll();
+      onComplete?.();
+      return;
+    }
+    const baseY = spr.y;
+    const baseScaleX = spr.scaleX;
+    const baseScaleY = spr.scaleY;
+    this.tweens.add({
+      targets: spr,
+      alpha: 0,
+      scaleY: baseScaleY * 0.25,
+      scaleX: baseScaleX * 1.15,
+      y: baseY + 14,
+      duration: 900,
+      ease: 'Cubic.easeIn',
+      onComplete: () => {
+        spr.setVisible(false);
+        spr.setAlpha(1);
+        spr.setScale(baseScaleX, baseScaleY);
+        this.redrawAll();
+        onComplete?.();
+      }
+    });
+  }
+
+  /** Phase 3 (Section 3, Step 6): Party walks back to camp over 3.2s (0.8s under Reduced Motion). */
+  public playPartyReturnToCamp(onComplete?: () => void): void {
+    if (!this.state || !this.tweens) {
+      onComplete?.();
+      return;
+    }
+    const camp = this.state.campPosition;
+    const campTile = this.state.tiles[coordKey(camp)];
+    const campIso = this.project(camp.x, camp.y, campTile?.height ?? 0);
+    const totalMs = this.reducedMotion ? 800 : 3200;
+    let remaining = 0;
+
+    for (const exp of this.state.explorers) {
+      const spr = this.entitySprites.get(`exp_${exp.id}`);
+      if (!spr) continue;
+      remaining += 1;
+      this.tweens.add({
+        targets: spr,
+        x: campIso.x,
+        y: campIso.y + 5,
+        duration: totalMs,
+        ease: 'Sine.easeInOut',
+        onComplete: () => {
+          remaining -= 1;
+          if (remaining <= 0) onComplete?.();
+        }
+      });
+    }
+    if (remaining === 0) {
+      this.time.delayedCall(totalMs, () => onComplete?.());
+    }
   }
 
   /** Renders the square carved dark-slate board slab sitting centered flat on the round wooden table. */
@@ -3843,13 +3982,20 @@ export class IsometricBoardScene extends Phaser.Scene {
         for (const info of reachable.values()) {
           drawHighlight(info.coord, 0x4fd1c5, 0.92, 2.4, 0.13);
         }
+      } else if (this.mode.kind === 'scout') {
+        for (const tile of Object.values(state.tiles)) {
+          if (!tile.revealed) {
+            const isHov = this.hoveredCoord && this.hoveredCoord.x === tile.x && this.hoveredCoord.y === tile.y;
+            drawHighlight(tile, 0x6ce6d8, isHov ? 1.0 : 0.65, isHov ? 3.2 : 1.6, isHov ? 0.28 : 0.08);
+          }
+        }
       } else if (this.mode.kind === 'basic_strike') {
         for (const m of state.monsters) {
           if (!m.hidden && manhattanDistance(active.position, m.position) <= content.config.basicStrikeRange) {
             drawHighlight(m.position, 0xe05242, 0.96, 2.8, 0.22);
           }
         }
-        if (state.beast.awakened && state.beast.health > 0 && manhattanDistance(active.position, state.beast.position) <= content.config.basicStrikeRange) {
+        if (state.beast.awakened && !state.beast.hiddenByShadow && state.beast.health > 0 && manhattanDistance(active.position, state.beast.position) <= content.config.basicStrikeRange) {
           drawHighlight(state.beast.position, 0xe05242, 0.96, 3, 0.25);
         }
       } else if (this.mode.kind === 'card') {
@@ -4175,13 +4321,13 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
     }
 
-    // Telegraphed Boss / Beast strike label on the red target tile
-    if (state.beast.telegraphedTarget) {
+    // Telegraphed Boss / Beast strike label on the red target tile (always >= 14px!)
+    if (state.beast.telegraphedTarget && state.beast.telegraphedDamage > 0) {
       const tt = state.tiles[coordKey(state.beast.telegraphedTarget)];
       const iso = this.project(state.beast.telegraphedTarget.x, state.beast.telegraphedTarget.y, tt?.height ?? 0);
-      addLabel(iso.x, iso.y - 10, `BEAST STRIKE -${state.beast.telegraphedDamage}`, {
+      addLabel(iso.x, iso.y - 10, `${state.beast.name.toUpperCase()} -${state.beast.telegraphedDamage} DMG`, {
         color: '#ffffff',
-        plateBg: 'rgba(154, 22, 18, 0.88)'
+        plateBg: 'rgba(168, 20, 18, 0.90)'
       });
     }
     for (const pc of state.beast.telegraphedPhaseCoords ?? []) {
@@ -4243,21 +4389,34 @@ export class IsometricBoardScene extends Phaser.Scene {
       });
     }
 
-    // Awakened Beast (always shows Name & HP label!)
-    if (state.beast.awakened && state.beast.health > 0) {
+    // Awakened Boss / Beast (always shows "Name, Health, moves N, hits D" at >= 14px once on board!)
+    if (state.beast.awakened && state.beast.health > 0 && !state.beast.hiddenByShadow) {
       const tile = state.tiles[coordKey(state.beast.position)];
       const iso = this.project(state.beast.position.x, state.beast.position.y, tile?.revealed ? tile.height : 0);
-      this.tokenGfx.fillStyle(0xc2462f, 0.24);
+      this.tokenGfx.fillStyle(0xc2462f, 0.28);
       this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 76, 36);
       this.tokenGfx.fillStyle(0x05060c, 0.62);
       this.tokenGfx.fillEllipse(iso.x, iso.y + 6, 52, 22);
 
-      upsertSprite('boss_titan', 'boss_titan', iso.x, iso.y + 5, 96, 0.9);
+      const bossTexKey =
+        state.beast.bossId && this.textures.exists(`boss_${state.beast.bossId}`)
+          ? `boss_${state.beast.bossId}`
+          : 'boss_titan';
+      const spr = upsertSprite('boss_titan', bossTexKey, iso.x, iso.y + 2, 74, 0.92);
+      if (spr) spr.setVisible(true);
+
+      // Ornate gold-rimmed miniature frame around painted boss token
+      if (bossTexKey !== 'boss_titan') {
+        this.tokenGfx.lineStyle(3, 0xe8bd60, 0.95);
+        this.tokenGfx.strokeRect(iso.x - 37, iso.y - 68, 74, 74);
+        this.tokenGfx.lineStyle(1.5, 0x1a0c08, 0.9);
+        this.tokenGfx.strokeRect(iso.x - 39, iso.y - 70, 78, 78);
+      }
 
       const barW = 84;
       const barH = 6;
       const bx = iso.x - barW / 2;
-      const by = iso.y - 90;
+      const by = iso.y - 80;
       const pct = Math.max(0, Math.min(1, state.beast.health / Math.max(1, state.beast.maxHealth)));
       this.tokenGfx.fillStyle(0x160a0d, 0.92);
       this.tokenGfx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
@@ -4266,15 +4425,16 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.tokenGfx.lineStyle(1, 0xe6b95c, 0.85);
       this.tokenGfx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
 
+      const bossMoves = state.beast.moveSteps ?? this.content?.beast.moveSteps ?? 1;
       addLabel(
         iso.x,
-        iso.y - 110,
-        `${state.beast.name}  HP ${state.beast.health}/${state.beast.maxHealth}, moves ${this.content?.beast.moveSteps ?? 1}, hits ${state.beast.attack}`,
+        iso.y - 102,
+        `${state.beast.name}, ${state.beast.health}/${state.beast.maxHealth} HP, moves ${bossMoves}, hits ${state.beast.attack}`,
         {
           fontFamily: 'Cinzel, Georgia, serif',
           fontStyle: 'bold',
           color: '#f8da82',
-          plateBg: 'rgba(18, 8, 10, 0.82)'
+          plateBg: 'rgba(18, 8, 10, 0.84)'
         }
       );
     }
@@ -4447,6 +4607,10 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
     }
 
+    if (this.mode.kind === 'scout' && !tile.revealed) {
+      lines.push(`Scout: Click to reveal terrain (1 Arc · ${(this.state.scoutingMax ?? 6) - (this.state.scoutingUsed ?? 0)} left). Does not wake the boss.`);
+    }
+
     if (!tile.revealed) {
       lines.push('Face down. Move nearby to scout terrain, or enter to discover.');
     } else if (tile.isCamp) {
@@ -4539,8 +4703,9 @@ export class IsometricBoardScene extends Phaser.Scene {
         `${this.state.pet.name}: ${this.state.pet.knockedOut ? 'Knocked Out (revive with Rest or Mend)' : `HP ${this.state.pet.health}/${this.state.pet.maxHealth}`}`
       );
     }
-    if (this.state.beast.awakened && this.state.beast.health > 0 && this.state.beast.position.x === tile.x && this.state.beast.position.y === tile.y) {
-      lines.push(`${this.state.beast.name}: HP ${this.state.beast.health}/${this.state.beast.maxHealth}, Attack ${this.state.beast.attack}`);
+    if (this.state.beast.awakened && !this.state.beast.hiddenByShadow && this.state.beast.health > 0 && this.state.beast.position.x === tile.x && this.state.beast.position.y === tile.y) {
+      const bm = this.state.beast.moveSteps ?? this.content.beast.moveSteps;
+      lines.push(`${this.state.beast.name}, ${this.state.beast.health}/${this.state.beast.maxHealth} HP, moves ${bm}, hits ${this.state.beast.attack}`);
     }
 
     const rect = this.game.canvas.getBoundingClientRect();
@@ -4592,6 +4757,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       } else {
         if (
           this.state.beast.awakened &&
+          !this.state.beast.hiddenByShadow &&
           this.state.beast.health > 0 &&
           this.state.beast.position.x === tile.x &&
           this.state.beast.position.y === tile.y

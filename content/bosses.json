@@ -1,0 +1,118 @@
+{
+  "wakeRadius": 3,
+  "lairMinDistanceFromEntrance": 4,
+  "bossArcDrop": 0,
+  "scouting": {
+    "arcCostPerTile": 1,
+    "maxTilesPerChapter": 6
+  },
+  "chapters": [
+    {
+      "chapter": 1,
+      "bossId": "frost_warden",
+      "mapSize": 6,
+      "primaryBiome": "frozen_span",
+      "multiBiome": false,
+      "hasPetDen": true
+    },
+    {
+      "chapter": 2,
+      "bossId": "bone_abbot",
+      "mapSize": 6,
+      "primaryBiome": "sunken_ruins",
+      "multiBiome": false,
+      "hasPetDen": false
+    },
+    {
+      "chapter": 3,
+      "bossId": "magma_tyrant",
+      "mapSize": 6,
+      "primaryBiome": "lava_depths",
+      "multiBiome": false,
+      "hasPetDen": true
+    },
+    {
+      "chapter": 4,
+      "bossId": "thorn_mother",
+      "mapSize": 6,
+      "primaryBiome": "overgrown_terraces",
+      "multiBiome": false,
+      "hasPetDen": false
+    },
+    {
+      "chapter": 5,
+      "bossId": "hollow_beast",
+      "mapSize": 12,
+      "primaryBiome": "sunken_ruins",
+      "multiBiome": true,
+      "hasPetDen": false
+    }
+  ],
+  "bosses": [
+    {
+      "id": "frost_warden",
+      "chapter": 1,
+      "name": "Frost Warden",
+      "biomeId": "frozen_span",
+      "imagePath": "/assets/bosses/frost_warden.jpg",
+      "maxHealth": 14,
+      "attack": 2,
+      "moveSteps": 1,
+      "mechanic": "slow_on_hit",
+      "slowAmount": 1
+    },
+    {
+      "id": "bone_abbot",
+      "chapter": 2,
+      "name": "Bone Abbot",
+      "biomeId": "sunken_ruins",
+      "imagePath": "/assets/bosses/bone_abbot.jpg",
+      "maxHealth": 18,
+      "attack": 3,
+      "moveSteps": 1,
+      "mechanic": "hide_and_reappear",
+      "reappearRadius": 2
+    },
+    {
+      "id": "magma_tyrant",
+      "chapter": 3,
+      "name": "Magma Tyrant",
+      "biomeId": "lava_depths",
+      "imagePath": "/assets/bosses/magma_tyrant.jpg",
+      "maxHealth": 22,
+      "attack": 4,
+      "moveSteps": 2,
+      "mechanic": "lava_trail",
+      "lavaDurationRounds": 1,
+      "lavaDamage": 1
+    },
+    {
+      "id": "thorn_mother",
+      "chapter": 4,
+      "name": "Thorn Mother",
+      "biomeId": "overgrown_terraces",
+      "imagePath": "/assets/bosses/thorn_mother.jpg",
+      "maxHealth": 26,
+      "attack": 4,
+      "moveSteps": 0,
+      "mechanic": "root_adjacent_end_turn"
+    },
+    {
+      "id": "hollow_beast",
+      "chapter": 5,
+      "name": "The Hollow Beast",
+      "biomeId": "sunken_ruins",
+      "imagePath": "/assets/bosses/hollow_beast.jpg",
+      "maxHealth": 40,
+      "attack": 6,
+      "moveSteps": 1,
+      "mechanic": "hollow_beast_phases",
+      "phase60Threshold": 24,
+      "phase30Threshold": 12,
+      "roarThreshold": 20,
+      "roarDamage": 2,
+      "enrageAfterRound": 15,
+      "enrageDamagePerRound": 1
+    }
+  ]
+}

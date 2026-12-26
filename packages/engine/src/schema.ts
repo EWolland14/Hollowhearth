@@ -122,6 +122,7 @@ export interface RawContentInput {
   modifiers?: unknown;
   hints?: unknown;
   bossBook?: unknown;
+  bosses?: unknown;
 }
 
 export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
@@ -923,7 +924,91 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
         noMarketUpgrade: 'Upgrade a card at the market early.'
       };
 
-  // 21. Validate boss_book.json
+  // 21. Validate bosses.json (Phase 3: 5 chapter bosses, stats, mechanics, scouting, chapter configs)
+  const validBossMechanics = new Set([
+    'slow_on_hit',
+    'hide_and_reappear',
+    'lava_trail',
+    'root_adjacent_end_turn',
+    'hollow_beast_phases'
+  ]);
+  const rawBosses = isRecord(raw.bosses) ? raw.bosses : null;
+  const bossMap = new Map<string, import('./types.js').BossDef>();
+  const bossList: import('./types.js').BossDef[] = [];
+  const chapterList: import('./types.js').ChapterConfigDef[] = [];
+  if (rawBosses) {
+    if (!Array.isArray(rawBosses.bosses) || rawBosses.bosses.length === 0) {
+      throw new Error('bosses.json: bosses must be a non-empty array');
+    }
+    for (let i = 0; i < rawBosses.bosses.length; i++) {
+      const b = rawBosses.bosses[i];
+      const ctx = `bosses.json.bosses[${i}]`;
+      if (!isRecord(b)) throw new Error(`${ctx}: must be an object`);
+      const id = assertNonEmptyString(b, 'id', ctx);
+      const biomeId = assertNonEmptyString(b, 'biomeId', ctx) as BiomeId;
+      if (!biomes.has(biomeId)) throw new Error(`${ctx}: unknown biomeId "${biomeId}"`);
+      const mechanic = assertNonEmptyString(b, 'mechanic', ctx);
+      if (!validBossMechanics.has(mechanic)) throw new Error(`${ctx}: unknown mechanic "${mechanic}"`);
+      const def: import('./types.js').BossDef = {
+        id,
+        chapter: assertInt(b, 'chapter', ctx, 1),
+        name: assertNonEmptyString(b, 'name', ctx),
+        biomeId,
+        imagePath: assertNonEmptyString(b, 'imagePath', ctx),
+        maxHealth: assertInt(b, 'maxHealth', ctx, 1),
+        attack: assertInt(b, 'attack', ctx, 1),
+        moveSteps: assertInt(b, 'moveSteps', ctx, 0),
+        mechanic: mechanic as import('./types.js').BossMechanicId,
+        slowAmount: b.slowAmount !== undefined ? assertInt(b, 'slowAmount', ctx, 1) : undefined,
+        reappearRadius: b.reappearRadius !== undefined ? assertInt(b, 'reappearRadius', ctx, 1) : undefined,
+        lavaDurationRounds: b.lavaDurationRounds !== undefined ? assertInt(b, 'lavaDurationRounds', ctx, 1) : undefined,
+        lavaDamage: b.lavaDamage !== undefined ? assertInt(b, 'lavaDamage', ctx, 1) : undefined,
+        phase60Threshold: b.phase60Threshold !== undefined ? assertInt(b, 'phase60Threshold', ctx, 1) : undefined,
+        phase30Threshold: b.phase30Threshold !== undefined ? assertInt(b, 'phase30Threshold', ctx, 1) : undefined,
+        roarThreshold: b.roarThreshold !== undefined ? assertInt(b, 'roarThreshold', ctx, 1) : undefined,
+        roarDamage: b.roarDamage !== undefined ? assertInt(b, 'roarDamage', ctx, 1) : undefined,
+        enrageAfterRound: b.enrageAfterRound !== undefined ? assertInt(b, 'enrageAfterRound', ctx, 1) : undefined,
+        enrageDamagePerRound: b.enrageDamagePerRound !== undefined ? assertInt(b, 'enrageDamagePerRound', ctx, 1) : undefined
+      };
+      bossMap.set(id, def);
+      bossList.push(def);
+    }
+    if (!Array.isArray(rawBosses.chapters) || rawBosses.chapters.length !== 5) {
+      throw new Error('bosses.json: chapters must have exactly 5 entries');
+    }
+    for (let i = 0; i < rawBosses.chapters.length; i++) {
+      const ch = rawBosses.chapters[i];
+      const ctx = `bosses.json.chapters[${i}]`;
+      if (!isRecord(ch)) throw new Error(`${ctx}: must be an object`);
+      const bossId = assertNonEmptyString(ch, 'bossId', ctx);
+      if (!bossMap.has(bossId)) throw new Error(`${ctx}: unknown bossId "${bossId}"`);
+      const primaryBiome = assertNonEmptyString(ch, 'primaryBiome', ctx) as BiomeId;
+      if (!biomes.has(primaryBiome)) throw new Error(`${ctx}: unknown primaryBiome "${primaryBiome}"`);
+      chapterList.push({
+        chapter: assertInt(ch, 'chapter', ctx, 1),
+        bossId,
+        mapSize: assertInt(ch, 'mapSize', ctx, 6),
+        primaryBiome,
+        multiBiome: typeof ch.multiBiome === 'boolean' ? ch.multiBiome : false,
+        hasPetDen: typeof ch.hasPetDen === 'boolean' ? ch.hasPetDen : false
+      });
+    }
+  }
+  const rawScouting = rawBosses && isRecord(rawBosses.scouting) ? rawBosses.scouting : null;
+  const bosses: import('./types.js').BossesConfig = {
+    wakeRadius: rawBosses ? assertInt(rawBosses, 'wakeRadius', 'bosses.json', 1) : 3,
+    lairMinDistanceFromEntrance: rawBosses ? assertInt(rawBosses, 'lairMinDistanceFromEntrance', 'bosses.json', 2) : 4,
+    bossArcDrop: rawBosses ? assertInt(rawBosses, 'bossArcDrop', 'bosses.json', 0) : 0,
+    scouting: {
+      arcCostPerTile: rawScouting ? assertInt(rawScouting, 'arcCostPerTile', 'bosses.json.scouting', 1) : 1,
+      maxTilesPerChapter: rawScouting ? assertInt(rawScouting, 'maxTilesPerChapter', 'bosses.json.scouting', 1) : 6
+    },
+    chapters: chapterList,
+    bosses: bossMap,
+    bossList
+  };
+
+  // 22. Validate boss_book.json (80-120 words per story, zero em dashes, zero labeled hints!)
   const rawBook = isRecord(raw.bossBook) ? raw.bossBook : null;
   const bossBook = rawBook && Array.isArray(rawBook.pages)
     ? {
@@ -933,13 +1018,33 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
           if (!isRecord(p)) throw new Error(`${ctx}: must be an object`);
           const biomeId = assertNonEmptyString(p, 'biomeId', ctx) as BiomeId;
           if (!biomes.has(biomeId)) throw new Error(`${ctx}: unknown biomeId "${biomeId}"`);
+          const bossId = assertNonEmptyString(p, 'bossId', ctx);
+          if (bossMap.size > 0 && !bossMap.has(bossId)) {
+            throw new Error(`${ctx}: unknown bossId "${bossId}"`);
+          }
+          const clue = assertNonEmptyString(p, 'clue', ctx);
+          const story = assertNonEmptyString(p, 'story', ctx);
+          if (story.includes('\u2014') || clue.includes('\u2014')) {
+            throw new Error(`${ctx}: em dashes are not allowed`);
+          }
+          if (/\b(hint|tip|weakness|mechanic)\s*:/i.test(story)) {
+            throw new Error(`${ctx}: hints must be woven into the story, not labeled`);
+          }
+          const words = story.trim().split(/\s+/).filter(Boolean).length;
+          if (words < 80 || words > 120) {
+            throw new Error(`${ctx}: story must be 80 to 120 words (got ${words})`);
+          }
           return {
             chapter: assertInt(p, 'chapter', ctx, 1),
-            bossId: assertNonEmptyString(p, 'bossId', ctx),
+            bossId,
             bossName: assertNonEmptyString(p, 'bossName', ctx),
             biomeId,
-            clue: assertNonEmptyString(p, 'clue', ctx),
-            story: assertNonEmptyString(p, 'story', ctx)
+            imagePath:
+              typeof p.imagePath === 'string' && p.imagePath.trim().length > 0
+                ? p.imagePath.trim()
+                : `/assets/bosses/${bossId}.jpg`,
+            clue,
+            story
           };
         })
       }
@@ -972,6 +1077,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     modifiers,
     hints,
     bossBook,
+    bosses,
     lists: {
       biomes: biomeList,
       obstacles: obstacleList,

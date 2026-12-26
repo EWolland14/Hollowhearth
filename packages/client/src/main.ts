@@ -29,6 +29,7 @@ import {
   moveExplorerAlongPath,
   playCard,
   restExplorer,
+  scoutTile,
   selectRetryHint,
   unequipGearSlot,
   upgradeCardAtMarket,
@@ -40,6 +41,7 @@ import {
   type CardDef,
   type ContentBundle,
   type Coord,
+  type ExplorerCarryOver,
   type ExplorerDef,
   type ExplorerState,
   type GambleOptionDef,
@@ -515,12 +517,19 @@ class HollowhearthApp {
     | 'table'
     | 'transition_to_room' = 'room';
   private currentChapter = 1;
+  private unlockedChapter = 1;
   private bookOpen = true;
   private bookSelectedChapter = 1;
   private prepLockedIn = false;
   private prepHealUsed = false;
   private prepTab: 'upgrades' | 'market' | 'healing' | 'pet' = 'upgrades';
   private hudFadeIn = false;
+
+  // Phase 3: Boss Defeated 7-Step Sequence state (strict input lock while active!)
+  private bossDefeatSequenceActive = false;
+  private bossDefeatBanner: { bossName: string; chapter: number } | null = null;
+  private bossDefeatBookFlash = false;
+  private bossDefeatHandledChapter: number | null = null;
 
   // Stage 4 state: Sound, Settings modal, Run-Start Modifier card, Gamble confirm box, Altar modal
   private sound = new SoundManager();
@@ -691,7 +700,71 @@ class HollowhearthApp {
         this.renderGameHud();
       },
       setReducedMotion: (enabled: boolean) => {
+        this.reducedMotion = enabled;
         this.boardScene.setReducedMotion(enabled);
+      },
+      isInputLocked: () => this.bossDefeatSequenceActive,
+      startChapter: (chapter: number, explorerId?: string, seed?: string) =>
+        this.startSinglePlayerRun(explorerId, seed, chapter),
+      scoutTileForTest: (coord: Coord) => {
+        const active = getActiveExplorer(this.state);
+        const res = scoutTile(this.state, active.id, coord, this.content);
+        if (res.ok) {
+          this.state = res.state;
+          this.syncAll();
+        }
+        return res;
+      },
+      wakeAndTelegraphBossForTest: () => {
+        const active = getActiveExplorer(this.state);
+        this.state.beast.awakened = true;
+        this.state.beast.hiddenByShadow = false;
+        const lairTile = this.state.tiles[coordKey(this.state.beast.position)];
+        if (lairTile) lairTile.revealed = true;
+        this.state.beast.telegraphedTarget = { ...active.position };
+        this.state.beast.telegraphedDamage = this.state.beast.attack;
+        this.syncAll();
+        return {
+          bossName: this.state.beast.name,
+          bossHealth: this.state.beast.health,
+          bossMaxHealth: this.state.beast.maxHealth,
+          telegraph: this.state.beast.telegraphedTarget,
+          telegraphDamage: this.state.beast.telegraphedDamage
+        };
+      },
+      showBossDefeatBannerForTest: (bossName?: string, chapter?: number) => {
+        this.bossDefeatSequenceActive = true;
+        const ch = chapter ?? this.currentChapter;
+        const name = bossName ?? this.state.beast.name;
+        this.state.beast.awakened = true;
+        this.state.beast.hiddenByShadow = false;
+        this.state.beast.health = 0;
+        this.state.beast.telegraphedTarget = null;
+        this.state.beast.telegraphedDamage = 0;
+        this.state.beast.telegraphedPhaseCoords = [];
+        const bossTile = this.state.tiles[coordKey(this.state.beast.position)];
+        if (bossTile) {
+          bossTile.revealed = true;
+          bossTile.crackedSealMark = true;
+        }
+        this.bossDefeatBanner = { bossName: name, chapter: ch };
+        this.syncAll();
+      },
+      runBossDefeatSequenceForTest: () => {
+        this.state.beast.awakened = true;
+        this.state.beast.hiddenByShadow = false;
+        this.state.beast.health = 0;
+        this.state.beast.telegraphedTarget = null;
+        this.state.beast.telegraphedDamage = 0;
+        this.state.beast.telegraphedPhaseCoords = [];
+        const bossTile = this.state.tiles[coordKey(this.state.beast.position)];
+        if (bossTile) {
+          bossTile.revealed = true;
+          bossTile.crackedSealMark = true;
+        }
+        this.state.status = 'won';
+        this.bossDefeatHandledChapter = null;
+        this.startBossDefeatedSequence();
       },
       getAngleDeg: () => this.boardScene.getAngleDeg(),
       setAngleDeg: (deg: number) => this.boardScene.setAngleDeg(deg),
@@ -733,18 +806,44 @@ class HollowhearthApp {
     this.syncAll();
   }
 
-  private createSinglePlayerState(seed: string, explorerId: string): GameState {
+  private createSinglePlayerState(
+    seed: string,
+    explorerId: string,
+    chapter = 1,
+    carryOverExplorers?: ExplorerCarryOver[],
+    carryOverPet?: GameState['pet']
+  ): GameState {
     const unlockedIds = readUnlockedIds();
     return createGame({
       seed,
       explorerIds: [explorerId],
       singlePlayer: true,
+      chapter,
+      carryOverExplorers,
+      carryOverPet,
       unlockedIds,
       content: this.content
     });
   }
 
-  private startSinglePlayerRun(explicitExplorerId?: string, explicitSeed?: string): void {
+  private buildCarryOverFromState(): { explorers: ExplorerCarryOver[]; pet: GameState['pet'] } {
+    return {
+      explorers: this.state.explorers.map((e) => ({
+        id: e.id,
+        health: Math.max(1, e.health),
+        maxHealth: e.maxHealth,
+        arcs: e.arcs,
+        earnedCardIds: [...e.earnedCardIds],
+        cardUpgrades: JSON.parse(JSON.stringify(e.cardUpgrades)),
+        weaponSlot: e.weaponSlot,
+        charmSlot: e.charmSlot,
+        scars: e.scars
+      })),
+      pet: this.state.pet ? { ...this.state.pet, position: { ...this.state.pet.position } } : null
+    };
+  }
+
+  private startSinglePlayerRun(explicitExplorerId?: string, explicitSeed?: string, chapter = 1): void {
     this.isSinglePlayer = true;
     this.room = null;
     const chosenId = explicitExplorerId ?? this.selectedSoloExplorerId;
@@ -756,17 +855,22 @@ class HollowhearthApp {
     this.lastRunIsNewBest = false;
     this.lastRunUnlock = null;
     this.beastBanner = null;
+    this.bossDefeatSequenceActive = false;
+    this.bossDefeatBanner = null;
+    this.bossDefeatBookFlash = false;
+    this.bossDefeatHandledChapter = null;
     this.pendingGambleConfirm = null;
     this.altarOpen = false;
     this.mode = { kind: 'move' };
-    this.state = this.createSinglePlayerState(nextSeed, chosenId);
+    this.currentChapter = Math.max(1, Math.min(5, Math.floor(chapter)));
+    this.unlockedChapter = Math.max(1, this.currentChapter);
+    this.state = this.createSinglePlayerState(nextSeed, chosenId, this.currentChapter);
     this.modifierCardVisible = false;
     this.inspectedExplorerId = getActiveExplorer(this.state).id;
-    // Start in Room View: medieval room + round table on right + open Book (Chapter 1: Frost Warden) on left + Prep panels under board!
+    // Start in Room View: medieval room + round table on carpet + open Book (Chapter page) on left + Prep panels on right!
     this.viewPhase = 'room';
-    this.currentChapter = 1;
     this.bookOpen = true;
-    this.bookSelectedChapter = 1;
+    this.bookSelectedChapter = this.currentChapter;
     this.prepLockedIn = false;
     this.prepHealUsed = false;
     this.prepTab = 'upgrades';
@@ -776,6 +880,110 @@ class HollowhearthApp {
     this.boardScene.setRotationAllowed(false);
     this.boardScene.setAngleDeg(0);
     this.boardScene.setViewModeImmediate('room');
+  }
+
+  /**
+   * Phase 3 (Section 3): 7-Step Boss Defeated Sequence.
+   * Input stays strictly locked until the entire sequence finishes.
+   */
+  private startBossDefeatedSequence(): void {
+    if (this.bossDefeatSequenceActive) return;
+    if (!this.state.chapterMode || this.state.beast.health > 0) return;
+    const defeatedChapter = this.state.chapter ?? this.currentChapter;
+    if (this.bossDefeatHandledChapter === defeatedChapter) return;
+    this.bossDefeatHandledChapter = defeatedChapter;
+    this.bossDefeatSequenceActive = true;
+    this.mode = { kind: 'move' };
+    this.marketOpen = false;
+    this.springOpen = false;
+    this.petDenOpen = false;
+    this.watchtowerOpen = false;
+    this.shrineOpen = false;
+    this.gearOpen = false;
+    this.altarOpen = false;
+    this.pendingGambleConfirm = null;
+
+    const bossName = this.state.beast.name;
+    const rm = this.reducedMotion;
+    const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+    void (async () => {
+      // Step 1: Pause ~1s (round stops, no actions run)
+      this.syncAll();
+      await wait(rm ? 180 : 1000);
+
+      // Step 2: Boss fades & collapses in place; cracked seal mark remains on tile
+      if (!rm) {
+        await new Promise<void>((resolve) => this.boardScene.playBossCollapseAnimation(resolve));
+      } else {
+        this.boardScene.playBossCollapseAnimation();
+      }
+
+      // Step 3: Camera pulls back over ~1s to show the whole board (skipped in Reduced Motion)
+      if (!rm) {
+        this.boardScene.animateZoomTo(0.75, 1000);
+        await wait(1050);
+      }
+
+      // Step 4: Gold banner reads "[Boss name] defeated" with chapter number (no stats, no summary!)
+      this.bossDefeatBanner = { bossName, chapter: defeatedChapter };
+      this.renderGameHud();
+      await wait(rm ? 1000 : 1800);
+
+      // Chapter 5: Play steps 1-4, skip walk & room view, show Victory result screen!
+      if (defeatedChapter >= 5) {
+        this.bossDefeatBanner = null;
+        this.bossDefeatSequenceActive = false;
+        this.handleRunEndIfNeeded();
+        this.renderGameHud();
+        return;
+      }
+
+      // Step 5: Book opens briefly to the defeated boss's page and closes on it
+      this.bossDefeatBanner = null;
+      this.bookSelectedChapter = defeatedChapter;
+      this.bossDefeatBookFlash = true;
+      this.renderGameHud();
+      await wait(rm ? 420 : 1600);
+      this.bossDefeatBookFlash = false;
+      this.renderGameHud();
+      await wait(rm ? 160 : 420);
+
+      // Step 6: Party walks back to camp over 3-4 seconds
+      await new Promise<void>((resolve) => this.boardScene.playPartyReturnToCamp(resolve));
+
+      // Step 7: Advance chapter with carried-over health & move camera to Room View for next chapter prep!
+      const nextChapter = Math.min(5, defeatedChapter + 1);
+      const carry = this.buildCarryOverFromState();
+      this.currentChapter = nextChapter;
+      this.unlockedChapter = Math.max(this.unlockedChapter, nextChapter);
+      this.bossDefeatHandledChapter = null;
+      this.runFinishedRecorded = false;
+      this.state = this.createSinglePlayerState(
+        `${this.seed}-ch${nextChapter}`,
+        this.selectedSoloExplorerId,
+        nextChapter,
+        carry.explorers,
+        carry.pet
+      );
+      this.inspectedExplorerId = getActiveExplorer(this.state).id;
+      this.viewPhase = 'transition_to_room';
+      this.boardScene.setRotationAllowed(false);
+      this.boardScene.setAngleDeg(0);
+      this.syncAll();
+
+      await new Promise<void>((resolve) => {
+        this.boardScene.transitionToRoomView(resolve, rm ? 450 : 2500);
+      });
+
+      this.viewPhase = 'room';
+      this.bookOpen = true;
+      this.bookSelectedChapter = nextChapter;
+      this.prepLockedIn = false;
+      this.prepHealUsed = false;
+      this.bossDefeatSequenceActive = false;
+      this.syncAll();
+    })();
   }
 
   /** Strict One-Way Lock-In Gate: book MUST be closed before locking in; once locked in, Preview, Back & rotation disable until round ends! */
@@ -970,6 +1178,14 @@ class HollowhearthApp {
   }
 
   private handleRunEndIfNeeded(): void {
+    if (this.state.chapterMode && this.state.beast.health === 0 && !this.bossDefeatSequenceActive) {
+      const ch = this.state.chapter ?? this.currentChapter;
+      if (this.bossDefeatHandledChapter !== ch) {
+        this.startBossDefeatedSequence();
+        return;
+      }
+      if (ch < 5) return;
+    }
     if (this.state.status === 'active' || this.runFinishedRecorded) return;
     this.runFinishedRecorded = true;
 
@@ -1234,6 +1450,7 @@ class HollowhearthApp {
   private dispatchAction(
     action:
       | { kind: 'move'; coord: Coord; confirmGamble?: boolean }
+      | { kind: 'scout'; coord: Coord }
       | { kind: 'choose_stance'; stanceId: StanceId }
       | { kind: 'play_card'; cardInstanceId: string; target?: ActionTarget }
       | { kind: 'basic_attack'; target: ActionTarget }
@@ -1251,6 +1468,7 @@ class HollowhearthApp {
       | { kind: 'unequip_gear'; slot: GearSlot }
       | { kind: 'end_turn' }
   ): void {
+    if (this.bossDefeatSequenceActive) return;
     if (!this.isSinglePlayer && this.room && this.wsConnected) {
       if (!this.isMyTurn()) {
         const active = getActiveExplorer(this.state);
@@ -1270,6 +1488,21 @@ class HollowhearthApp {
     const active = getActiveExplorer(this.state);
     const prevPos = { ...active.position };
 
+    if (action.kind === 'scout') {
+      const res = scoutTile(this.state, active.id, action.coord, this.content);
+      if (!res.ok) return this.showToast(res.error ?? 'Cannot scout that tile.');
+      this.state = res.state;
+      const used = this.state.scoutingUsed ?? 0;
+      const maxS = this.state.scoutingMax ?? 6;
+      if (used >= maxS || getActiveExplorer(this.state).arcs < 1) {
+        this.mode = { kind: 'move' };
+      }
+      this.sound.play('card_played');
+      this.boardScene.spawnFloatingLabel(action.coord, 'Scouted', '#6ce6d8', 40);
+      this.syncAll();
+      this.processEventFeedback(prevState, res.events);
+      return;
+    }
     if (action.kind === 'choose_stance') {
       const res = chooseStance(this.state, active.id, action.stanceId, this.content);
       if (!res.ok) return this.showToast(res.error ?? 'Cannot change stance right now.');
@@ -1486,8 +1719,14 @@ class HollowhearthApp {
   }
 
   private handleTileClick(coord: Coord): void {
+    if (this.bossDefeatSequenceActive) return;
     if (this.screen !== 'game' || this.state.status !== 'active') return;
     const active = getActiveExplorer(this.state);
+
+    if (this.mode.kind === 'scout') {
+      this.dispatchAction({ kind: 'scout', coord });
+      return;
+    }
 
     if (this.mode.kind === 'card') {
       const def = this.content.cards.get(this.mode.cardId);
@@ -1542,6 +1781,7 @@ class HollowhearthApp {
   }
 
   private handleTargetEnemy(target: ActionTarget): void {
+    if (this.bossDefeatSequenceActive) return;
     if (this.screen !== 'game' || this.state.status !== 'active') return;
     if (this.mode.kind === 'basic_strike') {
       this.dispatchAction({ kind: 'basic_attack', target });
@@ -1553,11 +1793,13 @@ class HollowhearthApp {
   }
 
   private handleTargetAlly(explorerId: string): void {
+    if (this.bossDefeatSequenceActive) return;
     if (this.screen !== 'game' || this.state.status !== 'active' || this.mode.kind !== 'card') return;
     this.dispatchAction({ kind: 'play_card', cardInstanceId: this.mode.cardInstanceId, target: { explorerId } });
   }
 
   private handleCardClick(item: DisplayCardItem): void {
+    if (this.bossDefeatSequenceActive) return;
     if (this.state.status !== 'active') return;
     if (item.disabled) {
       this.showToast(item.disabledReason ?? 'Card cannot be played right now.');
@@ -1600,6 +1842,7 @@ class HollowhearthApp {
       }
       if (
         this.state.beast.awakened &&
+        !this.state.beast.hiddenByShadow &&
         this.state.beast.health > 0 &&
         Math.abs(this.state.beast.position.x - active.position.x) +
           Math.abs(this.state.beast.position.y - active.position.y) ===
@@ -2388,6 +2631,16 @@ class HollowhearthApp {
             ${onUnusedAltar ? `<button type="button" class="action-btn market-btn" id="btn-open-altar">ALTAR (${this.content.mapFeatures.altar.arcCost} ARCS)</button>` : ''}
             ${onUnusedWell ? `<button type="button" class="action-btn shrine-btn" id="btn-use-well">WELL (FULL HP)</button>` : ''}
             ${onUnusedShrine ? `<button type="button" class="action-btn shrine-btn" id="btn-open-shrine">SHRINE</button>` : ''}
+            ${
+              this.state.chapterMode && this.state.status === 'active'
+                ? (() => {
+                    const left = Math.max(0, (this.state.scoutingMax ?? 6) - (this.state.scoutingUsed ?? 0));
+                    const cost = this.content.bosses.scouting.arcCostPerTile;
+                    const scoutDisabled = left <= 0 || active.arcs < cost;
+                    return `<button type="button" class="action-btn shrine-btn${this.mode.kind === 'scout' ? ' is-active' : ''}${scoutDisabled ? ' is-disabled' : ''}" id="btn-scout" title="Spend ${cost} Arc to reveal terrain without waking the boss (${left} left)">SCOUT (${left})</button>`;
+                  })()
+                : ''
+            }
             <button type="button" class="action-btn move-btn${this.mode.kind === 'move' ? ' is-active' : ''}" id="btn-move">MOVE (${active.speedRemaining} left)</button>
             <button
               type="button"
@@ -2654,7 +2907,7 @@ class HollowhearthApp {
         : '';
 
     let endScreenHtml = '';
-    if (this.state.status !== 'active') {
+    if (this.state.status !== 'active' && !this.bossDefeatSequenceActive) {
       if (this.hoverEl) this.hoverEl.style.display = 'none';
       const raceState = this.state.race?.enabled ? this.state.race : null;
       const isRaceWinner = raceState ? raceState.winnerExplorerId === active.id : this.state.status === 'won';
@@ -2916,12 +3169,12 @@ class HollowhearthApp {
       const bookPages = this.content.bossBook.pages;
       const selectedPage =
         bookPages.find((p) => p.chapter === this.bookSelectedChapter) ?? bookPages[0];
-      const isPageSealed = selectedPage ? selectedPage.chapter > this.currentChapter : false;
+      const isPageSealed = selectedPage ? selectedPage.chapter > this.unlockedChapter : false;
       const roman = ['I', 'II', 'III', 'IV', 'V'];
 
       const chapterTabsHtml = bookPages
         .map((p) => {
-          const sealed = p.chapter > this.currentChapter;
+          const sealed = p.chapter > this.unlockedChapter;
           const activeCls = p.chapter === this.bookSelectedChapter ? 'active' : '';
           return `<button type="button" class="book-tab ${activeCls} ${sealed ? 'sealed' : ''}" data-book-chapter="${p.chapter}" title="Chapter ${p.chapter}">
             ${roman[p.chapter - 1] ?? p.chapter}${sealed ? ' 🔒' : ''}
@@ -2946,6 +3199,13 @@ class HollowhearthApp {
                     <div class="book-divider"></div>
                     <p class="book-clue">&ldquo;${escapeHtml(selectedPage.clue)}&rdquo;</p>
                     <p class="book-story">${escapeHtml(selectedPage.story)}</p>
+                    ${
+                      selectedPage.imagePath
+                        ? `<div class="book-boss-preview">
+                             <img src="${escapeHtml(selectedPage.imagePath)}" alt="${escapeHtml(selectedPage.bossName)}" />
+                           </div>`
+                        : ''
+                    }
                   `
                   : `
                     <div class="book-sealed-page">
@@ -3213,6 +3473,46 @@ class HollowhearthApp {
       return;
     }
 
+    const bossDefeatBannerHtml = this.bossDefeatBanner
+      ? `
+        <div class="boss-defeated-overlay" id="boss-defeated-banner" role="alert">
+          <div class="boss-defeated-banner-plate">
+            <div class="boss-defeated-chapter">CHAPTER ${this.bossDefeatBanner.chapter}</div>
+            <div class="boss-defeated-title">${escapeHtml(this.bossDefeatBanner.bossName)} defeated</div>
+          </div>
+        </div>
+      `
+      : '';
+
+    const flashBookPage = this.bossDefeatBookFlash
+      ? this.content.bossBook.pages.find((p) => p.chapter === this.bookSelectedChapter) ?? this.content.bossBook.pages[0]
+      : null;
+    const bossDefeatBookFlashHtml = flashBookPage
+      ? `
+        <div class="boss-defeat-book-flash-backdrop" id="boss-defeat-book-flash">
+          <aside class="boss-book-panel boss-book-flash-card" aria-label="Boss Page Closed">
+            <div class="book-spine-accent" aria-hidden="true"></div>
+            <div class="book-folio">
+              <div class="book-chapter-kicker">CHAPTER ${flashBookPage.chapter}</div>
+              <h2 class="book-boss-title">${escapeHtml(flashBookPage.bossName)}</h2>
+              <div class="book-divider"></div>
+              <p class="book-clue">&ldquo;${escapeHtml(flashBookPage.clue)}&rdquo;</p>
+              <p class="book-story">${escapeHtml(flashBookPage.story)}</p>
+              ${
+                flashBookPage.imagePath
+                  ? `<div class="book-boss-preview"><img src="${escapeHtml(flashBookPage.imagePath)}" alt="${escapeHtml(flashBookPage.bossName)}" /></div>`
+                  : ''
+              }
+            </div>
+          </aside>
+        </div>
+      `
+      : '';
+
+    const inputLockShieldHtml = this.bossDefeatSequenceActive
+      ? `<div class="sequence-input-lock" id="sequence-input-lock" aria-hidden="true"></div>`
+      : '';
+
     this.hudOverlay.innerHTML = `
       <div class="top-stack ${this.hudFadeIn ? 'hud-fade-in' : ''}">
         ${topHudHtml}
@@ -3233,6 +3533,9 @@ class HollowhearthApp {
       ${gambleModalHtml}
       ${modifierModalHtml}
       ${settingsModalHtml}
+      ${bossDefeatBannerHtml}
+      ${bossDefeatBookFlashHtml}
+      ${inputLockShieldHtml}
       ${endScreenHtml}
     `;
 
@@ -3328,7 +3631,22 @@ class HollowhearthApp {
       this.dispatchAction({ kind: 'use_well' });
     });
 
+    this.hudOverlay.querySelector('#btn-scout')?.addEventListener('click', () => {
+      if (this.bossDefeatSequenceActive) return;
+      if (this.mode.kind === 'scout') {
+        this.mode = { kind: 'move' };
+      } else {
+        const left = Math.max(0, (this.state.scoutingMax ?? 6) - (this.state.scoutingUsed ?? 0));
+        const cost = this.content.bosses.scouting.arcCostPerTile;
+        if (left <= 0) return this.showToast('No scouting actions remaining this chapter.');
+        if (active.arcs < cost) return this.showToast('Not enough Arcs to scout.');
+        this.mode = { kind: 'scout' };
+      }
+      this.syncAll();
+    });
+
     this.hudOverlay.querySelector('#btn-move')?.addEventListener('click', () => {
+      if (this.bossDefeatSequenceActive) return;
       this.mode = { kind: 'move' };
       this.syncAll();
     });

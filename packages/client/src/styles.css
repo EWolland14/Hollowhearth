@@ -2908,11 +2908,107 @@ body,
 
 .book-story {
   margin: 0;
-  flex: 1;
+  flex: 0 1 auto;
   font-family: Georgia, 'Times New Roman', serif;
-  font-size: 16px;
-  line-height: 1.65;
+  font-size: 15.5px;
+  line-height: 1.56;
   color: #251a11;
+}
+
+.book-boss-preview {
+  margin: 14px auto 0;
+  width: 100%;
+  max-width: 248px;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+  padding: 5px;
+  background: linear-gradient(145deg, #4b321c 0%, #24160d 100%);
+  border: 2px solid #8f642c;
+  box-shadow: 0 10px 22px rgba(24, 14, 6, 0.45), inset 0 1px 0 rgba(250, 218, 146, 0.35);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.book-boss-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+/* Phase 3: Boss Defeated Gold Banner (no stats, no summary) & Sequence Input Lock */
+.boss-defeated-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, rgba(12, 8, 6, 0.38) 0%, rgba(8, 6, 4, 0.68) 100%);
+  animation: hhHudFadeIn 0.35s ease-out both;
+}
+
+.boss-defeated-banner-plate {
+  min-width: min(560px, 86vw);
+  padding: 26px 46px;
+  text-align: center;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(46, 32, 16, 0.96) 0%, rgba(22, 14, 8, 0.98) 100%);
+  border: 2.5px solid #e6bd64;
+  box-shadow:
+    0 20px 54px rgba(0, 0, 0, 0.85),
+    0 0 38px rgba(230, 189, 100, 0.32),
+    inset 0 1px 0 rgba(255, 232, 166, 0.45);
+}
+
+.boss-defeated-chapter {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: #e6c678;
+  margin-bottom: 8px;
+}
+
+.boss-defeated-title {
+  font-family: var(--font-display);
+  font-size: 36px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #fff2c6;
+  text-shadow: 0 2px 12px rgba(212, 152, 46, 0.55);
+}
+
+.boss-defeat-book-flash-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 88;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 6, 4, 0.55);
+  pointer-events: none;
+  animation: hhHudFadeIn 0.3s ease-out both;
+}
+
+.boss-book-flash-card {
+  position: relative;
+  left: auto;
+  top: auto;
+  bottom: auto;
+  max-height: 82vh;
+  width: min(490px, 88vw);
+}
+
+.sequence-input-lock {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  pointer-events: auto;
+  cursor: wait;
+  background: transparent;
 }
 
 .book-sealed-page {
@@ -2953,8 +3049,8 @@ body,
 }
 
 .book-footer-hint {
-  margin-top: 14px;
-  padding-top: 10px;
+  margin-top: auto;
+  padding-top: 12px;
   border-top: 1px solid rgba(110, 78, 42, 0.28);
   font-size: 12.5px;
   color: #5e4429;
@@ -3319,8 +3415,27 @@ body,
     font-size: 22px;
   }
   .book-story {
-    font-size: 14px;
-    line-height: 1.52;
+    font-size: 13.5px;
+    line-height: 1.46;
+  }
+  .book-clue {
+    margin: 0 0 10px;
+    padding: 7px 10px;
+    font-size: 13.5px;
+    line-height: 1.38;
+  }
+  .book-boss-preview {
+    margin: 10px auto 0;
+    max-width: 174px;
+    padding: 4px;
+  }
+  .book-footer-hint {
+    margin-top: auto;
+    padding-top: 7px;
+    font-size: 11.5px;
+  }
+  .boss-defeated-title {
+    font-size: 28px;
   }
   .room-prep-panel {
     left: max(766px, 56.2vw);

@@ -21,6 +21,7 @@ import mapFeaturesJson from '../../../content/map_features.json' with { type: 'j
 import modifiersJson from '../../../content/modifiers.json' with { type: 'json' };
 import hintsJson from '../../../content/hints.json' with { type: 'json' };
 import bossBookJson from '../../../content/boss_book.json' with { type: 'json' };
+import bossesJson from '../../../content/bosses.json' with { type: 'json' };
 import { validateAndBuildContent } from './schema.js';
 import type { ContentBundle } from './types.js';
 
@@ -49,7 +50,8 @@ export function loadContent(): ContentBundle {
       mapFeatures: mapFeaturesJson,
       modifiers: modifiersJson,
       hints: hintsJson,
-      bossBook: bossBookJson
+      bossBook: bossBookJson,
+      bosses: bossesJson
     });
   }
   return cachedBundle;

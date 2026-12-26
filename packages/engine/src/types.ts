@@ -449,11 +449,65 @@ export interface GameConfig {
   monumentMaxHeightDiff: number;
 }
 
+export type BossMechanicId =
+  | 'slow_on_hit'
+  | 'hide_and_reappear'
+  | 'lava_trail'
+  | 'root_adjacent_end_turn'
+  | 'hollow_beast_phases';
+
+export interface BossDef {
+  id: string;
+  chapter: number;
+  name: string;
+  biomeId: BiomeId;
+  imagePath: string;
+  maxHealth: number;
+  attack: number;
+  moveSteps: number;
+  mechanic: BossMechanicId;
+  slowAmount?: number;
+  reappearRadius?: number;
+  lavaDurationRounds?: number;
+  lavaDamage?: number;
+  phase60Threshold?: number;
+  phase30Threshold?: number;
+  roarThreshold?: number;
+  roarDamage?: number;
+  enrageAfterRound?: number;
+  enrageDamagePerRound?: number;
+}
+
+export interface ChapterConfigDef {
+  chapter: number;
+  bossId: string;
+  mapSize: number;
+  primaryBiome: BiomeId;
+  multiBiome: boolean;
+  hasPetDen: boolean;
+}
+
+export interface ScoutingConfig {
+  arcCostPerTile: number;
+  maxTilesPerChapter: number;
+}
+
+export interface BossesConfig {
+  wakeRadius: number;
+  lairMinDistanceFromEntrance: number;
+  bossArcDrop: number;
+  scouting: ScoutingConfig;
+  chapters: readonly ChapterConfigDef[];
+  bosses: ReadonlyMap<string, BossDef>;
+  bossList: readonly BossDef[];
+}
+
 export interface BossBookPageDef {
   chapter: number;
   bossId: string;
   bossName: string;
   biomeId: BiomeId;
+  imagePath: string;
   clue: string;
   story: string;
 }
@@ -487,6 +541,7 @@ export interface ContentBundle {
   modifiers: ReadonlyMap<RunModifierId, RunModifierDef>;
   hints: RetryHintsConfig;
   bossBook: BossBookConfig;
+  bosses: BossesConfig;
   lists: {
     biomes: readonly BiomeDef[];
     obstacles: readonly ObstacleDef[];
@@ -544,6 +599,9 @@ export interface TileState {
   bridgeCollapsed?: boolean;
   bridgeSteppedOn?: boolean;
   isEmberTideLava: boolean;
+  tempLavaUntilRound?: number | null;
+  crackedSealMark?: boolean;
+  scouted?: boolean;
   cliffSides: Array<'n' | 's' | 'e' | 'w'>;
   herbConsumed: boolean;
   discoveryOutcome: DiscoveryId | 'beast_lair' | null;
@@ -570,6 +628,8 @@ export interface ExplorerState {
   tempSpeedBonusThisTurn: number;
   speedPenaltyNextTurn: number;
   rangersTrailAppliedThisTurn: boolean;
+  rootedThisTurn?: boolean;
+  rootedNextTurn?: boolean;
   poisonRounds: number;
   knockedOut: boolean;
   usedBasicStrikeThisTurn: boolean;
@@ -609,13 +669,22 @@ export interface MonsterState {
 
 export interface BeastState {
   id: string;
+  bossId?: string;
+  chapter?: number;
+  biomeId?: BiomeId;
   name: string;
+  imagePath?: string;
   position: Coord;
   health: number;
   maxHealth: number;
   attack: number;
+  moveSteps?: number;
+  mechanic?: BossMechanicId;
   awakened: boolean;
   awakenedOnRound: number | null;
+  hiddenByShadow?: boolean;
+  lastKnownPosition?: Coord | null;
+  defeatedAtPosition?: Coord | null;
   roarTriggeredCount: number;
   slowedNextTurn: number;
   phase60Triggered: boolean;
@@ -744,6 +813,12 @@ export interface GameEvent {
     | 'bridge_collapsed'
     | 'spore_poison'
     | 'outpost_heal'
+    | 'tile_scouted'
+    | 'boss_hidden'
+    | 'boss_reappeared'
+    | 'boss_lava_trail'
+    | 'explorer_rooted'
+    | 'boss_defeated_seal'
     | 'round_ended'
     | 'game_over';
   message: string;
@@ -754,6 +829,11 @@ export interface GameEvent {
 export interface GameState {
   seed: string;
   isSinglePlayer: boolean;
+  chapterMode?: boolean;
+  chapter?: number;
+  scoutingUsed?: number;
+  scoutingMax?: number;
+  scoutingCost?: number;
   rngState: number;
   nextEntityId: number;
   width: number;

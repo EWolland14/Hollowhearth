@@ -4,6 +4,7 @@ import { loadContent } from './content.js';
 import {
   canStepBetweenTiles,
   coordKey,
+  generateChapterMap,
   generateMap,
   getCardinalNeighbors,
   getReachableTiles,
@@ -83,6 +84,8 @@ function cloneState(state: GameState): GameState {
     beast: {
       ...state.beast,
       position: { ...state.beast.position },
+      lastKnownPosition: state.beast.lastKnownPosition ? { ...state.beast.lastKnownPosition } : null,
+      defeatedAtPosition: state.beast.defeatedAtPosition ? { ...state.beast.defeatedAtPosition } : null,
       telegraphedTarget: state.beast.telegraphedTarget ? { ...state.beast.telegraphedTarget } : null,
       telegraphedPhaseCoords: (state.beast.telegraphedPhaseCoords ?? []).map((c) => ({ ...c })),
       attackedByThisRound: (state.beast.attackedByThisRound ?? []).slice()
@@ -608,6 +611,27 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
     }
   }
 
+  // 2b. Magma Tyrant temporary lava trail (1 damage at start of turn to any explorer standing on it)
+  if (
+    !explorer.knockedOut &&
+    currentTile?.tempLavaUntilRound &&
+    state.round <= currentTile.tempLavaUntilRound
+  ) {
+    const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
+    const lavaDmg = bossDef?.lavaDamage ?? 1;
+    const dealt = applyDamageToExplorer(
+      state,
+      explorer,
+      lavaDmg,
+      { ignoresShield: true, source: `${state.beast.name} Lava Trail` },
+      events
+    );
+    emitEvent(state, events, 'terrain_effect', `${explorer.name} suffered ${dealt} lava trail damage.`, {
+      actorId: explorer.id,
+      data: { feature: 'boss_lava_trail', damage: dealt, coord: { ...explorer.position } }
+    });
+  }
+
   // 3. Apply active poison
   if (!explorer.knockedOut && explorer.poisonRounds > 0) {
     const pDmg = content.config.poisonDamagePerTurn;
@@ -650,11 +674,15 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
     explorer.shield += content.config.charmSlotShieldBonus;
   }
 
-  // 6. Compute turn Speed & reset per-turn action flags
+  // 6. Compute turn Speed & reset per-turn action flags (Thorn Mother root blocks all movement this turn!)
   explorer.tempSpeedBonusThisTurn = 0;
   const trailNow = isRangersTrailActive(state, explorer);
   explorer.rangersTrailAppliedThisTurn = trailNow;
-  explorer.speedRemaining = getExplorerEffectiveSpeed(state, explorer, content, true);
+  explorer.rootedThisTurn = Boolean(explorer.rootedNextTurn);
+  explorer.rootedNextTurn = false;
+  explorer.speedRemaining = explorer.rootedThisTurn
+    ? 0
+    : getExplorerEffectiveSpeed(state, explorer, content, true);
   explorer.speedPenaltyNextTurn = 0;
   explorer.usedBasicStrikeThisTurn = false;
   explorer.usedRestThisTurn = false;
@@ -816,11 +844,26 @@ function spawnReplacementMonster(state: GameState, avoidCoord: Coord, content: C
   });
 }
 
-/** Creates a brand-new seeded Hollowhearth game for 1 to 6 explorers and begins Round 1 Turn 1. */
+export interface ExplorerCarryOver {
+  id: string;
+  health: number;
+  maxHealth: number;
+  arcs: number;
+  earnedCardIds: string[];
+  cardUpgrades: Record<string, { powerBonus: number; rangeBonus: number }>;
+  weaponSlot: string | null;
+  charmSlot: string | null;
+  scars: number;
+}
+
+/** Creates a brand-new seeded Hollowhearth game (supports Phase 3 five-chapter mode via `chapter: 1..5`). */
 export function createGame(options: {
   seed: string;
   explorerIds?: string[];
   singlePlayer?: boolean;
+  chapter?: number;
+  carryOverExplorers?: ExplorerCarryOver[];
+  carryOverPet?: GameState['pet'];
   unlockedIds?: string[];
   modifierId?: RunModifierId | null;
   disableModifier?: boolean;
@@ -830,6 +873,8 @@ export function createGame(options: {
   const requestedIds =
     options.explorerIds ?? content.lists.explorers.slice(0, content.config.maxPlayers).map((e) => e.id);
   const isSinglePlayer = options.singlePlayer ?? requestedIds.length === 1;
+  const chapterMode = options.chapter !== undefined;
+  const chapterNum = chapterMode ? Math.max(1, Math.min(5, Math.round(options.chapter!))) : undefined;
   if (requestedIds.length < content.config.minPlayers || requestedIds.length > content.config.maxPlayers) {
     throw new Error(
       `Hollowhearth requires between ${content.config.minPlayers} and ${content.config.maxPlayers} explorers (got ${requestedIds.length}).`
@@ -840,7 +885,12 @@ export function createGame(options: {
   }
 
   const rng = new SeededRng(options.seed);
+  const generated = chapterMode
+    ? generateChapterMap(chapterNum!, content, rng)
+    : { ...generateMap(content, rng), width: content.config.gridWidth, height: content.config.gridHeight };
   const {
+    width,
+    height,
     tiles,
     campPosition,
     marketPosition,
@@ -848,20 +898,29 @@ export function createGame(options: {
     petDenPosition,
     watchtowerPosition,
     beastLairPosition
-  } = generateMap(content, rng);
+  } = generated;
   let nextEntityId = 0;
   const makeId = (prefix: string) => {
     nextEntityId += 1;
     return `${prefix}_${nextEntityId}`;
   };
 
+  const carryById = new Map((options.carryOverExplorers ?? []).map((c) => [c.id, c]));
   const explorers: ExplorerState[] = requestedIds.map((id) => {
     const def = content.explorers.get(id);
     if (!def) throw new Error(`Unknown explorer id: "${id}"`);
+    const carry = carryById.get(id);
     const reusableHand: CardInstance[] = def.reusableCardIds.map((cardId) => ({
       instanceId: makeId('reusable'),
       cardId
     }));
+    const earnedIds = carry ? carry.earnedCardIds.slice() : [];
+    const carriedDeck: CardInstance[] = earnedIds.map((cardId) => ({
+      instanceId: makeId('earned'),
+      cardId
+    }));
+    const maxHp = carry ? carry.maxHealth : def.maxHealth;
+    const hp = carry ? Math.max(1, Math.min(maxHp, carry.health)) : def.maxHealth;
     return {
       id: def.id,
       name: def.name,
@@ -871,9 +930,9 @@ export function createGame(options: {
       accentColor: def.accentColor,
       passiveId: def.passiveId,
       position: { ...campPosition },
-      health: def.maxHealth,
-      maxHealth: def.maxHealth,
-      arcs: def.startingArcs,
+      health: hp,
+      maxHealth: maxHp,
+      arcs: carry ? Math.min(content.config.maxArcs, Math.max(0, carry.arcs)) : def.startingArcs,
       shield: 0,
       pushImmuneThisTurn: false,
       nextBowShotBonusDamage: 0,
@@ -882,6 +941,8 @@ export function createGame(options: {
       tempSpeedBonusThisTurn: 0,
       speedPenaltyNextTurn: 0,
       rangersTrailAppliedThisTurn: false,
+      rootedThisTurn: false,
+      rootedNextTurn: false,
       poisonRounds: 0,
       knockedOut: false,
       usedBasicStrikeThisTurn: false,
@@ -890,25 +951,37 @@ export function createGame(options: {
       usedSpringThisTurn: false,
       stance: 'standard',
       movedThisTurn: false,
-      cardUpgrades: {},
-      scars: 0,
-      weaponSlot: null,
-      charmSlot: null,
-      earnedCardIds: [],
+      cardUpgrades: carry
+        ? Object.fromEntries(Object.entries(carry.cardUpgrades).map(([k, v]) => [k, { ...v }]))
+        : {},
+      scars: carry ? carry.scars : 0,
+      weaponSlot: carry ? carry.weaponSlot : null,
+      charmSlot: carry ? carry.charmSlot : null,
+      earnedCardIds: earnedIds,
       relics: [],
-      deck: [],
+      deck: carriedDeck,
       hand: reusableHand,
       discard: []
     };
   });
 
+  const chapterCfg = chapterMode
+    ? content.bosses.chapters.find((c) => c.chapter === chapterNum)
+    : undefined;
+  const chapterBossDef = chapterCfg ? content.bosses.bosses.get(chapterCfg.bossId) : undefined;
+
   const state: GameState = {
     seed: options.seed,
     isSinglePlayer,
+    chapterMode,
+    chapter: chapterNum,
+    scoutingUsed: 0,
+    scoutingMax: content.bosses.scouting.maxTilesPerChapter,
+    scoutingCost: content.bosses.scouting.arcCostPerTile,
     rngState: rng.state,
     nextEntityId,
-    width: content.config.gridWidth,
-    height: content.config.gridHeight,
+    width,
+    height,
     round: 1,
     status: 'active',
     activeExplorerIndex: 0,
@@ -922,34 +995,70 @@ export function createGame(options: {
     tiles,
     explorers,
     monsters: [],
-    beast: {
-      id: content.beast.id,
-      name: content.beast.name,
-      position: { ...beastLairPosition },
-      health: content.beast.maxHealth,
-      maxHealth: content.beast.maxHealth,
-      attack: content.beast.attack,
-      awakened: false,
-      awakenedOnRound: null,
-      roarTriggeredCount: 0,
-      slowedNextTurn: 0,
-      phase60Triggered: false,
-      phase30Triggered: false,
-      endgameTriggered: false,
-      telegraphedTarget: null,
-      telegraphedDamage: 0,
-      telegraphedPhaseCoords: [],
-      attackedByThisRound: []
-    },
+    beast: chapterBossDef
+      ? {
+          id: chapterBossDef.id,
+          bossId: chapterBossDef.id,
+          chapter: chapterBossDef.chapter,
+          biomeId: chapterBossDef.biomeId,
+          name: chapterBossDef.name,
+          imagePath: chapterBossDef.imagePath,
+          position: { ...beastLairPosition },
+          health: chapterBossDef.maxHealth,
+          maxHealth: chapterBossDef.maxHealth,
+          attack: chapterBossDef.attack,
+          moveSteps: chapterBossDef.moveSteps,
+          mechanic: chapterBossDef.mechanic,
+          awakened: false,
+          awakenedOnRound: null,
+          hiddenByShadow: false,
+          lastKnownPosition: { ...beastLairPosition },
+          defeatedAtPosition: null,
+          roarTriggeredCount: 0,
+          slowedNextTurn: 0,
+          phase60Triggered: false,
+          phase30Triggered: false,
+          endgameTriggered: false,
+          telegraphedTarget: null,
+          telegraphedDamage: 0,
+          telegraphedPhaseCoords: [],
+          attackedByThisRound: []
+        }
+      : {
+          id: content.beast.id,
+          name: content.beast.name,
+          position: { ...beastLairPosition },
+          health: content.beast.maxHealth,
+          maxHealth: content.beast.maxHealth,
+          attack: content.beast.attack,
+          moveSteps: content.beast.moveSteps,
+          awakened: false,
+          awakenedOnRound: null,
+          hiddenByShadow: false,
+          lastKnownPosition: { ...beastLairPosition },
+          defeatedAtPosition: null,
+          roarTriggeredCount: 0,
+          slowedNextTurn: 0,
+          phase60Triggered: false,
+          phase30Triggered: false,
+          endgameTriggered: false,
+          telegraphedTarget: null,
+          telegraphedDamage: 0,
+          telegraphedPhaseCoords: [],
+          attackedByThisRound: []
+        },
     monsterNest: null,
-    activeModifierId: options.disableModifier
-      ? null
-      : options.modifierId !== undefined
-        ? options.modifierId
-        : content.lists.modifiers.length > 0
-          ? rng.pick(content.lists.modifiers).id
-          : null,
-    pet: null,
+    activeModifierId:
+      chapterMode || options.disableModifier
+        ? null
+        : options.modifierId !== undefined
+          ? options.modifierId
+          : content.lists.modifiers.length > 0
+            ? rng.pick(content.lists.modifiers).id
+            : null,
+    pet: options.carryOverPet
+      ? { ...options.carryOverPet, position: { ...campPosition }, knockedOut: false }
+      : null,
     marketStock: [],
     marketLastRefreshRound: 1,
     pendingRelicChoice: null,
@@ -1002,8 +1111,10 @@ export function createGame(options: {
     }
   };
 
-  // Initialize Monster Nest entity from map feature if placed
-  const nestTile = Object.values(state.tiles).find((t) => t.feature === 'monster_nest');
+  // Initialize Monster Nest entity from map feature if placed (never in boss-only chapter mode!)
+  const nestTile = !chapterMode
+    ? Object.values(state.tiles).find((t) => t.feature === 'monster_nest')
+    : undefined;
   if (nestTile) {
     state.monsterNest = {
       position: { x: nestTile.x, y: nestTile.y },
@@ -1016,6 +1127,8 @@ export function createGame(options: {
 
   state.marketStock = rollMarketStock(state, content);
 
+  // Phase 3: Small monsters are removed in chapterMode — bosses are the ONLY enemies!
+  if (!chapterMode) {
   // Spawn starting monsters: 2 revealed small non-ambusher monsters within 4 tiles of Camp, in DIFFERENT biomes
   const targetStartCount = Math.min(content.config.startingMonstersCount, content.config.maxMonstersOnMap);
   const maxDist = content.config.startingMonsterMaxDistanceFromCamp;
@@ -1112,6 +1225,7 @@ export function createGame(options: {
       attackedByThisRound: []
     });
   }
+  } // end if (!chapterMode)
 
   // Stage 4 (Section 4): Mark configured number of face-down tiles as Discovery Gamble tiles
   if (content.gambles.tilesPerMap > 0 && content.gambles.options.length > 0) {
@@ -1203,8 +1317,8 @@ export function resolveDiscovery(
 
   switch (outcome.id) {
     case 'monster': {
-      // Monster cap: at most maxMonstersOnMap (4) on the map at once; if full, grant an Arc Cache instead (never Empty!)
-      if (state.monsters.length >= content.config.maxMonstersOnMap) {
+      // Phase 3: Chapter mode has ZERO small monsters; convert monster rolls to Arc Cache.
+      if (state.chapterMode || state.monsters.length >= content.config.maxMonstersOnMap) {
         tile.discoveryOutcome = 'arc_cache';
         const gain = content.discoveryTable.find((d) => d.id === 'arc_cache')?.arcGain ?? 3;
         const added = addArcs(state, explorer, gain, content, false);
@@ -1420,6 +1534,9 @@ export function moveExplorer(
   if (stanceDef?.blocksMove) {
     return { ok: false, state: next, events, error: 'Brace stance prevents movement this turn.' };
   }
+  if (active.rootedThisTurn) {
+    return { ok: false, state: next, events, error: 'Rooted by Thorn Mother! Cannot move this turn.' };
+  }
   if (target.x < 0 || target.x >= next.width || target.y < 0 || target.y >= next.height) {
     return { ok: false, state: next, events, error: 'Target tile is out of bounds.' };
   }
@@ -1521,7 +1638,7 @@ export function moveExplorer(
         data: { coord: { ...target }, radius: 0, blockedByModifier: 'thick_fog' }
       });
     } else {
-      const radius = content.structures.watchtowerRevealRadius;
+      const radius = next.chapterMode ? 2 : content.structures.watchtowerRevealRadius;
       revealTerrainAround(next, target, active.id, content, events, radius);
       emitEvent(next, events, 'watchtower_activated', `${active.name} climbed the Watchtower and revealed all tiles within ${radius} spaces!`, {
         actorId: active.id,
@@ -1638,6 +1755,98 @@ export function moveExplorer(
     }
   }
 
+  // Phase 3 (Section 1): Boss stays in its lair until an explorer enters the 3-tile zone around it!
+  if (
+    next.chapterMode &&
+    !next.beast.awakened &&
+    next.beast.health > 0 &&
+    manhattanDistance(active.position, next.beast.position) <= content.bosses.wakeRadius
+  ) {
+    next.beast.awakened = true;
+    next.beast.awakenedOnRound = next.round;
+    const lairTile = next.tiles[coordKey(next.beast.position)];
+    if (lairTile && !lairTile.revealed) {
+      lairTile.revealed = true;
+      next.stats.tilesRevealed += 1;
+    }
+    emitEvent(
+      next,
+      events,
+      'beast_awakened',
+      `${next.beast.name} stirs as ${active.name} enters its territory!`,
+      {
+        actorId: next.beast.id,
+        data: { coord: { ...next.beast.position }, beastName: next.beast.name }
+      }
+    );
+  }
+  // If Bone Abbot was hidden in shadows and explorer moves adjacent, spot it immediately
+  if (
+    next.beast.awakened &&
+    next.beast.hiddenByShadow &&
+    next.beast.health > 0 &&
+    manhattanDistance(active.position, next.beast.position) <= 1
+  ) {
+    next.beast.hiddenByShadow = false;
+    emitEvent(next, events, 'boss_reappeared', `${active.name} spotted ${next.beast.name} in the shadows!`, {
+      actorId: next.beast.id,
+      data: { coord: { ...next.beast.position } }
+    });
+  }
+
+  return { ok: true, state: next, events };
+}
+
+/**
+ * Phase 3 (Section 4 Scouting): Spend 1 Arc to reveal any unrevealed tile's terrain & structure (up to 6 tiles/chapter).
+ * Scouted tiles stay revealed for the chapter and NEVER show or wake the boss.
+ */
+export function scoutTile(
+  state: GameState,
+  explorerId: string,
+  coord: Coord,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (next.status !== 'active') {
+    return { ok: false, state: next, events, error: 'Game has already ended.' };
+  }
+  const active = getActiveExplorer(next);
+  if (!active || active.id !== explorerId) {
+    return { ok: false, state: next, events, error: 'It is not this explorer\'s turn.' };
+  }
+  const maxTiles = next.scoutingMax ?? content.bosses.scouting.maxTilesPerChapter;
+  const used = next.scoutingUsed ?? 0;
+  if (used >= maxTiles) {
+    return { ok: false, state: next, events, error: `Scouting limit reached (${maxTiles}/${maxTiles}).` };
+  }
+  const cost = next.scoutingCost ?? content.bosses.scouting.arcCostPerTile;
+  if (active.arcs < cost) {
+    return { ok: false, state: next, events, error: `Not enough Arcs to scout (needs ${cost}).` };
+  }
+  const tile = next.tiles[coordKey(coord)];
+  if (!tile) {
+    return { ok: false, state: next, events, error: 'Tile is out of bounds.' };
+  }
+  if (tile.revealed) {
+    return { ok: false, state: next, events, error: 'Tile is already revealed.' };
+  }
+  active.arcs -= cost;
+  tile.revealed = true;
+  tile.scouted = true;
+  next.scoutingUsed = used + 1;
+  next.stats.tilesRevealed += 1;
+  emitEvent(
+    next,
+    events,
+    'tile_scouted',
+    `${active.name} scouted terrain (${next.scoutingUsed}/${maxTiles}).`,
+    {
+      actorId: active.id,
+      data: { coord: { x: tile.x, y: tile.y }, scoutingUsed: next.scoutingUsed, scoutingMax: maxTiles }
+    }
+  );
   return { ok: true, state: next, events };
 }
 
@@ -1652,6 +1861,9 @@ export function moveExplorerAlongPath(
   const active = getActiveExplorer(state);
   if (active && active.id === explorerId && content.stances.get(active.stance)?.blocksMove) {
     return { ok: false, state: cloneState(state), events: [], error: 'Brace stance prevents movement this turn.' };
+  }
+  if (active && active.id === explorerId && active.rootedThisTurn) {
+    return { ok: false, state: cloneState(state), events: [], error: 'Rooted by Thorn Mother! Cannot move this turn.' };
   }
   const reachable = getReachableTiles(state, explorerId, content);
   const info = reachable.get(coordKey(destination));
@@ -1790,12 +2002,16 @@ function triggerNoiseAt(
   }
 }
 
-/** Phase C.4 + Stage 4: Checks Beast 60% (telegraphed cracks), 30% (summon), and Endgame Moment (<= 20 HP). */
+/** Phase C.4 + Stage 4 + Phase 3 Ch. 5: Checks Hollow Beast 60% (<= 24 HP) and 30% (<= 12 HP) phases. */
 function checkBeastPhases(state: GameState, content: ContentBundle, events: GameEvent[]): void {
   if (state.beast.health <= 0) return;
+  if (state.chapterMode && state.beast.mechanic !== 'hollow_beast_phases') return;
+  const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
+  const p60 = bossDef?.phase60Threshold ?? content.beast.phase60Threshold;
+  const p30 = bossDef?.phase30Threshold ?? content.beast.phase30Threshold;
 
   // Phase 60% (24 Health): telegraph cracks on 3 random tiles within 2 tiles of the Beast (crack at start of next round!)
-  if (!state.beast.phase60Triggered && state.beast.health <= content.beast.phase60Threshold) {
+  if (!state.beast.phase60Triggered && state.beast.health <= p60) {
     state.beast.phase60Triggered = true;
     const candidates = Object.values(state.tiles).filter(
       (t) =>
@@ -1840,9 +2056,26 @@ function checkBeastPhases(state: GameState, content: ContentBundle, events: Game
     });
   }
 
-  // Phase 30% (12 Health): summon 1 small monster from its biome onto an empty tile within 2 tiles
-  if (!state.beast.phase30Triggered && state.beast.health <= content.beast.phase30Threshold) {
+  // Phase 30% (12 Health): in chapterMode, cracks 3 more tiles (no small monsters!); in legacy mode, summons 1 small monster
+  if (!state.beast.phase30Triggered && state.beast.health <= p30) {
     state.beast.phase30Triggered = true;
+    if (state.chapterMode) {
+      const candidates = Object.values(state.tiles).filter(
+        (t) =>
+          !t.isCamp &&
+          !t.cracked &&
+          !isObstacleBlockingMovement(t, content) &&
+          manhattanDistance(t, state.beast.position) <= content.beast.phase30Radius
+      );
+      const chosen = withRng(state, (r) => r.shuffle(candidates)).slice(0, content.beast.phase60CrackCount);
+      const crackedCoords = chosen.map((t) => ({ x: t.x, y: t.y }));
+      state.beast.telegraphedPhaseCoords = [...(state.beast.telegraphedPhaseCoords ?? []), ...crackedCoords];
+      emitEvent(state, events, 'beast_phase', content.beast.phase30Line, {
+        actorId: state.beast.id,
+        data: { phase: 30, telegraphedCracks: crackedCoords }
+      });
+      return;
+    }
     const beastTile = state.tiles[coordKey(state.beast.position)];
     const summonBiome: BiomeId =
       beastTile && beastTile.biome !== 'camp' ? beastTile.biome : 'lava_depths';
@@ -1973,8 +2206,22 @@ function dealDamageToEnemyTarget(
       data: { damage: totalDamage, formationBonus, remainingHealth: state.beast.health, coord: { ...state.beast.position } }
     });
     if (state.beast.health === 0) {
+      state.beast.defeatedAtPosition = { ...state.beast.position };
+      state.beast.telegraphedTarget = null;
+      state.beast.telegraphedDamage = 0;
+      state.beast.telegraphedPhaseCoords = [];
+      const defeatTile = state.tiles[coordKey(state.beast.position)];
+      if (defeatTile) {
+        defeatTile.crackedSealMark = true;
+      }
+      // Boss NEVER drops Arcs!
+      emitEvent(state, events, 'boss_defeated_seal', `A cracked seal marks where ${state.beast.name} fell.`, {
+        actorId: state.beast.id,
+        data: { coord: { ...state.beast.position }, bossName: state.beast.name, chapter: state.chapter ?? 5 }
+      });
       emitEvent(state, events, 'beast_defeated', `${attacker.name} slew ${state.beast.name}!`, {
-        actorId: attacker.id
+        actorId: attacker.id,
+        data: { coord: { ...state.beast.position }, bossName: state.beast.name, chapter: state.chapter ?? 5 }
       });
       checkWinOrLoss(state, events);
     } else {
@@ -3494,6 +3741,12 @@ function resolvePendingBeastTelegraphs(
             data: { targetExplorerId: victim.id, damage: dealt, coord: { ...victim.position } }
           }
         );
+        // Phase 3 (Ch. 1 Frost Warden): hits slow the target by 1 Speed next turn!
+        if (!victim.knockedOut && state.beast.mechanic === 'slow_on_hit') {
+          const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
+          const slowAmt = bossDef?.slowAmount ?? 1;
+          victim.speedPenaltyNextTurn += slowAmt;
+        }
         // Phase 4.3: Scars — if the Beast deals >= 6 damage in a single hit, lower max Health by 1 (never below 6)
         if (dealt >= content.config.scarDamageThreshold) {
           victim.scars += 1;
@@ -3538,19 +3791,66 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
       a.id.localeCompare(b.id)
   )[0];
 
-  const beastSteps = Math.max(0, content.beast.moveSteps - state.beast.slowedNextTurn);
+  const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
+
+  // Phase 3 (Ch. 2 Bone Abbot): if currently hidden in shadows, reappear on a random open tile within 2 tiles of last position!
+  let justReappeared = false;
+  if (state.beast.mechanic === 'hide_and_reappear' && state.beast.hiddenByShadow) {
+    justReappeared = true;
+    const anchor = state.beast.lastKnownPosition ?? state.beast.position;
+    const radius = bossDef?.reappearRadius ?? 2;
+    const candidates = Object.values(state.tiles).filter(
+      (t) =>
+        !t.isCamp &&
+        !t.monument &&
+        !isObstacleBlockingMovement(t, content) &&
+        !isTileOccupiedByExplorer(state, t) &&
+        manhattanDistance(t, anchor) >= 1 &&
+        manhattanDistance(t, anchor) <= radius
+    );
+    if (candidates.length > 0) {
+      const dest = withRng(state, (r) => r.pick(candidates));
+      state.beast.position = { x: dest.x, y: dest.y };
+      state.beast.lastKnownPosition = { x: dest.x, y: dest.y };
+    }
+    state.beast.hiddenByShadow = false;
+    emitEvent(
+      state,
+      events,
+      'boss_reappeared',
+      `${state.beast.name} stepped out from the shadows nearby!`,
+      { actorId: state.beast.id, data: { coord: { ...state.beast.position } } }
+    );
+  }
+
+  const baseMoveSteps = state.beast.moveSteps ?? bossDef?.moveSteps ?? content.beast.moveSteps;
+  const beastSteps = Math.max(0, baseMoveSteps - state.beast.slowedNextTurn);
   state.beast.slowedNextTurn = 0;
 
-  if (manhattanDistance(state.beast.position, nearest.position) > 1 && beastSteps > 0) {
+  if (!justReappeared && manhattanDistance(state.beast.position, nearest.position) > 1 && beastSteps > 0) {
     for (let step = 0; step < beastSteps; step++) {
       if (manhattanDistance(state.beast.position, nearest.position) <= 1) break;
       const stepTo = stepEntityToward(state, state.beast.position, nearest.position, content, (c) =>
         state.monsters.some((m) => !m.hidden && sameCoord(m.position, c))
       );
       if (stepTo) {
+        const prevPos = { ...state.beast.position };
         state.beast.position = stepTo;
+        state.beast.lastKnownPosition = { ...stepTo };
         if (state.stats.firstBeastMoveRound === null) {
           state.stats.firstBeastMoveRound = state.round;
+        }
+        // Phase 3 (Ch. 3 Magma Tyrant): each tile it leaves becomes lava for 1 round (deals 1 dmg at turn start)!
+        if (state.beast.mechanic === 'lava_trail') {
+          const leftTile = state.tiles[coordKey(prevPos)];
+          if (leftTile && !leftTile.isCamp) {
+            leftTile.tempLavaUntilRound = state.round + (bossDef?.lavaDurationRounds ?? 1);
+            leftTile.revealed = true;
+            emitEvent(state, events, 'boss_lava_trail', `${state.beast.name} scorched the ground into lava!`, {
+              actorId: state.beast.id,
+              data: { coord: prevPos, untilRound: leftTile.tempLavaUntilRound }
+            });
+          }
         }
         emitEvent(state, events, 'beast_moved', `${state.beast.name} stalked closer to ${nearest.name}.`, {
           actorId: state.beast.id,
@@ -3560,7 +3860,30 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     }
   }
 
-  // Stage 4 (Section 2): Telegraph strike 1 round ahead on lowest-HP adjacent explorer's tile!
+  // Phase 3 (Ch. 2 Bone Abbot): if on a tile not visible to any explorer, hide in shadows until next round!
+  if (!justReappeared && state.beast.mechanic === 'hide_and_reappear' && !state.beast.hiddenByShadow) {
+    const visibleToAny = living.some(
+      (e) =>
+        manhattanDistance(e.position, state.beast.position) <= 1 ||
+        (state.tiles[coordKey(state.beast.position)]?.revealed &&
+          manhattanDistance(e.position, state.beast.position) <= 2 &&
+          hasBowLineOfSight(state, e.position, state.beast.position, content).ok)
+    );
+    if (!visibleToAny) {
+      state.beast.hiddenByShadow = true;
+      state.beast.lastKnownPosition = { ...state.beast.position };
+      emitEvent(
+        state,
+        events,
+        'boss_hidden',
+        `${state.beast.name} vanished into the unseen stone!`,
+        { actorId: state.beast.id, data: { lastKnownPosition: { ...state.beast.position } } }
+      );
+      return;
+    }
+  }
+
+  // Stage 4 (Section 2) + Phase 3: Telegraph strike 1 round ahead on lowest-HP adjacent explorer's tile!
   const adjTarget = getLivingExplorers(state)
     .filter((e) => manhattanDistance(state.beast.position, e.position) <= 1)
     .sort(
@@ -3571,8 +3894,10 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     )[0];
 
   if (adjTarget) {
-    const enrageBonus =
-      Math.max(0, state.round - content.config.beastEnrageStartRound) * content.config.beastEnrageDamagePerRound;
+    const isHollowBeast = !state.chapterMode || state.beast.mechanic === 'hollow_beast_phases';
+    const enrageStart = bossDef?.enrageAfterRound ?? content.config.beastEnrageStartRound;
+    const enragePerRound = bossDef?.enrageDamagePerRound ?? content.config.beastEnrageDamagePerRound;
+    const enrageBonus = isHollowBeast ? Math.max(0, state.round - enrageStart) * enragePerRound : 0;
     const effectiveBeastAttack = state.beast.attack + enrageBonus;
     state.beast.telegraphedTarget = { ...adjTarget.position };
     state.beast.telegraphedDamage = effectiveBeastAttack;
@@ -3580,7 +3905,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
       state,
       events,
       'beast_telegraph',
-      `${state.beast.name} raises its claw over ${adjTarget.name}'s tile (${effectiveBeastAttack} dmg next round)!`,
+      `${state.beast.name} telegraphs an attack on ${adjTarget.name}'s tile (${effectiveBeastAttack} dmg next round)!`,
       {
         actorId: state.beast.id,
         data: { coord: { ...adjTarget.position }, damage: effectiveBeastAttack, targetExplorerId: adjTarget.id }
@@ -3588,7 +3913,11 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     );
   }
 
-  if (state.beast.health <= content.beast.roarThreshold && state.beast.health > 0) {
+  // Roar applies ONLY to The Hollow Beast (<= 20 HP)
+  const canRoar = !state.chapterMode || state.beast.mechanic === 'hollow_beast_phases';
+  const roarThresh = bossDef?.roarThreshold ?? content.beast.roarThreshold;
+  const roarDmg = bossDef?.roarDamage ?? content.beast.roarDamage;
+  if (canRoar && state.beast.health <= roarThresh && state.beast.health > 0) {
     const roarTargets = getLivingExplorers(state);
     if (roarTargets.length > 0) {
       const victim = withRng(state, (r) => r.pick(roarTargets));
@@ -3596,7 +3925,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
       const dealt = applyDamageToExplorer(
         state,
         victim,
-        content.beast.roarDamage,
+        roarDmg,
         { ignoresShield: content.beast.roarIgnoresShield, source: `${state.beast.name} Roar` },
         events
       );
@@ -3705,6 +4034,25 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
         }
       }
     }
+    // Phase 3 (Ch. 4 Thorn Mother): explorer adjacent to her at end of turn is rooted (cannot move next turn!)
+    if (
+      !finishing.knockedOut &&
+      next.status === 'active' &&
+      next.beast.awakened &&
+      next.beast.health > 0 &&
+      next.beast.mechanic === 'root_adjacent_end_turn' &&
+      manhattanDistance(finishing.position, next.beast.position) === 1
+    ) {
+      finishing.rootedNextTurn = true;
+      emitEvent(
+        next,
+        events,
+        'explorer_rooted',
+        `${next.beast.name}'s roots snared ${finishing.name}! Cannot move next turn.`,
+        { actorId: next.beast.id, data: { targetExplorerId: finishing.id, coord: { ...finishing.position } } }
+      );
+    }
+    finishing.rootedThisTurn = false;
     finishing.tempSpeedBonusThisTurn = 0;
     finishing.nextBowShotBonusDamage = 0;
   }
@@ -3749,8 +4097,9 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
 
   emitEvent(next, events, 'round_ended', `Round ${next.round} ended.`);
 
-  // Section 2 & 7: Single-player run ends in defeat when Round 15 ends with the Beast alive
-  if (next.isSinglePlayer && next.round >= content.config.maxRounds && next.beast.health > 0) {
+  // Section 2 & 7: Legacy single-player run ends in defeat when Round 15 ends with Beast alive
+  // (In Phase 3 chapterMode, Ch. 5 Hollow Beast instead gains +1 damage/round after round 15!)
+  if (!next.chapterMode && next.isSinglePlayer && next.round >= content.config.maxRounds && next.beast.health > 0) {
     next.status = 'lost';
     emitEvent(
       next,
@@ -3763,6 +4112,13 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
   }
 
   next.round += 1;
+
+  // Expire temporary Magma Tyrant lava tiles after their 1-round duration
+  for (const t of Object.values(next.tiles)) {
+    if (t.tempLavaUntilRound && next.round > t.tempLavaUntilRound) {
+      t.tempLavaUntilRound = null;
+    }
+  }
 
   // Stage 4 (Section 8): Hungry Beast modifier wakes the Beast at Round 3 even if no explorer entered its lair
   if (next.activeModifierId === 'hungry_beast' && !next.beast.awakened) {

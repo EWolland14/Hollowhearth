@@ -1299,3 +1299,230 @@ export function generateMap(
 
   throw new Error(`Failed to generate a valid template map after 25 attempts: ${lastErrors.join('; ')}`);
 }
+
+/**
+ * Phase 3 (Section 6): Generates a 6x6 single-biome chapter map for Chapters 1-4 from hand-designed biome templates,
+ * or delegates to the 12x12 multi-biome map for Chapter 5.
+ * Each 6x6 map has: entrance on bottom edge, boss lair >= 4 tiles from entrance, Healing Spring, Watchtower,
+ * Pet Den on chapters 1 and 3 only, biome hazards & obstacles from templates, and entrance + structures visible from start.
+ */
+export function generateChapterMap(
+  chapter: number,
+  content: ContentBundle,
+  rng: SeededRng
+): GeneratedMapResult & { width: number; height: number } {
+  const chCfg = content.bosses.chapters.find((c) => c.chapter === chapter);
+  if (!chCfg || chCfg.multiBiome || chCfg.mapSize >= 12) {
+    const full = generateMap(content, rng);
+    return { ...full, width: content.config.gridWidth, height: content.config.gridHeight };
+  }
+
+  const size = chCfg.mapSize; // 6x6
+  const biomeId = chCfg.primaryBiome;
+  const biomeDef = content.biomes.get(biomeId)!;
+  const templates = content.mapTemplates.get(biomeId) ?? [];
+  const tpl: MapTemplateDef | null = templates.length > 0 ? rng.pick([...templates]) : null;
+  const campPosition: Coord = { x: Math.floor(size / 2) - 1, y: size - 1 }; // bottom edge (2, 5)
+  const tiles: Record<string, TileState> = {};
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const k = coordKey({ x, y });
+      const rawH = tpl?.heights?.[y]?.[x] ?? 0;
+      const height: HeightLevel = rawH === 2 ? 2 : rawH === 1 ? 1 : 0;
+      const surface = biomeDef.surfaces[(x * 3 + y * 5 + chapter) % biomeDef.surfaces.length] ?? biomeDef.surfaces[0];
+      tiles[k] = {
+        key: k,
+        x,
+        y,
+        biome: biomeId,
+        height,
+        surface,
+        obstacle: null,
+        feature: null,
+        crossing: null,
+        transition: null,
+        structureId: null,
+        structureType: null,
+        structureRole: null,
+        isCamp: false,
+        isBeastLair: false,
+        revealed: false,
+        entered: false,
+        cracked: false,
+        shrineUsed: false,
+        isEmberTideLava: false,
+        tempLavaUntilRound: null,
+        crackedSealMark: false,
+        scouted: false,
+        cliffSides: [],
+        herbConsumed: false,
+        discoveryOutcome: null,
+        monument: null
+      };
+    }
+  }
+
+  // Apply template ramps, obstacles, and biome hazards
+  if (tpl) {
+    for (const [rx, ry] of tpl.ramps) {
+      const t = tiles[coordKey({ x: rx, y: ry })];
+      if (t) t.crossing = 'ramp';
+    }
+    for (const obs of tpl.obstacles) {
+      const t = tiles[coordKey({ x: obs.x, y: obs.y })];
+      if (t && !sameCoord(t, campPosition)) {
+        t.obstacle = obs.id;
+        if (obs.crossing) t.crossing = obs.crossing;
+      }
+    }
+    for (const feat of tpl.features) {
+      const t = tiles[coordKey({ x: feat.x, y: feat.y })];
+      if (t && !sameCoord(t, campPosition) && !t.obstacle) {
+        t.feature = feat.id;
+      }
+    }
+  }
+
+  // Configure entrance (Camp) on bottom edge: flat, open, revealed from start
+  const campTile = tiles[coordKey(campPosition)];
+  campTile.biome = 'camp';
+  campTile.height = 0;
+  campTile.surface = 'stone_hearth';
+  campTile.obstacle = null;
+  campTile.feature = null;
+  campTile.crossing = null;
+  campTile.isCamp = true;
+  campTile.revealed = true;
+  campTile.entered = true;
+
+  // Reveal tiles directly adjacent to the entrance
+  for (const n of getCardinalNeighbors(campPosition, size, size)) {
+    const nt = tiles[coordKey(n)];
+    if (nt) {
+      if (nt.height === 2) nt.height = 1;
+      nt.obstacle = null;
+      nt.revealed = true;
+    }
+  }
+
+  // BFS reachable tiles from entrance to place lair >= 4 tiles away and all structures cleanly
+  const computeReachable = (): Set<string> => {
+    const visited = new Set<string>([coordKey(campPosition)]);
+    const queue: Coord[] = [campPosition];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const curTile = tiles[coordKey(cur)];
+      for (const n of getCardinalNeighbors(cur, size, size)) {
+        const nk = coordKey(n);
+        if (visited.has(nk)) continue;
+        const nt = tiles[nk];
+        if (!nt) continue;
+        if (canStepBetweenTiles(curTile, nt, content).ok) {
+          visited.add(nk);
+          queue.push(n);
+        }
+      }
+    }
+    return visited;
+  };
+
+  let reachable = computeReachable();
+  // Guarantee boss lair candidate >= 4 tiles from entrance (top-right / top-left far quadrant)
+  const minDist = content.bosses.lairMinDistanceFromEntrance;
+  let lairCandidates = Object.values(tiles).filter(
+    (t) =>
+      reachable.has(t.key) &&
+      !t.isCamp &&
+      !isObstacleBlockingMovement(t, content) &&
+      manhattanDistance(t, campPosition) >= minDist
+  );
+  if (lairCandidates.length === 0) {
+    // Clear a guaranteed open corridor to far corner (size-1, 0)
+    for (let y = size - 1; y >= 0; y--) {
+      const t = tiles[coordKey({ x: campPosition.x, y })];
+      t.obstacle = null;
+      t.height = 0;
+    }
+    for (let x = campPosition.x; x < size; x++) {
+      const t = tiles[coordKey({ x, y: 0 })];
+      t.obstacle = null;
+      t.height = 0;
+    }
+    reachable = computeReachable();
+    lairCandidates = Object.values(tiles).filter(
+      (t) => reachable.has(t.key) && !t.isCamp && manhattanDistance(t, campPosition) >= minDist
+    );
+  }
+  lairCandidates.sort(
+    (a, b) => manhattanDistance(b, campPosition) - manhattanDistance(a, campPosition)
+  );
+  const topLairs = lairCandidates.slice(0, Math.min(4, lairCandidates.length));
+  const lairTile = rng.pick(topLairs);
+  lairTile.isBeastLair = true;
+  lairTile.obstacle = null;
+  lairTile.feature = null;
+
+  const used = new Set<string>([campTile.key, lairTile.key]);
+  const pickStructureTile = (preferMid: boolean): TileState => {
+    const pool = Object.values(tiles).filter(
+      (t) =>
+        reachable.has(t.key) &&
+        !used.has(t.key) &&
+        !isObstacleBlockingMovement(t, content)
+    );
+    const ranked = pool.sort((a, b) => {
+      const da = Math.abs(manhattanDistance(a, campPosition) - (preferMid ? 2 : 3));
+      const db = Math.abs(manhattanDistance(b, campPosition) - (preferMid ? 2 : 3));
+      return da - db;
+    });
+    const chosen = ranked[0] ?? Object.values(tiles).find((t) => !used.has(t.key))!;
+    used.add(chosen.key);
+    chosen.obstacle = null;
+    chosen.revealed = true; // Section 6: Structures are visible from the start!
+    return chosen;
+  };
+
+  const healingSpringTile = pickStructureTile(true);
+  healingSpringTile.feature = 'healing_spring';
+
+  const watchtowerTile = pickStructureTile(false);
+  watchtowerTile.feature = 'watchtower';
+
+  let petDenPosition: Coord = { x: -1, y: -1 };
+  if (chCfg.hasPetDen) {
+    const petDenTile = pickStructureTile(true);
+    petDenTile.feature = 'pet_den';
+    petDenPosition = { x: petDenTile.x, y: petDenTile.y };
+  }
+
+  // Mark cliff sides cleanly for 2-level drops
+  for (const t of Object.values(tiles)) {
+    const dirs: Array<{ dx: number; dy: number; side: 'n' | 's' | 'e' | 'w' }> = [
+      { dx: 0, dy: -1, side: 'n' },
+      { dx: 0, dy: 1, side: 's' },
+      { dx: 1, dy: 0, side: 'e' },
+      { dx: -1, dy: 0, side: 'w' }
+    ];
+    for (const d of dirs) {
+      const nt = tiles[coordKey({ x: t.x + d.dx, y: t.y + d.dy })];
+      if (nt && t.height - nt.height >= content.config.cliffHeightDifference) {
+        if (t.crossing !== 'ramp' && nt.crossing !== 'ramp') {
+          t.cliffSides.push(d.side);
+        }
+      }
+    }
+  }
+
+  return {
+    width: size,
+    height: size,
+    tiles,
+    campPosition,
+    marketPosition: { x: -1, y: -1 },
+    healingSpringPosition: { x: healingSpringTile.x, y: healingSpringTile.y },
+    petDenPosition,
+    watchtowerPosition: { x: watchtowerTile.x, y: watchtowerTile.y },
+    beastLairPosition: { x: lairTile.x, y: lairTile.y }
+  };
+}

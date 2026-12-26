@@ -335,6 +335,8 @@ export function computeRoundTableMetrics(
   ry: number;
   rimThicknessPx: number;
   legDropPx: number;
+  legHeightPx: number;
+  scaleRatio: number;
   bounds: BoundingBox;
 } {
   const boardHalfDiag = Math.hypot(width / 2 + 0.3, height / 2 + 0.3);
@@ -342,19 +344,23 @@ export function computeRoundTableMetrics(
   // A circle of radius R in ground grid units projects to an exact ellipse in isometric world space:
   const rx = radiusGrid * Math.SQRT2 * HALF_TILE_W;
   const ry = radiusGrid * Math.SQRT2 * HALF_TILE_H;
-  const rimThicknessPx = 62;
-  const legDropPx = 285;
+  // Scale rim thickness & leg geometry proportionally so 6x6 chapter tables match 12x12 table proportions identically!
+  const refRx = Math.hypot(6.3, 6.3) * 1.5 * Math.SQRT2 * HALF_TILE_W;
+  const scaleRatio = rx / refRx;
+  const rimThicknessPx = Math.round(62 * scaleRatio);
+  const legDropPx = Math.round(285 * scaleRatio);
+  const legHeightPx = Math.round(515 * scaleRatio);
   const bounds: BoundingBox = {
-    minX: -rx - 18,
-    maxX: rx + 18,
-    minY: -ry - 18,
+    minX: -rx - 18 * scaleRatio,
+    maxX: rx + 18 * scaleRatio,
+    minY: -ry - 18 * scaleRatio,
     maxY: ry + rimThicknessPx + legDropPx,
-    width: (rx + 18) * 2,
-    height: ry * 2 + rimThicknessPx + legDropPx + 18,
+    width: (rx + 18 * scaleRatio) * 2,
+    height: ry * 2 + rimThicknessPx + legDropPx + 18 * scaleRatio,
     centerX: 0,
-    centerY: (rimThicknessPx + legDropPx) / 2 - 24
+    centerY: (rimThicknessPx + legDropPx) / 2 - 24 * scaleRatio
   };
-  return { centerX: 0, centerY: 0, radiusGrid, rx, ry, rimThicknessPx, legDropPx, bounds };
+  return { centerX: 0, centerY: 0, radiusGrid, rx, ry, rimThicknessPx, legDropPx, legHeightPx, scaleRatio, bounds };
 }
 
 export interface TableLegGeometry {
