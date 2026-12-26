@@ -505,6 +505,16 @@ class HollowhearthApp {
   private beastBanner: { title: string; line: string } | null = null;
   private beastBannerTimer: number | null = null;
 
+  // Two Camera Views (Room View & Table View) + Book & Prep Lock-In Gate state
+  private viewPhase: 'room' | 'transition_to_table' | 'table' | 'transition_to_room' = 'room';
+  private currentChapter = 1;
+  private bookOpen = true;
+  private bookSelectedChapter = 1;
+  private prepLockedIn = false;
+  private prepHealUsed = false;
+  private prepTab: 'upgrades' | 'market' | 'healing' | 'pet' = 'upgrades';
+  private hudFadeIn = false;
+
   // Stage 4 state: Sound, Settings modal, Run-Start Modifier card, Gamble confirm box, Altar modal
   private sound = new SoundManager();
   private settingsOpen = false;
@@ -629,6 +639,36 @@ class HollowhearthApp {
       getBoardScene: () => this.boardScene,
       getSoundManager: () => this.sound,
       getCenteringMetrics: () => this.boardScene.getCenteringMetrics(),
+      getReadabilityMetrics: () => this.boardScene.getReadabilityMetrics(),
+      getViewPhase: () => this.viewPhase,
+      getBookAndPrepState: () => ({
+        bookOpen: this.bookOpen,
+        bookSelectedChapter: this.bookSelectedChapter,
+        prepLockedIn: this.prepLockedIn,
+        viewPhase: this.viewPhase
+      }),
+      closeBook: () => this.handleCloseBook(),
+      openBook: () => {
+        this.bookOpen = true;
+        this.renderGameHud();
+      },
+      lockInPrep: () => this.handleTogglePrepLockIn(),
+      setViewModeImmediate: (mode: 'room' | 'table') => {
+        this.viewPhase = mode;
+        this.bookOpen = mode === 'room';
+        this.prepLockedIn = mode === 'table';
+        this.boardScene.setViewModeImmediate(mode);
+        this.renderGameHud();
+      },
+      setTransitionProgress: (t: number) => {
+        this.viewPhase = 'transition_to_table';
+        this.boardScene.setTransitionProgressForVerification(t);
+        this.renderGameHud();
+      },
+      returnToRoomPrep: () => this.returnToRoomView(),
+      setReducedMotion: (enabled: boolean) => {
+        this.boardScene.setReducedMotion(enabled);
+      },
       getAngleDeg: () => this.boardScene.getAngleDeg(),
       setAngleDeg: (deg: number) => this.boardScene.setAngleDeg(deg),
       setZoom: (z: number) => this.boardScene.setUserZoom(z),
@@ -694,11 +734,69 @@ class HollowhearthApp {
     this.altarOpen = false;
     this.mode = { kind: 'move' };
     this.state = this.createSinglePlayerState(nextSeed, chosenId);
-    this.modifierCardVisible = Boolean(this.state.activeModifierId);
+    this.modifierCardVisible = false;
     this.inspectedExplorerId = getActiveExplorer(this.state).id;
+    // Start in Room View: medieval room + round table on right + open Book (Chapter 1: Frost Warden) on left + Prep panels under board!
+    this.viewPhase = 'room';
+    this.currentChapter = 1;
+    this.bookOpen = true;
+    this.bookSelectedChapter = 1;
+    this.prepLockedIn = false;
+    this.prepHealUsed = false;
+    this.prepTab = 'upgrades';
+    this.hudFadeIn = false;
     this.screen = 'game';
     this.syncAll();
-    this.boardScene.fitCameraToBoard();
+    this.boardScene.setViewModeImmediate('room');
+  }
+
+  /** Strict Lock-In Gate (Section 3 & 5): transition NEVER starts until BOTH book is closed AND prep is locked in! */
+  private checkAndTriggerTableTransition(): void {
+    if (this.viewPhase !== 'room') return;
+    if (!this.prepLockedIn || this.bookOpen) {
+      this.renderGameHud();
+      return;
+    }
+    this.viewPhase = 'transition_to_table';
+    this.hudFadeIn = false;
+    this.renderGameHud();
+    this.boardScene.transitionToTableView(() => {
+      this.viewPhase = 'table';
+      this.hudFadeIn = true;
+      this.renderGameHud();
+      window.setTimeout(() => {
+        this.hudFadeIn = false;
+      }, 600);
+    });
+  }
+
+  private handleCloseBook(): void {
+    if (!this.bookOpen) return;
+    this.bookOpen = false;
+    this.checkAndTriggerTableTransition();
+  }
+
+  private handleTogglePrepLockIn(): void {
+    if (this.viewPhase !== 'room') return;
+    this.prepLockedIn = !this.prepLockedIn;
+    if (this.prepLockedIn && this.bookOpen) {
+      this.showToast('Locked in! Close the book to travel to the board.');
+    }
+    this.checkAndTriggerTableTransition();
+  }
+
+  /** Returns from Table View to Room View over 2.5s (0.5s Reduced Motion) for next chapter prep. */
+  public returnToRoomView(): void {
+    this.viewPhase = 'transition_to_room';
+    this.renderGameHud();
+    this.boardScene.transitionToRoomView(() => {
+      this.viewPhase = 'room';
+      this.bookOpen = true;
+      this.bookSelectedChapter = this.currentChapter;
+      this.prepLockedIn = false;
+      this.prepHealUsed = false;
+      this.renderGameHud();
+    });
   }
 
   private openPrivateMultiplayerLobby(): void {
@@ -2684,8 +2782,322 @@ class HollowhearthApp {
       `
       : '';
 
+    // Section 1, 3, 4: Room View (Book open on left, round table + board on right, Prep panels under board on right)
+    if (this.viewPhase !== 'table') {
+      const isSlidingOut = this.viewPhase === 'transition_to_table';
+      const isReturning = this.viewPhase === 'transition_to_room';
+      const bookPages = this.content.bossBook.pages;
+      const selectedPage =
+        bookPages.find((p) => p.chapter === this.bookSelectedChapter) ?? bookPages[0];
+      const isPageSealed = selectedPage ? selectedPage.chapter > this.currentChapter : false;
+      const roman = ['I', 'II', 'III', 'IV', 'V'];
+
+      const chapterTabsHtml = bookPages
+        .map((p) => {
+          const sealed = p.chapter > this.currentChapter;
+          const activeCls = p.chapter === this.bookSelectedChapter ? 'active' : '';
+          return `<button type="button" class="book-tab ${activeCls} ${sealed ? 'sealed' : ''}" data-book-chapter="${p.chapter}" title="Chapter ${p.chapter}">
+            ${roman[p.chapter - 1] ?? p.chapter}${sealed ? ' 🔒' : ''}
+          </button>`;
+        })
+        .join('');
+
+      const bookPanelHtml = this.bookOpen
+        ? `
+          <aside class="boss-book-panel ${isSlidingOut ? 'slide-out-left' : ''}" id="boss-book-panel" aria-label="Book of Bosses">
+            <div class="book-spine-accent" aria-hidden="true"></div>
+            <div class="book-folio">
+              <div class="book-top-bar">
+                <div class="book-tabs-row">${chapterTabsHtml}</div>
+                <button type="button" class="book-close-btn" id="btn-close-book">CLOSE BOOK</button>
+              </div>
+              ${
+                selectedPage && !isPageSealed
+                  ? `
+                    <div class="book-chapter-kicker">CHAPTER ${selectedPage.chapter}</div>
+                    <h2 class="book-boss-title">${escapeHtml(selectedPage.bossName)}</h2>
+                    <div class="book-divider"></div>
+                    <p class="book-clue">&ldquo;${escapeHtml(selectedPage.clue)}&rdquo;</p>
+                    <p class="book-story">${escapeHtml(selectedPage.story)}</p>
+                  `
+                  : `
+                    <div class="book-sealed-page">
+                      <div class="book-chapter-kicker">CHAPTER ${selectedPage?.chapter ?? this.bookSelectedChapter}</div>
+                      <div class="wax-seal-emblem" aria-hidden="true">
+                        <span class="wax-seal-rune">${roman[(selectedPage?.chapter ?? 2) - 1] ?? 'II'}</span>
+                      </div>
+                      <div class="book-sealed-label">Page Sealed Until Chapter Begins</div>
+                    </div>
+                  `
+              }
+              <div class="book-footer-hint">Close the book and lock in prep to travel to the board.</div>
+            </div>
+          </aside>
+        `
+        : `
+          <button type="button" class="closed-book-pill ${isSlidingOut ? 'slide-out-left' : ''}" id="btn-reopen-book">
+            <span class="closed-book-icon" aria-hidden="true">📖</span>
+            <span>OPEN BOOK (CH. ${this.currentChapter})</span>
+          </button>
+        `;
+
+      // Build Prep Panel tab content (Upgrades, Market, Healing, Pet Den) positioned strictly under the board on the right!
+      const explorerDef = this.content.explorers.get(active.id);
+      const ownedCardIds = Array.from(
+        new Set([...(explorerDef?.reusableCardIds ?? []), ...active.hand.map((c) => c.cardId), ...active.earnedCardIds])
+      );
+      let prepBodyHtml = '';
+      if (this.prepTab === 'upgrades') {
+        const upgCost = this.content.structures.marketUpgradeCost;
+        prepBodyHtml = `<div class="prep-items-grid">${ownedCardIds
+          .slice(0, 4)
+          .map((cid) => {
+            const cdef = this.content.cards.get(cid);
+            if (!cdef) return '';
+            const upg = active.cardUpgrades[cid];
+            const already = Boolean(upg && (upg.powerBonus > 0 || upg.rangeBonus > 0));
+            const canAfford = active.arcs >= upgCost && !already && !this.prepLockedIn;
+            return `<div class="prep-item-card">
+              <div class="prep-item-head"><strong>${escapeHtml(cdef.name)}</strong><span class="prep-cost">${already ? 'UPGRADED' : `${upgCost} Arcs`}</span></div>
+              <div class="prep-item-actions">
+                <button type="button" class="prep-mini-btn" data-prep-upgrade="${escapeHtml(cid)}" data-prep-upgrade-kind="power" ${canAfford ? '' : 'disabled'}>+1 POWER</button>
+                <button type="button" class="prep-mini-btn" data-prep-upgrade="${escapeHtml(cid)}" data-prep-upgrade-kind="range" ${canAfford ? '' : 'disabled'}>+1 RANGE</button>
+              </div>
+            </div>`;
+          })
+          .join('')}</div>`;
+      } else if (this.prepTab === 'market') {
+        prepBodyHtml = `<div class="prep-items-grid">${this.state.marketStock
+          .map((slot) => {
+            const mdef = this.content.marketItems.get(slot.itemId);
+            if (!mdef) return '';
+            const canBuy = !slot.bought && active.arcs >= mdef.arcCost && !this.prepLockedIn;
+            return `<div class="prep-item-card">
+              <div class="prep-item-head"><strong>${escapeHtml(mdef.name)}</strong><span class="prep-cost">${slot.bought ? 'BOUGHT' : `${mdef.arcCost} Arcs`}</span></div>
+              <div class="prep-item-desc">${escapeHtml(mdef.description)}</div>
+              <button type="button" class="prep-mini-btn" data-prep-buy="${escapeHtml(slot.itemId)}" ${canBuy ? '' : 'disabled'}>${slot.bought ? 'SOLD' : 'BUY'}</button>
+            </div>`;
+          })
+          .join('')}</div>`;
+      } else if (this.prepTab === 'healing') {
+        const needsHeal = active.health < active.maxHealth;
+        const canHeal = !this.prepHealUsed && needsHeal && active.arcs >= 2 && !this.prepLockedIn;
+        prepBodyHtml = `<div class="prep-single-row">
+          <div>
+            <strong>Campfire Rest</strong>
+            <div class="prep-item-desc">Spend 2 Arcs to restore 2 Health (up to ${active.maxHealth} HP). Once per prep.</div>
+          </div>
+          <button type="button" class="prep-mini-btn primary" id="btn-prep-heal" ${canHeal ? '' : 'disabled'}>
+            ${this.prepHealUsed ? 'HEALED' : !needsHeal ? 'FULL HP' : 'HEAL +2 (2 ARCS)'}
+          </button>
+        </div>`;
+      } else {
+        const hasPet = Boolean(this.state.pet);
+        const petCost = this.content.structures.petDenArcCost;
+        const canAdopt = !hasPet && active.arcs >= petCost && !this.prepLockedIn;
+        prepBodyHtml = `<div class="prep-single-row">
+          <div>
+            <strong>${escapeHtml(this.content.pet.name)}</strong>
+            <div class="prep-item-desc">${escapeHtml(this.content.pet.firstPassive.description)}</div>
+          </div>
+          <button type="button" class="prep-mini-btn primary" id="btn-prep-adopt-pet" ${canAdopt ? '' : 'disabled'}>
+            ${hasPet ? 'ADOPTED' : `ADOPT (${petCost} ARCS)`}
+          </button>
+        </div>`;
+      }
+
+      const gateHint = !this.prepLockedIn && this.bookOpen
+        ? 'Close the book & lock in prep to begin'
+        : this.bookOpen
+          ? 'Close the book to start travel'
+          : !this.prepLockedIn
+            ? 'Lock in prep to start travel'
+            : 'Traveling to the Hollow...';
+
+      const prepPanelHtml = `
+        <section class="room-prep-panel ${isSlidingOut || isReturning ? 'fade-out' : ''}" id="room-prep-panel" aria-label="Camp Prep">
+          <div class="prep-header-bar">
+            <div class="prep-explorer-pill">
+              <img class="explorer-mini-portrait" src="/assets/chars/${escapeHtml(active.spriteId)}_card.jpg" alt="${escapeHtml(active.name)}" style="border-color:${escapeHtml(active.accentColor)}" />
+              <span class="prep-explorer-name">${escapeHtml(active.name)}</span>
+              <span class="prep-stat-inline">HP ${active.health}/${active.maxHealth} | SPD ${active.baseSpeed} | ARCS ${active.arcs}</span>
+            </div>
+            <div class="prep-tabs">
+              <button type="button" class="prep-tab-btn ${this.prepTab === 'upgrades' ? 'active' : ''}" data-prep-tab="upgrades">UPGRADES</button>
+              <button type="button" class="prep-tab-btn ${this.prepTab === 'market' ? 'active' : ''}" data-prep-tab="market">MARKET</button>
+              <button type="button" class="prep-tab-btn ${this.prepTab === 'healing' ? 'active' : ''}" data-prep-tab="healing">HEALING</button>
+              <button type="button" class="prep-tab-btn ${this.prepTab === 'pet' ? 'active' : ''}" data-prep-tab="pet">PET DEN</button>
+            </div>
+          </div>
+          <div class="prep-body">${prepBodyHtml}</div>
+          <div class="prep-footer-bar">
+            <div class="prep-gate-status">
+              <span class="gate-chip ${!this.bookOpen ? 'done' : ''}">${!this.bookOpen ? '✓' : '○'} Book Closed</span>
+              <span class="gate-chip ${this.prepLockedIn ? 'done' : ''}">${this.prepLockedIn ? '✓' : '○'} Prep Locked In</span>
+              <span class="prep-gate-hint">${escapeHtml(gateHint)}</span>
+            </div>
+            <button type="button" class="prep-lockin-btn ${this.prepLockedIn ? 'locked' : ''}" id="btn-prep-lock-in">
+              ${this.prepLockedIn ? 'LOCKED IN' : 'LOCK IN'}
+            </button>
+          </div>
+        </section>
+      `;
+
+      this.hudOverlay.innerHTML = `
+        <div class="room-view-shell" id="room-view-shell">
+          ${bookPanelHtml}
+          ${prepPanelHtml}
+          ${isSlidingOut || isReturning ? '' : rotateButtonsHtml}
+        </div>
+      `;
+
+      // Clicking off the open book page onto the room/table closes the book (without blocking right-drag 360 orbit!)
+      if (this.bookOpen && !isSlidingOut) {
+        const onDocClick = (ev: MouseEvent) => {
+          if (ev.button !== 0 || this.viewPhase !== 'room' || !this.bookOpen) {
+            window.removeEventListener('mousedown', onDocClick);
+            return;
+          }
+          const target = ev.target as HTMLElement | null;
+          if (
+            target?.closest('#boss-book-panel') ||
+            target?.closest('#room-prep-panel') ||
+            target?.closest('.rotate-btn')
+          ) {
+            return;
+          }
+          window.removeEventListener('mousedown', onDocClick);
+          this.handleCloseBook();
+        };
+        window.addEventListener('mousedown', onDocClick);
+      }
+      this.hudOverlay.querySelector('#btn-close-book')?.addEventListener('click', () => {
+        this.handleCloseBook();
+      });
+      this.hudOverlay.querySelector('#btn-reopen-book')?.addEventListener('click', () => {
+        this.bookOpen = true;
+        this.renderGameHud();
+      });
+      this.hudOverlay.querySelectorAll<HTMLElement>('[data-book-chapter]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const ch = Number(el.dataset.bookChapter);
+          if (Number.isInteger(ch)) {
+            this.bookSelectedChapter = ch;
+            this.renderGameHud();
+          }
+        });
+      });
+      this.hudOverlay.querySelectorAll<HTMLElement>('[data-prep-tab]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const tab = el.dataset.prepTab as 'upgrades' | 'market' | 'healing' | 'pet';
+          if (tab) {
+            this.prepTab = tab;
+            this.renderGameHud();
+          }
+        });
+      });
+      this.hudOverlay.querySelector('#btn-prep-lock-in')?.addEventListener('click', () => {
+        this.handleTogglePrepLockIn();
+      });
+      this.hudOverlay.querySelectorAll<HTMLElement>('[data-prep-upgrade]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const cid = el.dataset.prepUpgrade;
+          const kind = el.dataset.prepUpgradeKind as 'power' | 'range';
+          if (!cid || !kind || !this.state) return;
+          const exp = getActiveExplorer(this.state);
+          const cost = this.content.structures.marketUpgradeCost;
+          const existing = exp.cardUpgrades[cid];
+          if (exp.arcs < cost || (existing && (existing.powerBonus > 0 || existing.rangeBonus > 0))) {
+            this.showToast('Not enough Arcs or already upgraded.');
+            return;
+          }
+          exp.arcs -= cost;
+          exp.cardUpgrades[cid] = {
+            powerBonus: kind === 'power' ? 1 : 0,
+            rangeBonus: kind === 'range' ? 1 : 0
+          };
+          this.sound.play('card_played');
+          this.showToast(`Upgraded card (+1 ${kind}).`);
+          this.renderGameHud();
+        });
+      });
+      this.hudOverlay.querySelectorAll<HTMLElement>('[data-prep-buy]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const itemId = el.dataset.prepBuy;
+          if (!itemId || !this.state) return;
+          const slot = this.state.marketStock.find((s) => s.itemId === itemId && !s.bought);
+          const mdef = this.content.marketItems.get(itemId);
+          const exp = getActiveExplorer(this.state);
+          if (!slot || !mdef || exp.arcs < mdef.arcCost) {
+            this.showToast('Cannot buy item.');
+            return;
+          }
+          exp.arcs -= mdef.arcCost;
+          slot.bought = true;
+          if (mdef.effect.heal) exp.health = Math.min(exp.maxHealth, exp.health + mdef.effect.heal);
+          if (mdef.effect.shield) exp.shield += mdef.effect.shield;
+          if (mdef.effect.speedBonus) {
+            exp.tempSpeedBonusThisTurn += mdef.effect.speedBonus;
+            exp.speedRemaining += mdef.effect.speedBonus;
+          }
+          if (mdef.effect.grantEarnedCard) {
+            const candidate = this.content.lists.earnedCards.find((c) => !exp.earnedCardIds.includes(c.id));
+            if (candidate) {
+              exp.earnedCardIds.push(candidate.id);
+              exp.deck.push({
+                instanceId: `prep_card_${this.state.nextEntityId++}`,
+                cardId: candidate.id
+              });
+            }
+          }
+          this.sound.play('arc_gain');
+          this.showToast(`Bought ${mdef.name}.`);
+          this.renderGameHud();
+        });
+      });
+      this.hudOverlay.querySelector('#btn-prep-heal')?.addEventListener('click', () => {
+        if (!this.state || this.prepHealUsed) return;
+        const exp = getActiveExplorer(this.state);
+        if (exp.arcs < 2 || exp.health >= exp.maxHealth) return;
+        exp.arcs -= 2;
+        exp.health = Math.min(exp.maxHealth, exp.health + 2);
+        this.prepHealUsed = true;
+        this.sound.play('heal');
+        this.showToast('Restored 2 Health at camp.');
+        this.renderGameHud();
+      });
+      this.hudOverlay.querySelector('#btn-prep-adopt-pet')?.addEventListener('click', () => {
+        if (!this.state || this.state.pet) return;
+        const exp = getActiveExplorer(this.state);
+        const cost = this.content.structures.petDenArcCost;
+        if (exp.arcs < cost) return;
+        exp.arcs -= cost;
+        this.state.pet = {
+          id: this.content.pet.id,
+          name: this.content.pet.name,
+          ownerId: exp.id,
+          position: { ...exp.position },
+          health: this.content.pet.maxHealth,
+          maxHealth: this.content.pet.maxHealth,
+          knockedOut: false,
+          objectivesCompletedWithPet: 0,
+          secondAbilityUnlocked: false
+        };
+        this.sound.play('pet_action');
+        this.showToast(`Adopted ${this.content.pet.name}!`);
+        this.syncAll();
+      });
+      this.hudOverlay.querySelector('#btn-rotate-left')?.addEventListener('click', () => {
+        this.boardScene.rotateByDegrees(-15);
+      });
+      this.hudOverlay.querySelector('#btn-rotate-right')?.addEventListener('click', () => {
+        this.boardScene.rotateByDegrees(15);
+      });
+      return;
+    }
+
     this.hudOverlay.innerHTML = `
-      <div class="top-stack">
+      <div class="top-stack ${this.hudFadeIn ? 'hud-fade-in' : ''}">
         ${topHudHtml}
         ${objectiveBarHtml}
         ${tideBannerHtml}
@@ -2693,7 +3105,7 @@ class HollowhearthApp {
         ${pauseBannerHtml}
       </div>
       ${rotateButtonsHtml}
-      ${bottomHudHtml}
+      <div class="${this.hudFadeIn ? 'hud-fade-in' : ''}">${bottomHudHtml}</div>
       ${marketPanelHtml}
       ${springModalHtml}
       ${petDenModalHtml}

@@ -121,6 +121,7 @@ export interface RawContentInput {
   mapFeatures?: unknown;
   modifiers?: unknown;
   hints?: unknown;
+  bossBook?: unknown;
 }
 
 export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
@@ -922,6 +923,31 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
         noMarketUpgrade: 'Upgrade a card at the market early.'
       };
 
+  // 21. Validate boss_book.json
+  const rawBook = isRecord(raw.bossBook) ? raw.bossBook : null;
+  const bossBook = rawBook && Array.isArray(rawBook.pages)
+    ? {
+        title: assertNonEmptyString(rawBook, 'title', 'boss_book.json'),
+        pages: rawBook.pages.map((p, i) => {
+          const ctx = `boss_book.json.pages[${i}]`;
+          if (!isRecord(p)) throw new Error(`${ctx}: must be an object`);
+          const biomeId = assertNonEmptyString(p, 'biomeId', ctx) as BiomeId;
+          if (!biomes.has(biomeId)) throw new Error(`${ctx}: unknown biomeId "${biomeId}"`);
+          return {
+            chapter: assertInt(p, 'chapter', ctx, 1),
+            bossId: assertNonEmptyString(p, 'bossId', ctx),
+            bossName: assertNonEmptyString(p, 'bossName', ctx),
+            biomeId,
+            clue: assertNonEmptyString(p, 'clue', ctx),
+            story: assertNonEmptyString(p, 'story', ctx)
+          };
+        })
+      }
+    : {
+        title: 'Chronicle of the Five Hollows',
+        pages: []
+      };
+
   return {
     config,
     biomes,
@@ -945,6 +971,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     mapFeatures,
     modifiers,
     hints,
+    bossBook,
     lists: {
       biomes: biomeList,
       obstacles: obstacleList,

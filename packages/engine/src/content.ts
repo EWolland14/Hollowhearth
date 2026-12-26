@@ -20,6 +20,7 @@ import gamblesJson from '../../../content/gambles.json' with { type: 'json' };
 import mapFeaturesJson from '../../../content/map_features.json' with { type: 'json' };
 import modifiersJson from '../../../content/modifiers.json' with { type: 'json' };
 import hintsJson from '../../../content/hints.json' with { type: 'json' };
+import bossBookJson from '../../../content/boss_book.json' with { type: 'json' };
 import { validateAndBuildContent } from './schema.js';
 import type { ContentBundle } from './types.js';
 
@@ -47,7 +48,8 @@ export function loadContent(): ContentBundle {
       gambles: gamblesJson,
       mapFeatures: mapFeaturesJson,
       modifiers: modifiersJson,
-      hints: hintsJson
+      hints: hintsJson,
+      bossBook: bossBookJson
     });
   }
   return cachedBundle;

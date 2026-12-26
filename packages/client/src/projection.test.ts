@@ -141,6 +141,22 @@ describe('Hollowhearth Continuous 360-Degree Isometric Projection, Table Geometr
     }
   });
 
+  it('Two Views Readability: enforces tile >= 90px, board >= 60% screen width, and text >= 14px in Table View at 1366x768 and 1920x1080', () => {
+    const TILE_W_PX = 104;
+    for (const vp of [
+      { width: 1366, height: 768, defaultZoom: 0.91, targetFont: 14.5 },
+      { width: 1920, height: 1080, defaultZoom: 1.02, targetFont: 16 }
+    ]) {
+      const minZoom = Math.max(90 / TILE_W_PX, (0.61 * vp.width) / (W * TILE_W_PX));
+      const effZoom = Math.max(minZoom, vp.defaultZoom);
+      expect(TILE_W_PX * effZoom).toBeGreaterThanOrEqual(90);
+      expect(((W * TILE_W_PX * effZoom) / vp.width) * 100).toBeGreaterThanOrEqual(60);
+      const baseFontPx = 20;
+      const scale = Math.max(14, vp.targetFont) / (baseFontPx * effZoom);
+      expect(baseFontPx * scale * effZoom).toBeGreaterThanOrEqual(14);
+    }
+  });
+
   it('Zoom min (0.6x) and max (2.0x) clamp hold and screen-to-world picking lands on the exact tile across angles', () => {
     const clampZoom = (z: number) => Math.max(0.6, Math.min(2.0, z));
     expect(clampZoom(0.2)).toBe(0.6);

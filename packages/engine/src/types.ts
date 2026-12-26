@@ -449,6 +449,20 @@ export interface GameConfig {
   monumentMaxHeightDiff: number;
 }
 
+export interface BossBookPageDef {
+  chapter: number;
+  bossId: string;
+  bossName: string;
+  biomeId: BiomeId;
+  clue: string;
+  story: string;
+}
+
+export interface BossBookConfig {
+  title: string;
+  pages: readonly BossBookPageDef[];
+}
+
 export interface ContentBundle {
   config: GameConfig;
   biomes: ReadonlyMap<BiomeId, BiomeDef>;
@@ -472,6 +486,7 @@ export interface ContentBundle {
   mapFeatures: MapFeaturesConfig;
   modifiers: ReadonlyMap<RunModifierId, RunModifierDef>;
   hints: RetryHintsConfig;
+  bossBook: BossBookConfig;
   lists: {
     biomes: readonly BiomeDef[];
     obstacles: readonly ObstacleDef[];

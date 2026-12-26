@@ -35,12 +35,24 @@ import {
   isoToFlatGrid,
   normalizeAngleDeg,
   pointInRotatedTile,
+  TILE_W,
   tileSkirtPx,
   type BoundingBox,
   type IsoPoint,
   type RotationStep,
   type TableLegGeometry
 } from './projection.js';
+
+export type CameraViewMode = 'room' | 'table' | 'transition_to_table' | 'transition_to_room';
+
+export interface BoardLabelMetric {
+  text: string;
+  screenFontPx: number;
+  screenX: number;
+  screenY: number;
+  halfW: number;
+  halfH: number;
+}
 
 export type BoardInteractionMode =
   | { kind: 'move' }
@@ -124,7 +136,16 @@ export class IsometricBoardScene extends Phaser.Scene {
   private rotateDragStartX = 0;
   private rotateDragStartAngle = 0;
 
-  // Section 8 Zoom & Pan state (0.6x to 2.0x relative to fitted base zoom)
+  // Section 1 & 2 Two Camera Views (Room View & Table View) + Smooth 3s Transition State
+  private viewMode: CameraViewMode = 'room';
+  private roomVisibility = 1; // 1 = full room + legs visible, 0 = pure wood table view (no room/legs)
+  private transitionTween: Phaser.Tweens.Tween | null = null;
+  private transitionCamPose: { x: number; y: number; zoom: number } | null = null;
+  private roomTiltDeg = 0; // free gentle vertical tilt in Room View only; strictly 0 (clamped above table) in Table View
+  private walkAnimActive = false;
+  private lastBoardLabelMetrics: BoardLabelMetric[] = [];
+
+  // Section 8 Zoom & Pan state (in Table View, min zoom is strictly floored so tile >= 90px and text >= 14px!)
   private baseFitZoom = 0.72;
   private userZoom = 1.0;
   private panOffsetX = 0;
@@ -320,6 +341,13 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (this.isRightRotating && pointer.rightButtonDown()) {
         const dx = pointer.x - this.rotateDragStartX;
         const nextAngle = normalizeAngleDeg(this.rotateDragStartAngle + dx * 0.35);
+        // Free gentle pitch tilt in Room View only; Table View strictly clamps tilt above the tabletop (never shows legs/underside!)
+        if (this.viewMode === 'room') {
+          const dy = pointer.y - this.dragStart.y;
+          this.roomTiltDeg = Phaser.Math.Clamp(dy * 0.08, -12, 12);
+        } else {
+          this.roomTiltDeg = 0;
+        }
         if (Math.abs(nextAngle - this.angleDeg) > 0.01) {
           this.angleDeg = nextAngle;
           this.redrawAll();
@@ -409,8 +437,8 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.redrawAll();
     }
 
-    // Slow wall-sconce candle flame flicker only (static under Reduced Motion)
-    if (this.candleGfx) {
+    // Slow wall-sconce candle flame flicker only when the room is visible (static under Reduced Motion; hidden in Table View)
+    if (this.candleGfx && this.roomVisibility > 0.01) {
       this.drawCandleFlames(time);
     }
   }
@@ -781,9 +809,287 @@ export class IsometricBoardScene extends Phaser.Scene {
     return this.userZoom;
   }
 
-  /** Sets user zoom strictly clamped to [0.6, 2.0], zooming toward (anchorScreenX, anchorScreenY) when provided. */
+  public getViewMode(): CameraViewMode {
+    return this.viewMode;
+  }
+
+  /**
+   * Computes exact world-space camera pose (centerX, centerY, zoom) for Room View vs Table View.
+   * - Room View: right side of screen (x ≈ 69%, upper-right) leaving left side for the open Book & lower-right for Prep panels.
+   * - Table View: centered on the board/party with tile width >= 90px and board width >= 60% of viewport width!
+   */
+  private computeViewPose(targetMode: 'room' | 'table'): { x: number; y: number; zoom: number } {
+    const vw = this.scale.width || window.innerWidth || 1920;
+    const vh = this.scale.height || window.innerHeight || 1080;
+    const w = this.state?.width ?? 12;
+    const h = this.state?.height ?? 12;
+    const tableMetrics = computeRoundTableMetrics(w, h, 1.5);
+
+    if (targetMode === 'room') {
+      // Right-hand upper area so the open Book occupies the left ~37% and Prep panels sit cleanly underneath on the right!
+      const bookReserveLeft = Math.round(vw * 0.39);
+      const rightPad = vw <= 1440 ? 22 : 34;
+      const topPad = vw <= 1440 ? 58 : 74;
+      const prepReserveBottom = Math.round(vh * 0.31);
+      const usableW = Math.max(320, vw - bookReserveLeft - rightPad);
+      const usableH = Math.max(240, vh - topPad - prepReserveBottom);
+      const roomZoom = Phaser.Math.Clamp(
+        Math.min(usableW / (tableMetrics.bounds.width + 24), usableH / (tableMetrics.bounds.height + 24)),
+        0.22,
+        0.48
+      );
+      const targetScreenX = bookReserveLeft + usableW * 0.5;
+      const targetScreenY = topPad + usableH * 0.52;
+      return {
+        x: tableMetrics.bounds.centerX - (targetScreenX - vw / 2) / roomZoom,
+        y: tableMetrics.bounds.centerY - (targetScreenY - vh / 2) / roomZoom,
+        zoom: roomZoom
+      };
+    }
+
+    // Table View: guarantee BOTH tile >= 90px wide AND board >= 60% screen width at 1366x768 & 1920x1080!
+    const minZoomForTile = 92 / TILE_W; // >= 92px per tile (> 90px requirement)
+    const minZoomForWidth = (0.64 * vw) / (w * TILE_W); // >= 64% screen width (> 60% requirement)
+    const tableZoom = Math.max(minZoomForTile, minZoomForWidth, vw >= 1600 ? 1.02 : 0.91);
+
+    // Center comfortably over the board/active play zone between top HUD and bottom card hand
+    const isCompact = vw <= 1520 || vh <= 840;
+    const topHud = isCompact ? 116 : 136;
+    const botHud = isCompact ? 222 : 250;
+    const safeCenterY = (topHud + (vh - botHud)) / 2;
+
+    // Slight focus bias toward the lower-middle active zone so Camp & Healing Spring stay cleanly above the card hand
+    const focusWorldY = isCompact ? 94 : 88;
+    const focusWorldX = isCompact ? -24 : 0;
+
+    return {
+      x: focusWorldX,
+      y: focusWorldY - (safeCenterY - vh / 2) / tableZoom,
+      zoom: tableZoom
+    };
+  }
+
+  /** Minimum effective zoom allowed in Table View so tile >= 90px, board >= 60% width, and labels >= 14px! */
+  private getMinTableEffZoom(): number {
+    const vw = this.scale.width || window.innerWidth || 1920;
+    const w = this.state?.width ?? 12;
+    return Math.max(90 / TILE_W, (0.61 * vw) / (w * TILE_W));
+  }
+
+  /** Immediately switches camera mode without transition (used on initial run start or reset). */
+  public setViewModeImmediate(mode: 'room' | 'table'): void {
+    if (this.transitionTween) {
+      this.transitionTween.stop();
+      this.transitionTween = null;
+    }
+    this.transitionCamPose = null;
+    this.viewMode = mode;
+    this.roomVisibility = mode === 'room' ? 1 : 0;
+    this.roomTiltDeg = 0;
+    this.userZoom = 1.0;
+    this.panOffsetX = 0;
+    this.panOffsetY = 0;
+    this.fitCameraToBoard();
+    this.redrawAll();
+    this.callbacks.onZoomChange?.(1.0);
+  }
+
+  /**
+   * Section 3: Smoothly transitions from Room View to Table View over 3.0s (0.5s cut under Reduced Motion).
+   * Room backdrop and table legs fade out during the last 1.0 second while the party walks from camp to entrance.
+   */
+  public transitionToTableView(onComplete?: () => void): void {
+    if (this.transitionTween) {
+      this.transitionTween.stop();
+      this.transitionTween = null;
+    }
+    this.viewMode = 'transition_to_table';
+    this.roomTiltDeg = 0;
+    this.userZoom = 1.0;
+    this.panOffsetX = 0;
+    this.panOffsetY = 0;
+
+    // Kick off the party travel walk across the board (3.2s normal, 1.0s under Reduced Motion)
+    this.playPartyTravelWalk(false);
+
+    if (this.reducedMotion || !this.tweens) {
+      // Section 3 Reduced Motion: cut to Table View over 0.5s with no fade and no camera move; walk runs 1s
+      this.time.delayedCall(500, () => {
+        this.viewMode = 'table';
+        this.roomVisibility = 0;
+        this.transitionCamPose = null;
+        this.fitCameraToBoard();
+        this.redrawAll();
+        onComplete?.();
+      });
+      return;
+    }
+
+    const fromPose = this.computeViewPose('room');
+    const toPose = this.computeViewPose('table');
+    const proxy = { t: 0 };
+
+    this.transitionTween = this.tweens.add({
+      targets: proxy,
+      t: 1,
+      duration: 3000,
+      ease: 'Cubic.easeInOut',
+      onUpdate: () => {
+        this.applyTransitionProgress(proxy.t, fromPose, toPose, true);
+      },
+      onComplete: () => {
+        this.transitionTween = null;
+        this.transitionCamPose = null;
+        this.viewMode = 'table';
+        this.roomVisibility = 0;
+        this.fitCameraToBoard();
+        this.redrawAll();
+        onComplete?.();
+      }
+    });
+  }
+
+  /**
+   * Section 3: Smoothly returns from Table View to Room View over 2.5s (0.5s under Reduced Motion) for camp prep.
+   */
+  public transitionToRoomView(onComplete?: () => void): void {
+    if (this.transitionTween) {
+      this.transitionTween.stop();
+      this.transitionTween = null;
+    }
+    this.viewMode = 'transition_to_room';
+    this.userZoom = 1.0;
+    this.panOffsetX = 0;
+    this.panOffsetY = 0;
+
+    if (this.reducedMotion || !this.tweens) {
+      this.time.delayedCall(500, () => {
+        this.viewMode = 'room';
+        this.roomVisibility = 1;
+        this.transitionCamPose = null;
+        this.fitCameraToBoard();
+        this.redrawAll();
+        onComplete?.();
+      });
+      return;
+    }
+
+    const fromPose = this.computeViewPose('table');
+    const toPose = this.computeViewPose('room');
+    const proxy = { t: 0 };
+
+    this.transitionTween = this.tweens.add({
+      targets: proxy,
+      t: 1,
+      duration: 2500,
+      ease: 'Cubic.easeInOut',
+      onUpdate: () => {
+        this.applyTransitionProgress(proxy.t, fromPose, toPose, false);
+      },
+      onComplete: () => {
+        this.transitionTween = null;
+        this.transitionCamPose = null;
+        this.viewMode = 'room';
+        this.roomVisibility = 1;
+        this.fitCameraToBoard();
+        this.redrawAll();
+        onComplete?.();
+      }
+    });
+  }
+
+  /** Deterministic transition pose setter (e.g. t=0.55) for verifying mid-transition screenshots cleanly. */
+  public setTransitionProgressForVerification(t: number): void {
+    if (this.transitionTween) {
+      this.transitionTween.stop();
+      this.transitionTween = null;
+    }
+    this.viewMode = 'transition_to_table';
+    const clamped = Phaser.Math.Clamp(t, 0, 1);
+    const fromPose = this.computeViewPose('room');
+    const toPose = this.computeViewPose('table');
+    this.applyTransitionProgress(clamped, fromPose, toPose, true);
+  }
+
+  private applyTransitionProgress(
+    t: number,
+    fromPose: { x: number; y: number; zoom: number },
+    toPose: { x: number; y: number; zoom: number },
+    toTable: boolean
+  ): void {
+    // Smooth zoom & pan interpolation
+    const zoom = Phaser.Math.Linear(fromPose.zoom, toPose.zoom, t);
+    const x = Phaser.Math.Linear(fromPose.x, toPose.x, t);
+    const y = Phaser.Math.Linear(fromPose.y, toPose.y, t);
+    this.transitionCamPose = { x, y, zoom };
+
+    // Section 3: Room and legs fade out during the LAST 1.0s of the 3.0s move (t in [0.667, 1.0])
+    if (toTable) {
+      this.roomVisibility = t < 0.667 ? 1 : Phaser.Math.Clamp(1 - (t - 0.667) / 0.333, 0, 1);
+    } else {
+      // Returning to room: fade room & legs back in during the first 1.2s
+      this.roomVisibility = Phaser.Math.Clamp(t / 0.5, 0, 1);
+    }
+
+    this.applyCameraTransform();
+    this.redrawAll();
+  }
+
+  /** Visual travel walk for the party (and pet if adopted) from Camp to the entrance (3.2s normal, 1.0s Reduced Motion). */
+  public playPartyTravelWalk(reverse = false): void {
+    if (!this.state || !this.tweens) return;
+    this.walkAnimActive = true;
+    const camp = this.state.campPosition;
+    const waypoints: Coord[] = [
+      { x: camp.x, y: Math.min(this.state.height - 1, camp.y) },
+      { x: Math.max(0, camp.x - 1), y: Math.max(0, camp.y - 1) },
+      { x: camp.x, y: Math.max(0, camp.y - 1) },
+      { x: camp.x, y: camp.y }
+    ];
+    const path = reverse ? [...waypoints].reverse() : waypoints;
+    const totalMs = this.reducedMotion ? 1000 : 3200;
+    const stepMs = Math.round(totalMs / Math.max(1, path.length - 1));
+
+    for (const exp of this.state.explorers) {
+      const spr = this.entitySprites.get(`exp_${exp.id}`);
+      if (!spr) continue;
+      const pts = path.map((c) => {
+        const tile = this.state?.tiles[coordKey(c)];
+        const iso = this.project(c.x, c.y, tile?.revealed ? tile.height : 0);
+        return { x: iso.x, y: iso.y + 5 };
+      });
+      spr.setPosition(pts[0].x, pts[0].y);
+      let idx = 1;
+      const stepNext = () => {
+        if (idx >= pts.length || !spr.active) {
+          this.walkAnimActive = false;
+          return;
+        }
+        const target = pts[idx++];
+        this.tweens.add({
+          targets: spr,
+          x: target.x,
+          y: target.y,
+          duration: stepMs,
+          ease: 'Sine.easeInOut',
+          onComplete: stepNext
+        });
+      };
+      stepNext();
+    }
+  }
+
+  /** Sets user zoom strictly clamped so Table View NEVER drops below 90px/tile, 60% board width, or 14px text! */
   public setUserZoom(nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): number {
-    const clamped = Phaser.Math.Clamp(Math.round(nextZoom * 100) / 100, this.minUserZoom, this.maxUserZoom);
+    const minAllowedUserZoom =
+      this.viewMode === 'table'
+        ? Math.max(this.minUserZoom, this.getMinTableEffZoom() / Math.max(0.1, this.baseFitZoom))
+        : this.minUserZoom;
+    const clamped = Phaser.Math.Clamp(
+      Math.round(nextZoom * 100) / 100,
+      Math.round(minAllowedUserZoom * 100) / 100,
+      this.maxUserZoom
+    );
     if (!this.cameras?.main) {
       this.userZoom = clamped;
       this.callbacks.onZoomChange?.(clamped);
@@ -806,15 +1112,19 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.applyCameraTransform();
     }
 
-    // Keep token labels readable at every zoom level
+    // Re-scale board labels so text NEVER falls below 14 screen pixels at any zoom level
     this.redrawTokensAndLabels();
     this.callbacks.onZoomChange?.(clamped);
     return clamped;
   }
 
-  /** Stage 4 (Section 9): Smoothly pulls camera zoom to target (e.g. 0.8x) over durationMs (1000ms). */
+  /** Stage 4 (Section 9): Smoothly pulls camera zoom to target (clamped above Table View readability floor). */
   public animateZoomTo(targetZoom: number, durationMs = 1000): void {
-    const clamped = Phaser.Math.Clamp(Math.round(targetZoom * 100) / 100, this.minUserZoom, this.maxUserZoom);
+    const minAllowed =
+      this.viewMode === 'table'
+        ? Math.max(this.minUserZoom, this.getMinTableEffZoom() / Math.max(0.1, this.baseFitZoom))
+        : this.minUserZoom;
+    const clamped = Phaser.Math.Clamp(Math.round(targetZoom * 100) / 100, minAllowed, this.maxUserZoom);
     if (!this.tweens || !this.cameras?.main) {
       this.setUserZoom(clamped);
       return;
@@ -840,19 +1150,84 @@ export class IsometricBoardScene extends Phaser.Scene {
     });
   }
 
-  /** Section 3 & 8: Reset view returns the board to default angle (0 deg), centers it on the table, and resets zoom to 1.0x. */
+  /** Section 3 & 8: Reset view returns the board to default angle (0 deg), centers it, and resets zoom to 1.0x. */
   public resetView(): void {
     if (this.rotateTween) {
       this.rotateTween.stop();
       this.rotateTween = null;
     }
     this.angleDeg = 0;
+    this.roomTiltDeg = 0;
     this.userZoom = 1.0;
     this.panOffsetX = 0;
     this.panOffsetY = 0;
     this.redrawAll();
     this.fitCameraToBoard();
     this.callbacks.onZoomChange?.(1.0);
+  }
+
+  /** Returns live board label metrics, tile screen width, board screen width %, and room/leg visibility for automated checks. */
+  public getReadabilityMetrics(): {
+    viewMode: CameraViewMode;
+    roomVisibility: number;
+    roomOrLegsVisible: boolean;
+    viewport: { width: number; height: number };
+    effZoom: number;
+    tileWidthScreenPx: number;
+    boardWidthScreenPx: number;
+    boardWidthPct: number;
+    minLabelFontPx: number;
+    labelCount: number;
+    overlappingLabelPairs: number;
+    labels: BoardLabelMetric[];
+  } | null {
+    if (!this.cameras?.main || !this.state) return null;
+    const vw = this.scale.width || window.innerWidth;
+    const vh = this.scale.height || window.innerHeight;
+    const effZoom = this.cameras.main.zoom;
+    const tileWidthScreenPx = TILE_W * effZoom;
+    const align = computeBoardTableAlignment(
+      this.state.width,
+      this.state.height,
+      this.getAngleRad(),
+      computeRoundTableMetrics(this.state.width, this.state.height, 1.5).rx,
+      computeRoundTableMetrics(this.state.width, this.state.height, 1.5).ry,
+      0.24
+    );
+    const xs = align.boardCorners.map((c) => c.x);
+    const boardWidthScreenPx = (Math.max(...xs) - Math.min(...xs)) * effZoom;
+    const boardWidthPct = (boardWidthScreenPx / Math.max(1, vw)) * 100;
+
+    let overlaps = 0;
+    for (let i = 0; i < this.lastBoardLabelMetrics.length; i++) {
+      const a = this.lastBoardLabelMetrics[i];
+      for (let j = i + 1; j < this.lastBoardLabelMetrics.length; j++) {
+        const b = this.lastBoardLabelMetrics[j];
+        if (Math.abs(a.screenX - b.screenX) < a.halfW + b.halfW - 2 && Math.abs(a.screenY - b.screenY) < a.halfH + b.halfH - 2) {
+          overlaps++;
+        }
+      }
+    }
+
+    const minLabelFontPx =
+      this.lastBoardLabelMetrics.length > 0
+        ? Math.min(...this.lastBoardLabelMetrics.map((l) => l.screenFontPx))
+        : 0;
+
+    return {
+      viewMode: this.viewMode,
+      roomVisibility: this.roomVisibility,
+      roomOrLegsVisible: this.roomVisibility > 0.01,
+      viewport: { width: vw, height: vh },
+      effZoom,
+      tileWidthScreenPx,
+      boardWidthScreenPx,
+      boardWidthPct,
+      minLabelFontPx,
+      labelCount: this.lastBoardLabelMetrics.length,
+      overlappingLabelPairs: overlaps,
+      labels: this.lastBoardLabelMetrics
+    };
   }
 
   /** Section 8: Moves camera to active explorer at turn start while preserving the current zoom level. */
@@ -918,25 +1293,29 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   private applyCameraTransform(): void {
-    if (!this.cameras?.main || !this.lastMatWorldBounds) return;
-    const { vw, vh, safeCenterX, safeCenterY } = this.getSafePlayAreaCenter();
-    const effZoom = this.baseFitZoom * this.userZoom;
+    if (!this.cameras?.main) return;
+    if (this.transitionCamPose) {
+      this.cameras.main.setZoom(this.transitionCamPose.zoom);
+      this.cameras.main.centerOn(this.transitionCamPose.x, this.transitionCamPose.y);
+      this.syncTableBackdropToViewport();
+      return;
+    }
+    const pose = this.computeViewPose(this.viewMode === 'room' ? 'room' : 'table');
+    this.baseFitZoom = pose.zoom;
+    const effZoom =
+      this.viewMode === 'table'
+        ? Math.max(this.getMinTableEffZoom(), this.baseFitZoom * this.userZoom)
+        : this.baseFitZoom * this.userZoom;
     this.cameras.main.setZoom(effZoom);
-    const camCenterWorldX = this.lastMatWorldBounds.centerX + this.panOffsetX - (safeCenterX - vw / 2) / effZoom;
-    const camCenterWorldY = this.lastMatWorldBounds.centerY + this.panOffsetY - (safeCenterY - vh / 2) / effZoom;
-    this.cameras.main.centerOn(camCenterWorldX, camCenterWorldY);
+    this.cameras.main.centerOn(pose.x + this.panOffsetX, pose.y + this.panOffsetY);
     this.syncTableBackdropToViewport();
   }
 
   /**
-   * Fits and centers the round iron-banded wooden table and centered square board inside the safe play area
-   * across 1920x1080, 1366x768, 1024x768, and every continuous 360-degree angle.
+   * Fits the active view mode (Room View or Table View) cleanly at 1920x1080, 1366x768, and any window resize.
    */
   public fitCameraToBoard(): void {
     if (!this.cameras?.main) return;
-    const vw = this.scale.width || window.innerWidth || 1920;
-    const vh = this.scale.height || window.innerHeight || 1080;
-
     const w = this.state?.width ?? 12;
     const h = this.state?.height ?? 12;
     const tileList = this.state ? Object.values(this.state.tiles) : [];
@@ -945,23 +1324,12 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.lastMapWorldBounds = mapBounds;
     this.lastMatWorldBounds = tableMetrics.bounds;
 
-    const isNarrow = vw <= 1180;
-    const isCompact = vw <= 1520 || vh <= 840;
-    const topPad = isNarrow ? 136 : isCompact ? 124 : 150;
-    const bottomPad = isNarrow ? 210 : isCompact ? 214 : 234;
-    const sidePad = isNarrow ? 64 : isCompact ? 76 : 92;
-
-    const safeLeft = sidePad;
-    const safeRight = Math.max(safeLeft + 200, vw - sidePad);
-    const safeTop = topPad;
-    const safeBottom = Math.max(safeTop + 180, vh - bottomPad);
-    const usableW = safeRight - safeLeft;
-    const usableH = safeBottom - safeTop;
-
-    const zoomX = usableW / (tableMetrics.bounds.width + 16);
-    const zoomY = usableH / (tableMetrics.bounds.height + 16);
-    this.baseFitZoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.28, 0.96);
+    const pose = this.computeViewPose(this.viewMode === 'room' ? 'room' : 'table');
+    this.baseFitZoom = pose.zoom;
     this.applyCameraTransform();
+    if (this.state) {
+      this.redrawTokensAndLabels();
+    }
   }
 
   /** Returns exact screen-pixel centering & margin metrics for board corners vs tabletop ellipse center. */
@@ -1073,6 +1441,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.tableImage.setOrigin(0.5, 0.5).setPosition(vw / 2, vh / 2).setScale(invZoom);
     }
 
+    const showRoom = this.roomVisibility > 0.01;
     if (this.roomImage) {
       const texW = this.roomImage.width || 1344;
       const texH = this.roomImage.height || 756;
@@ -1089,25 +1458,31 @@ export class IsometricBoardScene extends Phaser.Scene {
         .setOrigin(0.5, 0.5)
         .setPosition(vw / 2, vh / 2)
         .setScale(coverScale * invZoom)
-        .setAngle(0);
+        .setAngle(0)
+        .setAlpha(this.roomVisibility)
+        .setVisible(showRoom);
     }
 
     if (this.roomDimGfx) {
       this.roomDimGfx.clear();
-      this.roomDimGfx.setPosition(vw / 2, vh / 2).setScale(invZoom);
-      // Subtle dim warm-charcoal veil over the medieval room so foreground board & UI text stay effortlessly readable
-      this.roomDimGfx.fillStyle(0x09070a, 0.34);
-      this.roomDimGfx.fillRect(-vw / 2, -vh / 2, vw, vh);
-      // Gentle top/bottom edge framing for HUD contrast
-      this.roomDimGfx.fillStyle(0x060508, 0.24);
-      this.roomDimGfx.fillRect(-vw / 2, -vh / 2, vw, 118);
-      this.roomDimGfx.fillStyle(0x060508, 0.28);
-      this.roomDimGfx.fillRect(-vw / 2, vh / 2 - 210, vw, 210);
+      this.roomDimGfx.setPosition(vw / 2, vh / 2).setScale(invZoom).setAlpha(this.roomVisibility).setVisible(showRoom);
+      if (showRoom) {
+        this.roomDimGfx.fillStyle(0x09070a, 0.34);
+        this.roomDimGfx.fillRect(-vw / 2, -vh / 2, vw, vh);
+        this.roomDimGfx.fillStyle(0x060508, 0.24);
+        this.roomDimGfx.fillRect(-vw / 2, -vh / 2, vw, 118);
+        this.roomDimGfx.fillStyle(0x060508, 0.28);
+        this.roomDimGfx.fillRect(-vw / 2, vh / 2 - 210, vw, 210);
+      }
     }
 
     if (this.candleGfx) {
-      this.candleGfx.setPosition(vw / 2, vh / 2).setScale(invZoom);
-      this.drawCandleFlames(this.time?.now ?? 0);
+      this.candleGfx.setPosition(vw / 2, vh / 2).setScale(invZoom).setAlpha(this.roomVisibility).setVisible(showRoom);
+      if (showRoom) {
+        this.drawCandleFlames(this.time?.now ?? 0);
+      } else {
+        this.candleGfx.clear();
+      }
     }
   }
 
@@ -1535,25 +1910,30 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     ctx.save();
 
-    // 1. Broad soft ambient floor shadow under the whole table (strictly <= 35% opacity, soft blur)
-    const floorShadow = ctx.createRadialGradient(cx, floorCenterY, rx * 0.12, cx, floorCenterY, rx * 0.92);
-    floorShadow.addColorStop(0, 'rgba(3, 2, 2, 0.34)');
-    floorShadow.addColorStop(0.55, 'rgba(3, 2, 2, 0.22)');
-    floorShadow.addColorStop(0.84, 'rgba(3, 2, 2, 0.08)');
-    floorShadow.addColorStop(1, 'rgba(3, 2, 2, 0)');
-    ctx.fillStyle = floorShadow;
-    ctx.beginPath();
-    ctx.ellipse(cx, floorCenterY, rx * 0.90, ry * 0.46, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Compute exact 4-leg geometry at 45, 135, 225, 315 degrees (equal distance from center at every angle)
-    const allLegs = computeTableLegGeometry(rx, ry, rimH, angleRad, 0.8, 515);
+    // 1. Broad soft ambient floor shadow under the whole table (Room View & transition ONLY — never in Table View!)
+    const showRoomAndLegs = this.roomVisibility > 0.01;
+    const allLegs = showRoomAndLegs ? computeTableLegGeometry(rx, ry, rimH, angleRad, 0.8, 515) : [];
     const backLegs = allLegs.filter((l) => !l.isFront).sort((a, b) => a.footY - b.footY);
     const frontLegs = allLegs.filter((l) => l.isFront).sort((a, b) => a.footY - b.footY);
 
-    // 2. Draw BACK legs strictly BEFORE the tabletop and rim so depth order is always exact!
-    for (const leg of backLegs) {
-      this.paintSingleTableLeg(ctx, leg, cx, cy);
+    if (showRoomAndLegs) {
+      ctx.save();
+      ctx.globalAlpha = this.roomVisibility;
+      const floorShadow = ctx.createRadialGradient(cx, floorCenterY, rx * 0.12, cx, floorCenterY, rx * 0.92);
+      floorShadow.addColorStop(0, 'rgba(3, 2, 2, 0.34)');
+      floorShadow.addColorStop(0.55, 'rgba(3, 2, 2, 0.22)');
+      floorShadow.addColorStop(0.84, 'rgba(3, 2, 2, 0.08)');
+      floorShadow.addColorStop(1, 'rgba(3, 2, 2, 0)');
+      ctx.fillStyle = floorShadow;
+      ctx.beginPath();
+      ctx.ellipse(cx, floorCenterY, rx * 0.90, ry * 0.46, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 2. Draw BACK legs strictly BEFORE the tabletop and rim so depth order is always exact!
+      for (const leg of backLegs) {
+        this.paintSingleTableLeg(ctx, leg, cx, cy);
+      }
+      ctx.restore();
     }
 
     // 3. Thick cylindrical carved wood outer rim & lower iron edge band
@@ -1648,9 +2028,14 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.ellipse(cx, cy + rimH, rx, ry, 0, 0.02, Math.PI - 0.02);
     ctx.stroke();
 
-    // 6. Draw FRONT legs strictly AFTER the tabletop & rim, attached flush under rimBottomY so no leg draws over the tabletop!
-    for (const leg of frontLegs) {
-      this.paintSingleTableLeg(ctx, leg, cx, cy);
+    // 6. Draw FRONT legs strictly AFTER the tabletop & rim (Room View & transition ONLY — never in Table View!)
+    if (showRoomAndLegs) {
+      ctx.save();
+      ctx.globalAlpha = this.roomVisibility;
+      for (const leg of frontLegs) {
+        this.paintSingleTableLeg(ctx, leg, cx, cy);
+      }
+      ctx.restore();
     }
 
     ctx.restore();
@@ -3357,11 +3742,15 @@ export class IsometricBoardScene extends Phaser.Scene {
   private redrawTokensAndLabels(): void {
     this.tokenGfx.clear();
     this.labelLayer.removeAll(true);
+    this.lastBoardLabelMetrics = [];
     if (!this.state) return;
 
     const state = this.state;
     const active = getActiveExplorer(state);
     const usedSpriteIds = new Set<string>();
+    const cam = this.cameras?.main;
+    const effZoom = Math.max(0.2, cam?.zoom ?? this.baseFitZoom);
+    const vw = this.scale.width || window.innerWidth || 1920;
 
     const upsertSprite = (id: string, texKey: string, x: number, y: number, targetHeight: number, originY = 0.92) => {
       if (!this.textures.exists(texKey)) return null;
@@ -3381,21 +3770,81 @@ export class IsometricBoardScene extends Phaser.Scene {
       return spr;
     };
 
-    const placedLabels: Array<{ x: number; y: number; halfW: number }> = [];
-    const labelScale = Phaser.Math.Clamp(1 / Math.sqrt(this.userZoom), 0.72, 1.38);
-    const addLabel = (x: number, y: number, text: string, style: Phaser.Types.GameObjects.Text.TextStyle) => {
-      const halfW = Math.max(32, text.length * 3.6) * labelScale;
-      let ly = y;
-      for (let i = 0; i < 8; i++) {
-        const hit = placedLabels.some((p) => Math.abs(x - p.x) < halfW + p.halfW + 8 && Math.abs(ly - p.y) < 18 * labelScale);
+    // Section 2 (REQUIRED): Guaranteed readable board text >= 14px at 1366x768, scaled up to 15.5px at 1920x1080!
+    // Text is supersampled at 32px (default resolution=1, NEVER setResolution(2) which doubles display size in Phaser WebGL)
+    // and scaled by targetScreenPx / (32 * effZoom) so rendered screen size & collision bounds match to the exact pixel!
+    const showBoardLabels = this.viewMode === 'table';
+    const targetScreenPx = vw >= 1600 ? 15.5 : 14.5;
+    const baseFontPx = 32;
+    const labelScale = Math.max(14, targetScreenPx) / (baseFontPx * effZoom);
+    const actualScreenFontPx = baseFontPx * labelScale * effZoom;
+
+    const placedScreenBoxes: Array<{ sx: number; sy: number; halfW: number; halfH: number }> = [];
+    const addLabel = (
+      x: number,
+      y: number,
+      text: string,
+      opts: { color: string; fontFamily?: string; fontStyle?: string; plateBg?: string; extraScale?: number }
+    ) => {
+      if (!showBoardLabels) return;
+      const scale = labelScale * (opts.extraScale ?? 1);
+      const screenFontPx = baseFontPx * scale * effZoom;
+      const lbl = this.add
+        .text(x, y, text, {
+          fontFamily: opts.fontFamily ?? 'Inter, system-ui, sans-serif',
+          fontSize: `${baseFontPx}px`,
+          fontStyle: opts.fontStyle ?? 'bold',
+          align: 'center',
+          color: opts.color,
+          backgroundColor: opts.plateBg ?? 'rgba(8, 10, 14, 0.78)',
+          padding: { left: 14, right: 14, top: 6, bottom: 6 }
+        })
+        .setOrigin(0.5)
+        .setScale(scale);
+
+      const halfWScreen = (lbl.displayWidth * effZoom) / 2;
+      const halfHScreen = (lbl.displayHeight * effZoom) / 2;
+      const toScreenX = (wx: number) => (cam ? (wx - cam.worldView.x) * effZoom : wx);
+      const toScreenY = (wy: number) => (cam ? (wy - cam.worldView.y) * effZoom : wy);
+
+      let wy = y;
+      let sy = toScreenY(wy);
+      const sx = toScreenX(x);
+      const lineStepWorld = (halfHScreen * 2 + 7) / effZoom;
+
+      // Exact screen-space collision avoidance: shift overlapping lower label up by one full line until clear!
+      for (let i = 0; i < 16; i++) {
+        const hit = placedScreenBoxes.some(
+          (p) =>
+            Math.abs(sx - p.sx) < halfWScreen + p.halfW + 8 &&
+            Math.abs(sy - p.sy) < halfHScreen + p.halfH + 5
+        );
         if (!hit) break;
-        ly -= 19 * labelScale;
+        wy -= lineStepWorld;
+        sy = toScreenY(wy);
       }
-      placedLabels.push({ x, y: ly, halfW });
-      this.labelLayer.add(this.add.text(x, ly, text, style).setOrigin(0.5).setScale(labelScale));
+
+      lbl.setPosition(x, wy);
+      lbl.setAngle(0); // Always upright at every 360-degree angle!
+      this.labelLayer.add(lbl);
+      placedScreenBoxes.push({ sx, sy, halfW: halfWScreen, halfH: halfHScreen });
+      this.lastBoardLabelMetrics.push({
+        text,
+        screenFontPx: Math.round(screenFontPx * 100) / 100,
+        screenX: Math.round(sx),
+        screenY: Math.round(sy),
+        halfW: Math.round(halfWScreen),
+        halfH: Math.round(halfHScreen)
+      });
     };
 
-    // Campfire sprite on Camp tile + Section 4 structure name badges visible at start!
+    const isHoveredOrSelected = (c: Coord): boolean =>
+      Boolean(
+        (this.hoveredCoord && this.hoveredCoord.x === c.x && this.hoveredCoord.y === c.y) ||
+          (this.selectedCoord && this.selectedCoord.x === c.x && this.selectedCoord.y === c.y)
+      );
+
+    // Campfire sprite on Camp tile
     const campTile = state.tiles[coordKey(state.campPosition)];
     if (campTile?.revealed) {
       const campIso = this.project(campTile.x, campTile.y, campTile.height);
@@ -3403,113 +3852,100 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (fireSpr) fireSpr.setDepth(Math.round(campIso.y + 1950));
     }
 
+    // Section 2: Structure names ALWAYS show when the structure is visible
     const structTags: Array<{ coord: Coord; label: string; color: string }> = [
-      { coord: state.campPosition, label: 'Camp', color: '#f3d285' },
-      { coord: state.marketPosition, label: 'Market', color: '#f7d574' },
-      { coord: state.healingSpringPosition, label: 'Healing Spring', color: '#7ef7dc' },
-      { coord: state.petDenPosition, label: 'Pet Den', color: '#ffbe6b' },
-      { coord: state.watchtowerPosition, label: 'Watchtower', color: '#b4d8ff' }
+      { coord: state.campPosition, label: 'Camp', color: '#f5d88a' },
+      { coord: state.marketPosition, label: 'Market', color: '#f8da7c' },
+      { coord: state.healingSpringPosition, label: 'Healing Spring', color: '#88fce2' },
+      { coord: state.petDenPosition, label: 'Pet Den', color: '#ffc474' },
+      { coord: state.watchtowerPosition, label: 'Watchtower', color: '#c4e2ff' }
     ];
     for (const st of structTags) {
       const tile = state.tiles[coordKey(st.coord)];
       if (!tile?.revealed) continue;
       const iso = this.project(tile.x, tile.y, tile.height);
-      addLabel(iso.x, iso.y + 20, st.label, {
+      addLabel(iso.x, iso.y + 24, st.label, {
         fontFamily: 'Cinzel, Georgia, serif',
-        fontSize: '9.5px',
         fontStyle: 'bold',
-        color: st.color,
-        backgroundColor: 'rgba(12, 15, 24, 0.86)',
-        padding: { left: 4, right: 4, top: 1, bottom: 1 }
+        color: st.color
       });
     }
 
-    // Stage 4 (Section 6): Revealed map feature labels
+    // Section 2: Tile labels for threats, relics, traps & secondary features show ONLY on hover or selection!
     for (const tile of Object.values(state.tiles)) {
-      if (!tile.revealed || !tile.feature) continue;
+      if (!tile.revealed || !isHoveredOrSelected(tile)) continue;
       let featLabel = '';
-      let featColor = '#efe2c0';
+      let featColor = '#f4ebd4';
       if (tile.feature === 'monster_nest' && state.monsterNest) {
         featLabel = state.monsterNest.destroyed
           ? 'Nest (Cleared)'
           : `Monster Nest ${state.monsterNest.health}/${state.monsterNest.maxHealth}`;
-        featColor = state.monsterNest.destroyed ? '#8e8a86' : '#ff8c76';
+        featColor = state.monsterNest.destroyed ? '#b4b0aa' : '#ff9c88';
       } else if (tile.feature === 'altar') {
         featLabel = tile.featureUsed ? 'Altar (Used)' : 'Altar (2 Arcs)';
-        featColor = tile.featureUsed ? '#8e8a86' : '#e6a8ff';
+        featColor = tile.featureUsed ? '#b4b0aa' : '#ebc0ff';
       } else if (tile.feature === 'well') {
         featLabel = tile.featureUsed ? 'Well (Used)' : 'Well (Full HP)';
-        featColor = tile.featureUsed ? '#8e8a86' : '#74f0e4';
+        featColor = tile.featureUsed ? '#b4b0aa' : '#8cf6ec';
       } else if (tile.feature === 'pressure_plate') {
         featLabel = tile.featureUsed ? 'Plate (Used)' : 'Pressure Plate';
-        featColor = '#f5d27a';
+        featColor = '#fae08e';
       } else if (tile.feature === 'collapsing_bridge') {
         featLabel = 'Collapsing Bridge';
-        featColor = '#f2c166';
+        featColor = '#f8cf7a';
       } else if (tile.feature === 'spore_field') {
         featLabel = 'Spore Field (+1 Rng)';
-        featColor = '#c6f56b';
+        featColor = '#d2fa82';
       } else if (tile.feature === 'camp_outpost') {
         featLabel = 'Camp Outpost (+2 HP)';
-        featColor = '#ffb96b';
+        featColor = '#ffc682';
+      } else if (tile.feature === 'relic_site') {
+        featLabel = 'Relic Site';
+        featColor = '#f5d47a';
+      } else if (tile.cracked) {
+        featLabel = 'Cracked Ground (2 Spd)';
+        featColor = '#ffb28a';
       }
       if (featLabel) {
         const iso = this.project(tile.x, tile.y, tile.height);
-        addLabel(iso.x, iso.y + 18, featLabel, {
-          fontFamily: 'Inter, sans-serif',
-          fontSize: '9px',
-          fontStyle: 'bold',
-          color: featColor,
-          backgroundColor: 'rgba(12, 15, 24, 0.88)',
-          padding: { left: 4, right: 4, top: 1, bottom: 1 }
-        });
+        addLabel(iso.x, iso.y + 22, featLabel, { color: featColor });
       }
     }
 
-    // Stage 4 (Section 2): Telegraphed Beast strike damage label on the red tile!
+    // Telegraphed Boss / Beast strike label on the red target tile
     if (state.beast.telegraphedTarget) {
       const tt = state.tiles[coordKey(state.beast.telegraphedTarget)];
       const iso = this.project(state.beast.telegraphedTarget.x, state.beast.telegraphedTarget.y, tt?.height ?? 0);
-      addLabel(iso.x, iso.y - 8, `BEAST STRIKE -${state.beast.telegraphedDamage}`, {
-        fontFamily: 'Inter, sans-serif',
-        fontSize: '10.5px',
-        fontStyle: 'bold',
+      addLabel(iso.x, iso.y - 10, `BEAST STRIKE -${state.beast.telegraphedDamage}`, {
         color: '#ffffff',
-        backgroundColor: 'rgba(186, 28, 22, 0.94)',
-        padding: { left: 6, right: 6, top: 2, bottom: 2 }
+        plateBg: 'rgba(154, 22, 18, 0.88)'
       });
     }
     for (const pc of state.beast.telegraphedPhaseCoords ?? []) {
+      if (!isHoveredOrSelected(pc)) continue;
       const pt = state.tiles[coordKey(pc)];
       const iso = this.project(pc.x, pc.y, pt?.height ?? 0);
-      addLabel(iso.x, iso.y - 6, 'CRACK NEXT ROUND', {
-        fontFamily: 'Inter, sans-serif',
-        fontSize: '9.5px',
-        fontStyle: 'bold',
-        color: '#ffe0c4',
-        backgroundColor: 'rgba(168, 34, 24, 0.92)',
-        padding: { left: 5, right: 5, top: 1, bottom: 1 }
+      addLabel(iso.x, iso.y - 8, 'CRACK NEXT ROUND', {
+        color: '#ffe4cc',
+        plateBg: 'rgba(140, 28, 20, 0.85)'
       });
     }
 
-    // Stage 4 (Section 4): Gamble badge shown ONLY when adjacent to an explorer
+    // Gamble badge shown on hover/selection when adjacent
     if (active && !active.knockedOut) {
       for (const tile of Object.values(state.tiles)) {
-        if (!tile.entered && tile.gambleId && manhattanDistance(tile, active.position) === 1) {
+        if (!tile.entered && tile.gambleId && manhattanDistance(tile, active.position) === 1 && isHoveredOrSelected(tile)) {
           const iso = this.project(tile.x, tile.y, tile.revealed ? tile.height : 0);
-          addLabel(iso.x, iso.y - 4, 'GAMBLE ?', {
+          addLabel(iso.x, iso.y - 6, 'GAMBLE ?', {
             fontFamily: 'Cinzel, Georgia, serif',
-            fontSize: '10px',
-            fontStyle: 'bold',
             color: '#ffe999',
-            backgroundColor: 'rgba(72, 26, 18, 0.94)',
-            padding: { left: 5, right: 5, top: 2, bottom: 2 }
+            plateBg: 'rgba(64, 22, 16, 0.86)'
           });
         }
       }
     }
 
-    // Monsters (original biome monster sprites + intent label showing "moves N, hits Target (D)")
+    // Monsters / Bosses (always show Name + HP + intent while on board!)
     const isTargeting = this.mode.kind === 'basic_strike' || this.mode.kind === 'card';
     const intentMap = new Map(
       (this.content ? getMonsterIntents(state, this.content) : []).map((i) => [i.monsterId, i])
@@ -3529,7 +3965,6 @@ export class IsometricBoardScene extends Phaser.Scene {
         this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 38, 18);
       }
 
-      // Neutral foot shadow
       this.tokenGfx.fillStyle(0x05060c, 0.54);
       this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 34, 15);
 
@@ -3538,23 +3973,14 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (spr) spr.clearTint();
 
       const intent = intentMap.get(m.id);
-      const intentSub = intent
-        ? intent.targetExplorerName
-          ? `moves ${intent.moves}, hits ${intent.targetExplorerName} (${intent.damage})`
-          : `moves ${intent.moves}, hits ${intent.damage}`
-        : `moves 1, hits ${m.attack}`;
-
-      addLabel(iso.x, iso.y - 66, `${m.name} HP ${m.health}/${m.maxHealth}\n${intentSub}`, {
-        fontFamily: 'Inter, sans-serif',
-        fontSize: '10px',
-        align: 'center',
-        color: '#ffd9d4',
-        backgroundColor: 'rgba(20, 10, 14, 0.90)',
-        padding: { left: 5, right: 5, top: 2, bottom: 2 }
+      const intentSub = intent ? `moves ${intent.moves}, hits ${intent.damage}` : `moves 1, hits ${m.attack}`;
+      addLabel(iso.x, iso.y - 56, `${m.name}  HP ${m.health}/${m.maxHealth}\n${intentSub}`, {
+        color: '#ffe0db',
+        plateBg: 'rgba(14, 8, 10, 0.80)'
       });
     }
 
-    // Awakened Beast (original boss_titan sprite + crisp health bar)
+    // Awakened Beast (always shows Name & HP label!)
     if (state.beast.awakened && state.beast.health > 0) {
       const tile = state.tiles[coordKey(state.beast.position)];
       const iso = this.project(state.beast.position.x, state.beast.position.y, tile?.revealed ? tile.height : 0);
@@ -3565,7 +3991,6 @@ export class IsometricBoardScene extends Phaser.Scene {
 
       upsertSprite('boss_titan', 'boss_titan', iso.x, iso.y + 5, 96, 0.9);
 
-      // Beast health bar directly under name label
       const barW = 84;
       const barH = 6;
       const bx = iso.x - barW / 2;
@@ -3578,17 +4003,20 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.tokenGfx.lineStyle(1, 0xe6b95c, 0.85);
       this.tokenGfx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
 
-      addLabel(iso.x, iso.y - 104, `${state.beast.name} HP ${state.beast.health}/${state.beast.maxHealth}`, {
-        fontFamily: 'Cinzel, Georgia, serif',
-        fontSize: '11.5px',
-        fontStyle: 'bold',
-        color: '#f5d27b',
-        backgroundColor: 'rgba(26, 10, 14, 0.92)',
-        padding: { left: 6, right: 6, top: 2, bottom: 2 }
-      });
+      addLabel(
+        iso.x,
+        iso.y - 110,
+        `${state.beast.name}  HP ${state.beast.health}/${state.beast.maxHealth}, moves ${this.content?.beast.moveSteps ?? 1}, hits ${state.beast.attack}`,
+        {
+          fontFamily: 'Cinzel, Georgia, serif',
+          fontStyle: 'bold',
+          color: '#f8da82',
+          plateBg: 'rgba(18, 8, 10, 0.82)'
+        }
+      );
     }
 
-    // Phase 4.1: Companion Pet rendered on the map following its explorer
+    // Companion Pet
     if (state.pet) {
       const pet = state.pet;
       const petTile = state.tiles[coordKey(pet.position)];
@@ -3599,7 +4027,6 @@ export class IsometricBoardScene extends Phaser.Scene {
       const px = iso.x + (sameAsOwner ? 24 : 0);
       const py = iso.y + (sameAsOwner ? 8 : 2);
 
-      // Warm golden-amber companion aura & shadow
       if (!pet.knockedOut) {
         this.tokenGfx.fillStyle(0xf2a649, 0.24);
         this.tokenGfx.fillEllipse(px, py + 3, 34, 16);
@@ -3607,36 +4034,27 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.tokenGfx.fillStyle(0x05060c, 0.5);
       this.tokenGfx.fillEllipse(px, py + 4, 22, 10);
 
-      // Stylized Ember Pup silhouette (body, ears, glowing amber eyes & tail flame)
       const bodyColor = pet.knockedOut ? 0x5c5752 : 0xc47335;
       const trimColor = pet.knockedOut ? 0x8a847d : 0xffd17a;
       this.tokenGfx.fillStyle(bodyColor, pet.knockedOut ? 0.65 : 1);
       this.tokenGfx.fillEllipse(px, py - 8, 20, 13);
       this.tokenGfx.fillCircle(px + 6, py - 15, 7);
-      // Pointed ears
       this.tokenGfx.fillTriangle(px + 2, py - 20, px + 5, py - 27, px + 8, py - 20);
       this.tokenGfx.fillTriangle(px + 7, py - 20, px + 10, py - 26, px + 12, py - 19);
-      // Glowing ember tail plume
       this.tokenGfx.fillStyle(trimColor, pet.knockedOut ? 0.45 : 0.95);
       this.tokenGfx.fillCircle(px - 10, py - 12, 4.5);
-      // Bright eyes
       this.tokenGfx.fillStyle(0xfff5cc, pet.knockedOut ? 0.35 : 1);
       this.tokenGfx.fillCircle(px + 8, py - 16, 1.4);
 
       const petLabel = pet.knockedOut
         ? `${pet.name} (KO)`
         : `${pet.name} ${pet.health}/${pet.maxHealth}${pet.secondAbilityUnlocked ? ' ★' : ''}`;
-      addLabel(px, py - 36, petLabel, {
-        fontFamily: 'Inter, sans-serif',
-        fontSize: '10px',
-        fontStyle: 'bold',
-        color: pet.knockedOut ? '#b8ae9b' : '#ffe394',
-        backgroundColor: 'rgba(24, 15, 10, 0.90)',
-        padding: { left: 5, right: 5, top: 2, bottom: 2 }
+      addLabel(px, py - 42, petLabel, {
+        color: pet.knockedOut ? '#c2b9a8' : '#ffe69e'
       });
     }
 
-    // Explorers (EXACT pre-change character PNG sprites untouched + original per-character soft ground glows!)
+    // Explorers (always show Name + HP label >= 14px!)
     const buckets = new Map<string, typeof state.explorers>();
     for (const exp of state.explorers) {
       const k = coordKey(exp.position);
@@ -3658,7 +4076,6 @@ export class IsometricBoardScene extends Phaser.Scene {
       const isAct = active?.id === exp.id && state.status === 'active';
       const accent = hexToInt(exp.accentColor);
 
-      // Soft multi-layered radial ground light pool in the character's original accent color (NO sharp rings!)
       if (!exp.knockedOut) {
         const layers = isAct
           ? [
@@ -3680,11 +4097,9 @@ export class IsometricBoardScene extends Phaser.Scene {
         }
       }
 
-      // Single soft neutral shadow under feet
       this.tokenGfx.fillStyle(0x05060c, 0.54);
       this.tokenGfx.fillEllipse(x, y + 5, 32, 14);
 
-      // Render exact pre-change explorer PNG sprite untouched (never recolored or redrawn!)
       const texKey = `char_${exp.spriteId}`;
       const spr = upsertSprite(`exp_${exp.id}`, texKey, x, y + 5, 68, 0.92);
       if (spr) {
@@ -3696,25 +4111,17 @@ export class IsometricBoardScene extends Phaser.Scene {
         }
       }
 
-      // Clean non-overlapping nameplate above head + Stage 4 Stance token badge!
-      if (group.length <= 2 || isAct) {
-        const stanceDef = this.content?.stances.get(exp.stance);
-        const stanceTag = !exp.knockedOut && stanceDef ? ` [${stanceDef.badge}]` : '';
-        const label = exp.knockedOut
-          ? `${exp.name} (Knocked Out)`
-          : `${exp.name} HP ${exp.health}/${exp.maxHealth}${stanceTag}`;
-        addLabel(x, y - 68, label, {
-          fontFamily: 'Inter, sans-serif',
-          fontSize: '11px',
-          fontStyle: isAct ? 'bold' : 'normal',
-          color: isAct ? '#f5d27b' : '#ebe4d4',
-          backgroundColor: 'rgba(14, 17, 24, 0.90)',
-          padding: { left: 6, right: 6, top: 2, bottom: 2 }
-        });
-      }
+      const stanceDef = this.content?.stances.get(exp.stance);
+      const stanceTag = !exp.knockedOut && stanceDef ? ` [${stanceDef.badge}]` : '';
+      const label = exp.knockedOut
+        ? `${exp.name} (KO)`
+        : `${exp.name}  HP ${exp.health}/${exp.maxHealth}${stanceTag}`;
+      addLabel(x, y - 74, label, {
+        color: isAct ? '#ffe08a' : '#f4eee2',
+        fontStyle: 'bold'
+      });
     }
 
-    // Remove stale sprites
     for (const [id, spr] of this.entitySprites.entries()) {
       if (!usedSpriteIds.has(id)) {
         spr.destroy();
@@ -3742,7 +4149,10 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   private handleHover(pointer: Phaser.Input.Pointer): void {
-    if (!this.state || !this.content) return;
+    if (!this.state || !this.content || this.viewMode !== 'table') {
+      this.callbacks.onHover(null);
+      return;
+    }
     const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
     const tile = this.pickTileAt(wp.x, wp.y);
 
@@ -3750,6 +4160,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (this.hoveredCoord) {
         this.hoveredCoord = null;
         this.redrawHighlights();
+        this.redrawTokensAndLabels();
       }
       this.callbacks.onHover(null);
       return;
@@ -3758,6 +4169,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     if (!this.hoveredCoord || this.hoveredCoord.x !== tile.x || this.hoveredCoord.y !== tile.y) {
       this.hoveredCoord = { x: tile.x, y: tile.y };
       this.redrawHighlights();
+      this.redrawTokensAndLabels();
     }
 
     const lines: string[] = [];
@@ -3878,19 +4290,21 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   private handleClick(pointer: Phaser.Input.Pointer): void {
-    if (!this.state || !this.content) return;
+    if (!this.state || !this.content || this.viewMode !== 'table') return;
     const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
     const tile = this.pickTileAt(wp.x, wp.y);
     if (!tile) {
       this.selectedCoord = null;
       this.callbacks.onSelectTile(null);
       this.redrawHighlights();
+      this.redrawTokensAndLabels();
       return;
     }
 
     this.selectedCoord = { x: tile.x, y: tile.y };
     this.callbacks.onSelectTile(this.selectedCoord);
     this.redrawHighlights();
+    this.redrawTokensAndLabels();
 
     if (this.mode.kind === 'basic_strike' || this.mode.kind === 'card') {
       const cardDef = this.mode.kind === 'card' ? this.content.cards.get(this.mode.cardId) : undefined;
