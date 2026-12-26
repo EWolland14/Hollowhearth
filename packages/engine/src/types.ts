@@ -465,7 +465,10 @@ export interface BossDef {
   maxHealth: number;
   attack: number;
   moveSteps: number;
+  attackRange: number;
+  roarRange?: number;
   mechanic: BossMechanicId;
+  mechanicSummary: string;
   slowAmount?: number;
   reappearRadius?: number;
   lavaDurationRounds?: number;
@@ -496,6 +499,7 @@ export interface BossesConfig {
   wakeRadius: number;
   lairMinDistanceFromEntrance: number;
   bossArcDrop: number;
+  marketStockSize: number;
   scouting: ScoutingConfig;
   chapters: readonly ChapterConfigDef[];
   bosses: ReadonlyMap<string, BossDef>;
@@ -679,7 +683,11 @@ export interface BeastState {
   maxHealth: number;
   attack: number;
   moveSteps?: number;
+  attackRange?: number;
+  roarRange?: number;
   mechanic?: BossMechanicId;
+  mechanicSummary?: string;
+  lastMovePath?: Coord[];
   awakened: boolean;
   awakenedOnRound: number | null;
   hiddenByShadow?: boolean;

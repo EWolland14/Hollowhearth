@@ -551,6 +551,8 @@ class HollowhearthApp {
   private hudOverlay: HTMLElement;
   private boardScene: IsometricBoardScene;
   private hoverEl: HTMLElement | null = null;
+  private hoverDelayTimer: number | null = null;
+  private lastHoverKey: string | null = null;
   private toastEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
 
@@ -625,9 +627,17 @@ class HollowhearthApp {
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (ev.key === 'Escape' && this.mode.kind !== 'move') {
         this.cancelSelection();
-      } else if (this.screen === 'game' && this.viewPhase === 'table_preview' && (ev.key === 'q' || ev.key === 'Q')) {
+      } else if (
+        this.screen === 'game' &&
+        (this.viewPhase === 'table_preview' || this.viewPhase === 'transition_to_table' || this.viewPhase === 'table') &&
+        (ev.key === 'q' || ev.key === 'Q')
+      ) {
         this.boardScene.setHeldRotateKey('q', true);
-      } else if (this.screen === 'game' && this.viewPhase === 'table_preview' && (ev.key === 'e' || ev.key === 'E')) {
+      } else if (
+        this.screen === 'game' &&
+        (this.viewPhase === 'table_preview' || this.viewPhase === 'transition_to_table' || this.viewPhase === 'table') &&
+        (ev.key === 'e' || ev.key === 'E')
+      ) {
         this.boardScene.setHeldRotateKey('e', true);
       } else if (this.screen === 'game' && this.viewPhase !== 'room' && (ev.key === '+' || ev.key === '=')) {
         this.boardScene.setUserZoom(this.boardScene.getUserZoom() + 0.2);
@@ -715,6 +725,7 @@ class HollowhearthApp {
         }
         return res;
       },
+      hoverCoordForTest: (coord: Coord | null) => this.boardScene.setHoveredCoordForTest(coord),
       revealAllTilesForTest: () => {
         for (const t of Object.values(this.state.tiles)) {
           t.revealed = true;
@@ -1001,21 +1012,20 @@ class HollowhearthApp {
     })();
   }
 
-  /** Strict One-Way Lock-In Gate: book MUST be closed before locking in; once locked in, Preview, Back & rotation disable until round ends! */
+  /** Strict One-Way Lock-In Gate: book MUST be closed before locking in; rotation works from transition start through end of round! */
   private checkAndTriggerTableTransition(): void {
     if (this.viewPhase !== 'room') return;
     if (!this.prepLockedIn || this.bookOpen) {
       this.renderGameHud();
       return;
     }
-    this.boardScene.setRotationAllowed(false);
-    this.boardScene.setAngleDeg(0);
+    this.boardScene.setRotationAllowed(true);
     this.viewPhase = 'transition_to_table';
     this.hudFadeIn = false;
     this.renderGameHud();
     this.boardScene.transitionToTableView(
       () => {
-        this.boardScene.setRotationAllowed(false);
+        this.boardScene.setRotationAllowed(true);
         this.viewPhase = 'table';
         this.hudFadeIn = true;
         this.renderGameHud();
@@ -1434,24 +1444,71 @@ class HollowhearthApp {
   }
 
   private renderHoverTip(payload: HoverPayload | null): void {
-    if (!payload || this.screen !== 'game' || this.state.status !== 'active') {
+    if (!payload || this.screen !== 'game' || this.state.status !== 'active' || this.viewPhase !== 'table') {
+      if (this.hoverDelayTimer) {
+        window.clearTimeout(this.hoverDelayTimer);
+        this.hoverDelayTimer = null;
+      }
+      this.lastHoverKey = null;
       if (this.hoverEl) this.hoverEl.style.display = 'none';
       return;
     }
-    if (!this.hoverEl) {
-      this.hoverEl = document.createElement('div');
-      this.hoverEl.className = 'board-tooltip';
-      document.body.appendChild(this.hoverEl);
+
+    const applyTooltip = (p: HoverPayload) => {
+      if (!this.hoverEl) {
+        this.hoverEl = document.createElement('div');
+        this.hoverEl.className = 'board-tooltip';
+        document.body.appendChild(this.hoverEl);
+      }
+      this.hoverEl.innerHTML = `
+        <div class="board-tooltip-title">${escapeHtml(p.title)}</div>
+        ${p.lines.map((l) => `<div class="board-tooltip-line">${escapeHtml(l)}</div>`).join('')}
+      `;
+      this.hoverEl.style.display = 'block';
+      const tipW = this.hoverEl.offsetWidth || 280;
+      const tipH = this.hoverEl.offsetHeight || 72;
+
+      let left = Math.min(window.innerWidth - tipW - 14, p.clientX + 18);
+      let top = Math.max(12, Math.min(window.innerHeight - tipH - 12, p.clientY - 14));
+
+      // Phase 3B (Section 3): Tooltip must NEVER cover Move, Rest, End Turn, or Scout action buttons!
+      const actEl = this.hudOverlay.querySelector('.action-buttons');
+      if (actEl) {
+        const ar = actEl.getBoundingClientRect();
+        const pad = 12;
+        const overlapsX = left < ar.right + pad && left + tipW > ar.left - pad;
+        const overlapsY = top < ar.bottom + pad && top + tipH > ar.top - pad;
+        if (overlapsX && overlapsY) {
+          // Move tooltip cleanly above the action buttons (or to the left if near top)
+          const aboveTop = ar.top - tipH - pad;
+          if (aboveTop >= 12) {
+            top = aboveTop;
+          } else {
+            left = Math.max(12, ar.left - tipW - pad);
+          }
+        }
+      }
+
+      this.hoverEl.style.left = `${Math.round(left)}px`;
+      this.hoverEl.style.top = `${Math.round(top)}px`;
+    };
+
+    const nextKey = `${payload.title}::${payload.lines.join('|')}`;
+    const alreadyVisible = Boolean(this.hoverEl && this.hoverEl.style.display === 'block');
+    if (alreadyVisible && this.lastHoverKey === nextKey) {
+      applyTooltip(payload);
+      return;
     }
-    this.hoverEl.innerHTML = `
-      <div class="board-tooltip-title">${escapeHtml(payload.title)}</div>
-      ${payload.lines.map((l) => `<div class="board-tooltip-line">${escapeHtml(l)}</div>`).join('')}
-    `;
-    const left = Math.min(window.innerWidth - 285, payload.clientX + 18);
-    const top = Math.max(12, Math.min(window.innerHeight - 160, payload.clientY - 14));
-    this.hoverEl.style.left = `${left}px`;
-    this.hoverEl.style.top = `${top}px`;
-    this.hoverEl.style.display = 'block';
+
+    this.lastHoverKey = nextKey;
+    if (this.hoverDelayTimer) window.clearTimeout(this.hoverDelayTimer);
+    // Phase 3B (Section 3): Tooltips appear after a short 0.3s delay and disappear immediately when mouse leaves!
+    this.hoverDelayTimer = window.setTimeout(() => {
+      this.hoverDelayTimer = null;
+      if (this.lastHoverKey === nextKey) {
+        applyTooltip(payload);
+      }
+    }, 300);
   }
 
   private isMyTurn(): boolean {
@@ -1551,7 +1608,7 @@ class HollowhearthApp {
       this.state = res.state;
       const movedExp = getActiveExplorer(this.state);
       const stoodTile = this.state.tiles[coordKey(movedExp.position)];
-      if (stoodTile?.feature === 'market') this.marketOpen = true;
+      if (!this.state.chapterMode && stoodTile?.feature === 'market') this.marketOpen = true;
       if (stoodTile?.feature === 'healing_spring') this.springOpen = true;
       if (stoodTile?.feature === 'pet_den') this.petDenOpen = true;
       if (stoodTile?.feature === 'watchtower') this.watchtowerOpen = true;
@@ -1764,7 +1821,7 @@ class HollowhearthApp {
       // Phase 1.3: Show clear rejection toast on unreachable move click
       if (coord.x !== active.position.x || coord.y !== active.position.y) {
         const clickedTile = this.state.tiles[coordKey(coord)];
-        if (clickedTile?.feature === 'market' && coord.x === active.position.x && coord.y === active.position.y) {
+        if (!this.state.chapterMode && clickedTile?.feature === 'market' && coord.x === active.position.x && coord.y === active.position.y) {
           this.marketOpen = true;
           this.renderGameHud();
           return;
@@ -2640,7 +2697,7 @@ class HollowhearthApp {
             </div>
           </div>
           <div class="action-buttons">
-            ${onMarket ? `<button type="button" class="action-btn market-btn" id="btn-open-market">MARKET</button>` : ''}
+            ${!this.state.chapterMode && onMarket ? `<button type="button" class="action-btn market-btn" id="btn-open-market">MARKET</button>` : ''}
             ${onSpring ? `<button type="button" class="action-btn shrine-btn" id="btn-open-spring">SPRING</button>` : ''}
             ${onPetDen ? `<button type="button" class="action-btn market-btn" id="btn-open-pet-den">PET DEN</button>` : ''}
             ${onWatchtower ? `<button type="button" class="action-btn shrine-btn" id="btn-open-watchtower">WATCHTOWER</button>` : ''}
@@ -3541,6 +3598,7 @@ class HollowhearthApp {
         ${beastBannerHtml}
         ${pauseBannerHtml}
       </div>
+      ${rotateButtonsHtml}
       <div class="${this.hudFadeIn ? 'hud-fade-in' : ''}">${bottomHudHtml}</div>
       ${marketPanelHtml}
       ${springModalHtml}

@@ -958,7 +958,13 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
         maxHealth: assertInt(b, 'maxHealth', ctx, 1),
         attack: assertInt(b, 'attack', ctx, 1),
         moveSteps: assertInt(b, 'moveSteps', ctx, 0),
+        attackRange: typeof b.attackRange === 'number' ? assertInt(b, 'attackRange', ctx, 1) : 1,
+        roarRange: b.roarRange !== undefined ? assertInt(b, 'roarRange', ctx, 1) : undefined,
         mechanic: mechanic as import('./types.js').BossMechanicId,
+        mechanicSummary:
+          typeof b.mechanicSummary === 'string' && b.mechanicSummary.trim().length > 0
+            ? b.mechanicSummary.trim()
+            : 'Guards its lair.',
         slowAmount: b.slowAmount !== undefined ? assertInt(b, 'slowAmount', ctx, 1) : undefined,
         reappearRadius: b.reappearRadius !== undefined ? assertInt(b, 'reappearRadius', ctx, 1) : undefined,
         lavaDurationRounds: b.lavaDurationRounds !== undefined ? assertInt(b, 'lavaDurationRounds', ctx, 1) : undefined,
@@ -999,6 +1005,10 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     wakeRadius: rawBosses ? assertInt(rawBosses, 'wakeRadius', 'bosses.json', 1) : 3,
     lairMinDistanceFromEntrance: rawBosses ? assertInt(rawBosses, 'lairMinDistanceFromEntrance', 'bosses.json', 2) : 4,
     bossArcDrop: rawBosses ? assertInt(rawBosses, 'bossArcDrop', 'bosses.json', 0) : 0,
+    marketStockSize:
+      rawBosses && typeof rawBosses.marketStockSize === 'number'
+        ? assertInt(rawBosses, 'marketStockSize', 'bosses.json', 1)
+        : 2,
     scouting: {
       arcCostPerTile: rawScouting ? assertInt(rawScouting, 'arcCostPerTile', 'bosses.json.scouting', 1) : 1,
       maxTilesPerChapter: rawScouting ? assertInt(rawScouting, 'maxTilesPerChapter', 'bosses.json.scouting', 1) : 6

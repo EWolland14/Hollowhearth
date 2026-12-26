@@ -319,7 +319,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (!this.cameras?.main) return;
       const isRight = pointer.button === 2 || pointer.rightButtonDown();
       if (isRight) {
-        if (!this.rotationAllowed || this.viewMode !== 'table') {
+        if (!this.rotationAllowed || (this.viewMode !== 'table' && this.viewMode !== 'transition_to_table')) {
           return;
         }
         this.isRightRotating = true;
@@ -973,6 +973,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
     this.transitionCamPose = null;
     this.viewMode = mode;
+    this.rotationAllowed = mode === 'table';
     this.roomVisibility = mode === 'room' ? 1 : 0;
     this.roomTiltDeg = 0;
     this.userZoom = 1.0;
@@ -4137,6 +4138,62 @@ export class IsometricBoardScene extends Phaser.Scene {
       drawHighlight(pc, 0xff4c38, 0.96, 3.2, 0.34);
     }
 
+    // Phase 3B (Section 4): Boss move path shows as a faint line when the boss moves!
+    if (
+      state.beast.awakened &&
+      !state.beast.hiddenByShadow &&
+      state.beast.health > 0 &&
+      state.beast.lastMovePath &&
+      state.beast.lastMovePath.length >= 2
+    ) {
+      const pts = state.beast.lastMovePath.map((c) => {
+        const t = state.tiles[coordKey(c)];
+        return this.project(c.x, c.y, t?.revealed ? t.height : 0);
+      });
+      this.highlightGfx.lineStyle(2.8, 0xf28b52, 0.56);
+      this.highlightGfx.beginPath();
+      this.highlightGfx.moveTo(pts[0].x, pts[0].y + 2);
+      for (let i = 1; i < pts.length; i++) {
+        this.highlightGfx.lineTo(pts[i].x, pts[i].y + 2);
+      }
+      this.highlightGfx.strokePath();
+      const prev = pts[pts.length - 2];
+      const tip = pts[pts.length - 1];
+      const ang = Math.atan2(tip.y - prev.y, tip.x - prev.x);
+      this.highlightGfx.fillStyle(0xf28b52, 0.68);
+      this.highlightGfx.beginPath();
+      this.highlightGfx.moveTo(tip.x, tip.y + 2);
+      this.highlightGfx.lineTo(tip.x - 10 * Math.cos(ang - Math.PI / 6), tip.y + 2 - 10 * Math.sin(ang - Math.PI / 6));
+      this.highlightGfx.lineTo(tip.x - 10 * Math.cos(ang + Math.PI / 6), tip.y + 2 - 10 * Math.sin(ang + Math.PI / 6));
+      this.highlightGfx.closePath();
+      this.highlightGfx.fillPath();
+    }
+
+    // Phase 3B (Section 4): Boss's attack range shows as a faint outline on reachable tiles when hovering the boss!
+    if (
+      state.beast.awakened &&
+      !state.beast.hiddenByShadow &&
+      state.beast.health > 0 &&
+      this.hoveredCoord &&
+      this.hoveredCoord.x === state.beast.position.x &&
+      this.hoveredCoord.y === state.beast.position.y
+    ) {
+      const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
+      const bossRange = state.beast.attackRange ?? bossDef?.attackRange ?? 1;
+      const roarRange =
+        state.beast.mechanic === 'hollow_beast_phases' && state.beast.health <= (bossDef?.roarThreshold ?? 20)
+          ? (state.beast.roarRange ?? bossDef?.roarRange ?? 3)
+          : 0;
+      for (const tile of Object.values(state.tiles)) {
+        const d = manhattanDistance(tile, state.beast.position);
+        if (d >= 1 && d <= bossRange) {
+          drawHighlight(tile, 0xe04826, 0.86, 2.6, 0.16);
+        } else if (roarRange > bossRange && d > bossRange && d <= roarRange) {
+          drawHighlight(tile, 0xe6b95c, 0.56, 1.8, 0.08);
+        }
+      }
+    }
+
     // Stage 4 (Section 4): Gamble tile mark — visible ONLY when adjacent to an explorer!
     if (active && !active.knockedOut) {
       for (const tile of Object.values(state.tiles)) {
@@ -4267,67 +4324,8 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (fireSpr) fireSpr.setDepth(Math.round(campIso.y + 1950));
     }
 
-    // Section 2: Structure names ALWAYS show when the structure is visible
-    const structTags: Array<{ coord: Coord; label: string; color: string }> = [
-      { coord: state.campPosition, label: 'Camp', color: '#f5d88a' },
-      { coord: state.marketPosition, label: 'Market', color: '#f8da7c' },
-      { coord: state.healingSpringPosition, label: 'Healing Spring', color: '#88fce2' },
-      { coord: state.petDenPosition, label: 'Pet Den', color: '#ffc474' },
-      { coord: state.watchtowerPosition, label: 'Watchtower', color: '#c4e2ff' }
-    ];
-    for (const st of structTags) {
-      const tile = state.tiles[coordKey(st.coord)];
-      if (!tile?.revealed) continue;
-      const iso = this.project(tile.x, tile.y, tile.height);
-      addLabel(iso.x, iso.y + 24, st.label, {
-        fontFamily: 'Cinzel, Georgia, serif',
-        fontStyle: 'bold',
-        color: st.color
-      });
-    }
-
-    // Section 2: Tile labels for threats, relics, traps & secondary features show ONLY on hover or selection!
-    for (const tile of Object.values(state.tiles)) {
-      if (!tile.revealed || !isHoveredOrSelected(tile)) continue;
-      let featLabel = '';
-      let featColor = '#f4ebd4';
-      if (tile.feature === 'monster_nest' && state.monsterNest) {
-        featLabel = state.monsterNest.destroyed
-          ? 'Nest (Cleared)'
-          : `Monster Nest ${state.monsterNest.health}/${state.monsterNest.maxHealth}`;
-        featColor = state.monsterNest.destroyed ? '#b4b0aa' : '#ff9c88';
-      } else if (tile.feature === 'altar') {
-        featLabel = tile.featureUsed ? 'Altar (Used)' : 'Altar (2 Arcs)';
-        featColor = tile.featureUsed ? '#b4b0aa' : '#ebc0ff';
-      } else if (tile.feature === 'well') {
-        featLabel = tile.featureUsed ? 'Well (Used)' : 'Well (Full HP)';
-        featColor = tile.featureUsed ? '#b4b0aa' : '#8cf6ec';
-      } else if (tile.feature === 'pressure_plate') {
-        featLabel = tile.featureUsed ? 'Plate (Used)' : 'Pressure Plate';
-        featColor = '#fae08e';
-      } else if (tile.feature === 'collapsing_bridge') {
-        featLabel = 'Collapsing Bridge';
-        featColor = '#f8cf7a';
-      } else if (tile.feature === 'spore_field') {
-        featLabel = 'Spore Field (+1 Rng)';
-        featColor = '#d2fa82';
-      } else if (tile.feature === 'camp_outpost') {
-        featLabel = 'Camp Outpost (+2 HP)';
-        featColor = '#ffc682';
-      } else if (tile.feature === 'relic_site') {
-        featLabel = 'Relic Site';
-        featColor = '#f5d47a';
-      } else if (tile.cracked) {
-        featLabel = 'Cracked Ground (2 Spd)';
-        featColor = '#ffb28a';
-      }
-      if (featLabel) {
-        const iso = this.project(tile.x, tile.y, tile.height);
-        addLabel(iso.x, iso.y + 22, featLabel, { color: featColor });
-      }
-    }
-
-    // Telegraphed Boss / Beast strike label on the red target tile (always >= 14px!)
+    // Phase 3B (Section 3): Readable Board — NO names, structure labels, or stat text shown on the board by default!
+    // Only tiles, units, structures, the thin HP bar above each boss, and telegraphed red-tile damage badges appear on the board.
     if (state.beast.telegraphedTarget && state.beast.telegraphedDamage > 0) {
       const tt = state.tiles[coordKey(state.beast.telegraphedTarget)];
       const iso = this.project(state.beast.telegraphedTarget.x, state.beast.telegraphedTarget.y, tt?.height ?? 0);
@@ -4335,29 +4333,6 @@ export class IsometricBoardScene extends Phaser.Scene {
         color: '#ffffff',
         plateBg: 'rgba(168, 20, 18, 0.90)'
       });
-    }
-    for (const pc of state.beast.telegraphedPhaseCoords ?? []) {
-      if (!isHoveredOrSelected(pc)) continue;
-      const pt = state.tiles[coordKey(pc)];
-      const iso = this.project(pc.x, pc.y, pt?.height ?? 0);
-      addLabel(iso.x, iso.y - 8, 'CRACK NEXT ROUND', {
-        color: '#ffe4cc',
-        plateBg: 'rgba(140, 28, 20, 0.85)'
-      });
-    }
-
-    // Gamble badge shown on hover/selection when adjacent
-    if (active && !active.knockedOut) {
-      for (const tile of Object.values(state.tiles)) {
-        if (!tile.entered && tile.gambleId && manhattanDistance(tile, active.position) === 1 && isHoveredOrSelected(tile)) {
-          const iso = this.project(tile.x, tile.y, tile.revealed ? tile.height : 0);
-          addLabel(iso.x, iso.y - 6, 'GAMBLE ?', {
-            fontFamily: 'Cinzel, Georgia, serif',
-            color: '#ffe999',
-            plateBg: 'rgba(64, 22, 16, 0.86)'
-          });
-        }
-      }
     }
 
     // Small monsters are never drawn in chapter mode (Phase 3 & 4: Bosses are the only enemies!)
@@ -4425,19 +4400,6 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.tokenGfx.fillRect(bx, by, Math.round(barW * pct), barH);
       this.tokenGfx.lineStyle(1, 0xe6b95c, 0.85);
       this.tokenGfx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
-
-      const bossMoves = state.beast.moveSteps ?? this.content?.beast.moveSteps ?? 1;
-      addLabel(
-        iso.x,
-        iso.y - 96,
-        `${state.beast.name}, ${state.beast.health}/${state.beast.maxHealth} HP, moves ${bossMoves}, hits ${state.beast.attack}`,
-        {
-          fontFamily: 'Cinzel, Georgia, serif',
-          fontStyle: 'bold',
-          color: '#f8da82',
-          plateBg: 'rgba(18, 8, 10, 0.84)'
-        }
-      );
     }
 
     // Companion Pet
@@ -4469,13 +4431,6 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.tokenGfx.fillCircle(px - 10, py - 12, 4.5);
       this.tokenGfx.fillStyle(0xfff5cc, pet.knockedOut ? 0.35 : 1);
       this.tokenGfx.fillCircle(px + 8, py - 16, 1.4);
-
-      const petLabel = pet.knockedOut
-        ? `${pet.name} (KO)`
-        : `${pet.name} ${pet.health}/${pet.maxHealth}${pet.secondAbilityUnlocked ? ' ★' : ''}`;
-      addLabel(px, py - 42, petLabel, {
-        color: pet.knockedOut ? '#c2b9a8' : '#ffe69e'
-      });
     }
 
     // Explorers (always show Name + HP label >= 14px!)
@@ -4534,16 +4489,6 @@ export class IsometricBoardScene extends Phaser.Scene {
           spr.clearTint();
         }
       }
-
-      const stanceDef = this.content?.stances.get(exp.stance);
-      const stanceTag = !exp.knockedOut && stanceDef ? ` [${stanceDef.badge}]` : '';
-      const label = exp.knockedOut
-        ? `${exp.name} (KO)`
-        : `${exp.name}  HP ${exp.health}/${exp.maxHealth}${stanceTag}`;
-      addLabel(x, y - 74, label, {
-        color: isAct ? '#ffe08a' : '#f4eee2',
-        fontStyle: 'bold'
-      });
     }
 
     for (const [id, spr] of this.entitySprites.entries()) {
@@ -4572,6 +4517,140 @@ export class IsometricBoardScene extends Phaser.Scene {
     return this.state.tiles[coordKey(flat)] ?? null;
   }
 
+  /** Programmatic hover helper for verifying boss range outlines and hover tooltips cleanly. */
+  public setHoveredCoordForTest(coord: Coord | null): HoverPayload | null {
+    if (!this.state || !this.content || !coord) {
+      this.hoveredCoord = null;
+      this.redrawHighlights();
+      this.redrawTokensAndLabels();
+      this.callbacks.onHover(null);
+      return null;
+    }
+    const tile = this.state.tiles[coordKey(coord)];
+    if (!tile) return null;
+    this.hoveredCoord = { x: tile.x, y: tile.y };
+    this.redrawHighlights();
+    this.redrawTokensAndLabels();
+    const pos = this.getTileScreenPosition(coord);
+    const payload = this.buildHoverPayload(tile, pos?.x ?? 600, pos?.y ?? 400);
+    this.callbacks.onHover(payload);
+    return payload;
+  }
+
+  /** Phase 3B (Section 3): Concise hover tooltips for Boss, Explorer, Telegraphed tile, and Structure (name only). */
+  private buildHoverPayload(tile: TileState, clientX: number, clientY: number): HoverPayload | null {
+    if (!this.state || !this.content) return null;
+
+    // 1. Boss on tile: name, HP, Speed, Range, Hits, and mechanic in one line!
+    if (
+      this.state.beast.awakened &&
+      !this.state.beast.hiddenByShadow &&
+      this.state.beast.health > 0 &&
+      this.state.beast.position.x === tile.x &&
+      this.state.beast.position.y === tile.y
+    ) {
+      const bossDef = this.state.beast.bossId ? this.content.bosses.bosses.get(this.state.beast.bossId) : undefined;
+      const spd = this.state.beast.moveSteps ?? bossDef?.moveSteps ?? this.content.beast.moveSteps;
+      const rng = this.state.beast.attackRange ?? bossDef?.attackRange ?? 1;
+      const roarRng = this.state.beast.roarRange ?? bossDef?.roarRange;
+      const rangeStr = roarRng ? `${rng} (Roar ${roarRng})` : `${rng}`;
+      const mechanicLine = this.state.beast.mechanicSummary ?? bossDef?.mechanicSummary ?? 'Guards its lair.';
+      return {
+        title: this.state.beast.name,
+        lines: [
+          `HP ${this.state.beast.health}/${this.state.beast.maxHealth} | Speed ${spd} | Range ${rangeStr} | Hits ${this.state.beast.attack}`,
+          mechanicLine
+        ],
+        clientX,
+        clientY
+      };
+    }
+
+    // 2. Explorer on tile: name, HP, Speed, Arcs (+ telegraph warning if standing on a red telegraphed tile!)
+    const exp = this.state.explorers.find((e) => e.position.x === tile.x && e.position.y === tile.y);
+    if (exp) {
+      const lines = [`HP ${exp.health}/${exp.maxHealth} | Speed ${exp.speedRemaining} | Arcs ${exp.arcs}`];
+      if (
+        this.state.beast.telegraphedTarget &&
+        this.state.beast.telegraphedTarget.x === tile.x &&
+        this.state.beast.telegraphedTarget.y === tile.y
+      ) {
+        lines.push(`${this.state.beast.name} telegraph: ${this.state.beast.telegraphedDamage} damage`);
+      }
+      return { title: exp.name, lines, clientX, clientY };
+    }
+
+    // 3. Telegraphed tile: attacker's name and damage!
+    if (
+      this.state.beast.telegraphedTarget &&
+      this.state.beast.telegraphedTarget.x === tile.x &&
+      this.state.beast.telegraphedTarget.y === tile.y &&
+      this.state.beast.telegraphedDamage > 0
+    ) {
+      return {
+        title: this.state.beast.name,
+        lines: [`Telegraphed attack: ${this.state.beast.telegraphedDamage} damage`],
+        clientX,
+        clientY
+      };
+    }
+
+    // 4. Companion Pet on tile
+    if (this.state.pet && this.state.pet.position.x === tile.x && this.state.pet.position.y === tile.y) {
+      return {
+        title: this.state.pet.name,
+        lines: [this.state.pet.knockedOut ? 'Knocked Out' : `HP ${this.state.pet.health}/${this.state.pet.maxHealth}`],
+        clientX,
+        clientY
+      };
+    }
+
+    // 5. Structure on revealed tile: name ONLY!
+    if (tile.revealed) {
+      if (tile.isCamp) {
+        return { title: 'Entrance', lines: [], clientX, clientY };
+      }
+      const structNames: Record<string, string> = {
+        healing_spring: 'Healing Spring',
+        watchtower: 'Watchtower',
+        pet_den: 'Pet Den',
+        market: 'Market',
+        shrine: 'Ancient Shrine',
+        altar: 'Hollow Altar',
+        well: 'Ancient Well',
+        camp_outpost: 'Camp Outpost'
+      };
+      if (tile.feature && structNames[tile.feature]) {
+        return { title: structNames[tile.feature], lines: [], clientX, clientY };
+      }
+    }
+
+    // 6. Active Move / Scout cost feedback on hovered tile
+    const active = getActiveExplorer(this.state);
+    if (this.mode.kind === 'scout' && !tile.revealed) {
+      return {
+        title: 'Scout Tile',
+        lines: [`Cost: 1 Arc (${(this.state.scoutingMax ?? 6) - (this.state.scoutingUsed ?? 0)} left)`],
+        clientX,
+        clientY
+      };
+    }
+    if (this.mode.kind === 'move' && active && !active.knockedOut) {
+      const reachable = getReachableTiles(this.state, active.id, this.content);
+      const reachInfo = reachable.get(tile.key);
+      if (reachInfo) {
+        return {
+          title: tile.revealed ? (this.content.biomes.get(tile.biome as any)?.name ?? 'Tile') : 'Unexplored Tile',
+          lines: [`Move cost: ${reachInfo.cost} of ${active.speedRemaining}`],
+          clientX,
+          clientY
+        };
+      }
+    }
+
+    return null;
+  }
+
   private handleHover(pointer: Phaser.Input.Pointer): void {
     if (!this.state || !this.content || this.viewMode !== 'table') {
       this.callbacks.onHover(null);
@@ -4596,122 +4675,9 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.redrawTokensAndLabels();
     }
 
-    const lines: string[] = [];
-    let title = 'Unexplored Terrain';
-
-    const active = getActiveExplorer(this.state);
-    if (this.mode.kind === 'move' && active && !active.knockedOut) {
-      const reachable = getReachableTiles(this.state, active.id, this.content);
-      const reachInfo = reachable.get(tile.key);
-      if (reachInfo) {
-        lines.push(`Move: Cost ${reachInfo.cost} of ${active.speedRemaining}`);
-      }
-    }
-
-    if (this.mode.kind === 'scout' && !tile.revealed) {
-      lines.push(`Scout: Click to reveal terrain (1 Arc · ${(this.state.scoutingMax ?? 6) - (this.state.scoutingUsed ?? 0)} left). Does not wake the boss.`);
-    }
-
-    if (!tile.revealed) {
-      lines.push('Face down. Move nearby or use Scout to reveal terrain.');
-    } else if (tile.isCamp) {
-      title = 'Entrance';
-      lines.push('Chapter entrance camp on the southern edge.');
-    } else {
-      const bDef = this.content.biomes.get(tile.biome as any);
-      title = bDef?.name ?? 'Revealed Tile';
-      const heightLabel = tile.height === 2 ? 'High Ground' : tile.height === 1 ? 'Mid Ground' : 'Low Ground';
-      lines.push(`Elevation: ${heightLabel}`);
-      if (!tile.entered) lines.push('Unentered: enter to trigger discovery.');
-      if (tile.cracked) lines.push('Cracked Ground: costs 2 Speed to enter.');
-      if (tile.cliffSides.length > 0) lines.push('Cliff Edge: 2-level drop (use a ramp).');
-      if (tile.crossing === 'ramp') lines.push('Ramp: connects height levels safely.');
-      if (tile.crossing === 'bridge') lines.push('Bridge: crosses water or chasm.');
-      if (tile.feature) {
-        const fDef = this.content.features.get(tile.feature);
-        if (fDef) {
-          if (tile.feature === 'shrine') {
-            lines.push(`Feature: ${fDef.name} (${tile.shrineUsed ? 'Used' : 'Stand here to choose a blessing'})`);
-          } else if (tile.feature === 'market') {
-            lines.push('Structure: Market (Upgrade a card for 3 Arcs or buy 1 item per turn)');
-          } else if (tile.feature === 'healing_spring') {
-            lines.push('Structure: Healing Spring (Heal 4 Health for 2 Arcs, once per turn)');
-          } else if (tile.feature === 'pet_den') {
-            lines.push('Structure: Pet Den (Adopt Ember Pup for 4 Arcs; 1 pet per run)');
-          } else if (tile.feature === 'watchtower') {
-            lines.push('Structure: Watchtower (Reveals nearby terrain around the tower)');
-          } else if (tile.feature === 'altar') {
-            lines.push(`Hollow Altar (${tile.featureUsed ? 'Used' : 'Spend 2 Arcs for 1 earned card'})`);
-          } else if (tile.feature === 'well') {
-            lines.push(`Ancient Well (${tile.featureUsed ? 'Used' : 'Heal to full Health once per run'})`);
-          } else if (tile.feature === 'pressure_plate') {
-            lines.push(`Pressure Plate (${tile.featureUsed ? 'Triggered' : 'Reveals nearby terrain'})`);
-          } else if (tile.feature === 'collapsing_bridge') {
-            lines.push('Collapsing Bridge (Cross once, then collapses into deep water)');
-          } else if (tile.feature === 'spore_field') {
-            lines.push('Spore Field (1 poison damage at turn end; +1 range for ranged attacks)');
-          } else if (tile.feature === 'camp_outpost') {
-            lines.push('Camp Outpost (Heals 2 Health at end of turn; sells nothing)');
-          } else {
-            lines.push(`Feature: ${fDef.name}`);
-          }
-        }
-      }
-      if (
-        this.state.beast.telegraphedTarget &&
-        this.state.beast.telegraphedTarget.x === tile.x &&
-        this.state.beast.telegraphedTarget.y === tile.y
-      ) {
-        lines.push(`${this.state.beast.name} Telegraph: ${this.state.beast.telegraphedDamage} damage at start of next round (move off to avoid!)`);
-      }
-      if (
-        this.state.emberTideWarningCoord &&
-        this.state.emberTideWarningCoord.x === tile.x &&
-        this.state.emberTideWarningCoord.y === tile.y
-      ) {
-        lines.push('Ember Tide Warning: turns to lava next round!');
-      }
-      if (tile.obstacle && tile.crossing !== 'bridge') {
-        const oDef = this.content.obstacles.get(tile.obstacle);
-        if (oDef) lines.push(`Obstacle: ${oDef.name}`);
-      }
-      if (tile.monument) {
-        lines.push(`Monument of ${tile.monument.ownerName} (+1 Arc while adjacent)`);
-      }
-      if (tile.isBeastLair) {
-        lines.push(`${this.state.beast.name}'s Lair`);
-      }
-    }
-
-    for (const e of this.state.explorers) {
-      if (e.position.x === tile.x && e.position.y === tile.y) {
-        lines.push(`${e.name}: HP ${e.health}/${e.maxHealth} | SPD ${e.speedRemaining} | ARCS ${e.arcs}`);
-      }
-    }
-    if (!this.state.chapterMode) {
-      const mon = this.state.monsters.find((m) => !m.hidden && m.position.x === tile.x && m.position.y === tile.y);
-      if (mon) {
-        const intent = getMonsterIntents(this.state, this.content).find((i) => i.monsterId === mon.id);
-        lines.push(intent ? intent.label : `${mon.name}: HP ${mon.health}/${mon.maxHealth}, Attack ${mon.attack}`);
-      }
-    }
-    if (this.state.pet && this.state.pet.position.x === tile.x && this.state.pet.position.y === tile.y) {
-      lines.push(
-        `${this.state.pet.name}: ${this.state.pet.knockedOut ? 'Knocked Out (revive with Rest or Mend)' : `HP ${this.state.pet.health}/${this.state.pet.maxHealth}`}`
-      );
-    }
-    if (this.state.beast.awakened && !this.state.beast.hiddenByShadow && this.state.beast.health > 0 && this.state.beast.position.x === tile.x && this.state.beast.position.y === tile.y) {
-      const bm = this.state.beast.moveSteps ?? this.content.beast.moveSteps;
-      lines.push(`${this.state.beast.name}, ${this.state.beast.health}/${this.state.beast.maxHealth} HP, moves ${bm}, hits ${this.state.beast.attack}`);
-    }
-
     const rect = this.game.canvas.getBoundingClientRect();
-    this.callbacks.onHover({
-      title,
-      lines,
-      clientX: rect.left + pointer.x,
-      clientY: rect.top + pointer.y
-    });
+    const payload = this.buildHoverPayload(tile, rect.left + pointer.x, rect.top + pointer.y);
+    this.callbacks.onHover(payload);
   }
 
   private handleClick(pointer: Phaser.Input.Pointer): void {

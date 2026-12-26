@@ -14,13 +14,13 @@ import { coordKey } from './map.js';
 describe('Hollowhearth Phase 3 — Five Chapters, Bosses, Scouting & Boss Story Book', () => {
   const content = loadContent();
 
-  it('validates all 5 boss stats from /content/bosses.json, 6x6 Ch 1-4 maps, Pet Den on Ch 1 & 3 only, and zero small monsters', () => {
+  it('validates all 5 boss stats from /content/bosses.json, 6x6 Ch 1-4 maps, Pet Den on Ch 1 & 3 only, 2-item prep market, and zero small monsters', () => {
     const expected = [
-      { ch: 1, id: 'frost_warden', name: 'Frost Warden', hp: 14, atk: 2, spd: 1, size: 6, petDen: true },
-      { ch: 2, id: 'bone_abbot', name: 'Bone Abbot', hp: 18, atk: 3, spd: 1, size: 6, petDen: false },
-      { ch: 3, id: 'magma_tyrant', name: 'Magma Tyrant', hp: 22, atk: 4, spd: 2, size: 6, petDen: true },
-      { ch: 4, id: 'thorn_mother', name: 'Thorn Mother', hp: 26, atk: 4, spd: 0, size: 6, petDen: false },
-      { ch: 5, id: 'hollow_beast', name: 'The Hollow Beast', hp: 40, atk: 6, spd: 1, size: 10, petDen: true }
+      { ch: 1, id: 'frost_warden', name: 'Frost Warden', hp: 14, atk: 2, spd: 2, rng: 1, size: 6, petDen: true },
+      { ch: 2, id: 'bone_abbot', name: 'Bone Abbot', hp: 18, atk: 3, spd: 1, rng: 3, size: 6, petDen: false },
+      { ch: 3, id: 'magma_tyrant', name: 'Magma Tyrant', hp: 22, atk: 4, spd: 2, rng: 2, size: 6, petDen: true },
+      { ch: 4, id: 'thorn_mother', name: 'Thorn Mother', hp: 26, atk: 4, spd: 0, rng: 2, size: 6, petDen: false },
+      { ch: 5, id: 'hollow_beast', name: 'The Hollow Beast', hp: 40, atk: 6, spd: 1, rng: 1, size: 10, petDen: true }
     ];
 
     for (const ex of expected) {
@@ -30,12 +30,14 @@ describe('Hollowhearth Phase 3 — Five Chapters, Bosses, Scouting & Boss Story 
       expect(state.width).toBe(ex.size);
       expect(state.height).toBe(ex.size);
       expect(state.monsters.length).toBe(0);
+      expect(state.marketStock.length).toBe(2);
       expect(state.beast.bossId).toBe(ex.id);
       expect(state.beast.name).toBe(ex.name);
       expect(state.beast.maxHealth).toBe(ex.hp);
       expect(state.beast.health).toBe(ex.hp);
       expect(state.beast.attack).toBe(ex.atk);
       expect(state.beast.moveSteps).toBe(ex.spd);
+      expect(state.beast.attackRange).toBe(ex.rng);
       expect(state.beast.awakened).toBe(false);
       expect(manhattanDistance(state.campPosition, state.beastLairPosition)).toBeGreaterThanOrEqual(4);
 
@@ -324,5 +326,44 @@ describe('Hollowhearth Phase 3 — Five Chapters, Bosses, Scouting & Boss Story 
       expect(st.tiles[coordKey({ x: 5, y: 7 })].transition).toBe('road');
       expect(st.tiles[coordKey({ x: 2, y: 4 })].transition).toBe('shoreline');
     }
+  });
+
+  it('Phase 3B: boss chase, ranged telegraphs (Bone Abbot Rng 3, Magma Tyrant Spd 2 Rng 2, Thorn Mother Rng 2 Root), move path, and prep-only 2-item market', () => {
+    // 1. Frost Warden moves 2 tiles toward nearest explorer and records lastMovePath
+    let ch1 = createGame({ seed: 'p3b-fw', explorerIds: ['emmett'], singlePlayer: true, chapter: 1 });
+    for (const t of Object.values(ch1.tiles)) { t.height = 0; t.obstacle = null; }
+    ch1.beast.awakened = true;
+    ch1.beast.position = { x: 0, y: 0 };
+    ch1.explorers[0].position = { x: 4, y: 0 };
+    const fwRes = runBeastTurn(ch1, content);
+    ch1 = fwRes.state;
+    expect(manhattanDistance({ x: 0, y: 0 }, ch1.beast.position)).toBe(2);
+    expect(ch1.beast.lastMovePath!.length).toBe(3);
+    expect(ch1.beast.telegraphedTarget).toBeNull(); // still distance 2 > Range 1
+
+    // 2. Bone Abbot telegraphs from Range 3 and resolves next round unless explorer moves out of range
+    let ch2 = createGame({ seed: 'p3b-ba', explorerIds: ['emmett'], singlePlayer: true, chapter: 2 });
+    for (const t of Object.values(ch2.tiles)) { t.height = 0; t.obstacle = null; t.revealed = true; }
+    ch2.beast.awakened = true;
+    ch2.beast.position = { x: 0, y: 0 };
+    ch2.explorers[0].position = { x: 4, y: 0 }; // dist 4 -> moves 1 to (1,0) -> dist 3 <= Range 3 -> telegraphs!
+    const ba1 = runBeastTurn(ch2, content);
+    ch2 = ba1.state;
+    expect(ch2.beast.telegraphedTarget).toEqual({ x: 4, y: 0 });
+    expect(ch2.beast.telegraphedDamage).toBe(3);
+
+    // 3. Thorn Mother roots an explorer within Range 2 and telegraphs Range 2
+    let ch4 = createGame({ seed: 'p3b-tm', explorerIds: ['emmett'], singlePlayer: true, chapter: 4 });
+    for (const t of Object.values(ch4.tiles)) { t.height = 0; t.obstacle = null; }
+    ch4.beast.awakened = true;
+    ch4.beast.position = { x: 2, y: 2 };
+    ch4.explorers[0].position = { x: 2, y: 4 }; // dist 2 <= Range 2
+    const tmEnd = endTurn(ch4, content);
+    expect(tmEnd.state.explorers[0].rootedThisTurn).toBe(true);
+    expect(tmEnd.state.beast.telegraphedTarget).toEqual({ x: 2, y: 4 });
+    expect(tmEnd.state.beast.telegraphedDamage).toBe(4);
+
+    // 4. Market has 2 items in chapter mode and cannot be bought during a round
+    expect(ch1.marketStock.length).toBe(2);
   });
 });

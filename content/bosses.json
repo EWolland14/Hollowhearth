@@ -2,6 +2,7 @@
   "wakeRadius": 3,
   "lairMinDistanceFromEntrance": 4,
   "bossArcDrop": 0,
+  "marketStockSize": 2,
   "scouting": {
     "arcCostPerTile": 1,
     "maxTilesPerChapter": 6
@@ -57,8 +58,10 @@
       "imagePath": "/assets/bosses/frost_warden.jpg",
       "maxHealth": 14,
       "attack": 2,
-      "moveSteps": 1,
+      "moveSteps": 2,
+      "attackRange": 1,
       "mechanic": "slow_on_hit",
+      "mechanicSummary": "Hits slow the target by 1 Speed next turn.",
       "slowAmount": 1
     },
     {
@@ -70,7 +73,9 @@
       "maxHealth": 18,
       "attack": 3,
       "moveSteps": 1,
+      "attackRange": 3,
       "mechanic": "hide_and_reappear",
+      "mechanicSummary": "Hides when unseen, then reappears within 2 tiles.",
       "reappearRadius": 2
     },
     {
@@ -82,7 +87,9 @@
       "maxHealth": 22,
       "attack": 4,
       "moveSteps": 2,
+      "attackRange": 2,
       "mechanic": "lava_trail",
+      "mechanicSummary": "Tiles it leaves become lava for 1 round (1 dmg at turn start).",
       "lavaDurationRounds": 1,
       "lavaDamage": 1
     },
@@ -95,7 +102,9 @@
       "maxHealth": 26,
       "attack": 4,
       "moveSteps": 0,
-      "mechanic": "root_adjacent_end_turn"
+      "attackRange": 2,
+      "mechanic": "root_adjacent_end_turn",
+      "mechanicSummary": "Roots an explorer in range at the start of the round."
     },
     {
       "id": "hollow_beast",
@@ -106,7 +115,10 @@
       "maxHealth": 40,
       "attack": 6,
       "moveSteps": 1,
+      "attackRange": 1,
+      "roarRange": 3,
       "mechanic": "hollow_beast_phases",
+      "mechanicSummary": "Phases at 24 and 12 HP, roars in range 3 at 20 HP or less, +1 dmg/round after round 15.",
       "phase60Threshold": 24,
       "phase30Threshold": 12,
       "roarThreshold": 20,

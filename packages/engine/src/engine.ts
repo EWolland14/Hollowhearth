@@ -700,7 +700,8 @@ function rollMarketStock(state: GameState, content: ContentBundle): MarketStockI
   const pool = content.lists.marketItems.filter((item) => !(item.effect.grantPet && state.pet !== null));
   if (pool.length === 0) return [];
   const shuffled = withRng(state, (r) => r.shuffle([...pool]));
-  return shuffled.slice(0, content.config.marketStockSize).map((item) => ({
+  const stockCount = state.chapterMode ? content.bosses.marketStockSize : content.config.marketStockSize;
+  return shuffled.slice(0, stockCount).map((item) => ({
     itemId: item.id,
     name: item.name,
     arcCost: item.arcCost,
@@ -1008,7 +1009,11 @@ export function createGame(options: {
           maxHealth: chapterBossDef.maxHealth,
           attack: chapterBossDef.attack,
           moveSteps: chapterBossDef.moveSteps,
+          attackRange: chapterBossDef.attackRange,
+          roarRange: chapterBossDef.roarRange,
           mechanic: chapterBossDef.mechanic,
+          mechanicSummary: chapterBossDef.mechanicSummary,
+          lastMovePath: [],
           awakened: false,
           awakenedOnRound: null,
           hiddenByShadow: false,
@@ -1032,6 +1037,9 @@ export function createGame(options: {
           maxHealth: content.beast.maxHealth,
           attack: content.beast.attack,
           moveSteps: content.beast.moveSteps,
+          attackRange: 1,
+          roarRange: 3,
+          lastMovePath: [],
           awakened: false,
           awakenedOnRound: null,
           hiddenByShadow: false,
@@ -3021,6 +3029,9 @@ export function buyMarketItem(
   if (next.status !== 'active') {
     return { ok: false, state: next, events, error: 'Game has already ended.' };
   }
+  if (next.chapterMode) {
+    return { ok: false, state: next, events, error: 'Market items can only be bought during camp prep.' };
+  }
   const active = getActiveExplorer(next);
   if (!active || active.id !== explorerId) {
     return { ok: false, state: next, events, error: "It is not this explorer's turn." };
@@ -3709,14 +3720,20 @@ function resolvePendingBeastTelegraphs(
     });
   }
 
-  // Resolve telegraphed Beast strike against any explorer STILL on the telegraphed red tile
+  // Resolve telegraphed Beast strike: target takes damage unless it has moved out of range (and off the red tile)
   if (state.beast.telegraphedTarget) {
     const targetCoord = { ...state.beast.telegraphedTarget };
     const dmgAmt = state.beast.telegraphedDamage;
     state.beast.telegraphedTarget = null;
     state.beast.telegraphedDamage = 0;
 
-    const victims = getLivingExplorers(state).filter((e) => sameCoord(e.position, targetCoord));
+    const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
+    const bossRange = state.beast.attackRange ?? bossDef?.attackRange ?? 1;
+    const victims = getLivingExplorers(state).filter((e) =>
+      state.chapterMode
+        ? sameCoord(e.position, targetCoord) || manhattanDistance(e.position, state.beast.position) <= bossRange
+        : sameCoord(e.position, targetCoord)
+    );
     if (victims.length === 0) {
       emitEvent(
         state,
@@ -3827,8 +3844,10 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
   }
 
   const baseMoveSteps = state.beast.moveSteps ?? bossDef?.moveSteps ?? content.beast.moveSteps;
+  const bossAttackRange = state.beast.attackRange ?? bossDef?.attackRange ?? 1;
   const beastSteps = Math.max(0, baseMoveSteps - state.beast.slowedNextTurn);
   state.beast.slowedNextTurn = 0;
+  state.beast.lastMovePath = [{ ...state.beast.position }];
 
   if (!justReappeared && manhattanDistance(state.beast.position, nearest.position) > 1 && beastSteps > 0) {
     for (let step = 0; step < beastSteps; step++) {
@@ -3840,6 +3859,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
         const prevPos = { ...state.beast.position };
         state.beast.position = stepTo;
         state.beast.lastKnownPosition = { ...stepTo };
+        state.beast.lastMovePath.push({ ...stepTo });
         if (state.stats.firstBeastMoveRound === null) {
           state.stats.firstBeastMoveRound = state.round;
         }
@@ -3869,7 +3889,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
       (e) =>
         manhattanDistance(e.position, state.beast.position) <= 1 ||
         (state.tiles[coordKey(state.beast.position)]?.revealed &&
-          manhattanDistance(e.position, state.beast.position) <= 2 &&
+          manhattanDistance(e.position, state.beast.position) <= bossAttackRange &&
           hasBowLineOfSight(state, e.position, state.beast.position, content).ok)
     );
     if (!visibleToAny) {
@@ -3886,13 +3906,13 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     }
   }
 
-  // Stage 4 (Section 2) + Phase 3: Telegraph strike 1 round ahead on lowest-HP adjacent explorer's tile!
+  // Phase 3B (Section 1): Telegraph strike 1 round ahead on any explorer within the boss's attackRange after moving!
   const adjTarget = getLivingExplorers(state)
-    .filter((e) => manhattanDistance(state.beast.position, e.position) <= 1)
+    .filter((e) => manhattanDistance(state.beast.position, e.position) <= bossAttackRange)
     .sort(
       (a, b) =>
-        a.health - b.health ||
         manhattanDistance(state.beast.position, a.position) - manhattanDistance(state.beast.position, b.position) ||
+        a.health - b.health ||
         a.id.localeCompare(b.id)
     )[0];
 
@@ -3916,12 +3936,15 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     );
   }
 
-  // Roar applies ONLY to The Hollow Beast (<= 20 HP)
+  // Roar applies ONLY to The Hollow Beast (<= 20 HP), targeting explorers within roarRange (3 tiles)
   const canRoar = !state.chapterMode || state.beast.mechanic === 'hollow_beast_phases';
   const roarThresh = bossDef?.roarThreshold ?? content.beast.roarThreshold;
   const roarDmg = bossDef?.roarDamage ?? content.beast.roarDamage;
+  const roarRange = state.beast.roarRange ?? bossDef?.roarRange ?? 3;
   if (canRoar && state.beast.health <= roarThresh && state.beast.health > 0) {
-    const roarTargets = getLivingExplorers(state);
+    const roarTargets = getLivingExplorers(state).filter(
+      (e) => !state.chapterMode || manhattanDistance(state.beast.position, e.position) <= roarRange
+    );
     if (roarTargets.length > 0) {
       const victim = withRng(state, (r) => r.pick(roarTargets));
       state.beast.roarTriggeredCount += 1;
@@ -4037,14 +4060,15 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
         }
       }
     }
-    // Phase 3 (Ch. 4 Thorn Mother): explorer adjacent to her at end of turn is rooted (cannot move next turn!)
+    // Phase 3B (Ch. 4 Thorn Mother): roots an explorer in Range 2 at the start of the round (cannot move next turn!)
+    const thornRange = next.beast.attackRange ?? 2;
     if (
       !finishing.knockedOut &&
       next.status === 'active' &&
       next.beast.awakened &&
       next.beast.health > 0 &&
       next.beast.mechanic === 'root_adjacent_end_turn' &&
-      manhattanDistance(finishing.position, next.beast.position) === 1
+      manhattanDistance(finishing.position, next.beast.position) <= thornRange
     ) {
       finishing.rootedNextTurn = true;
       emitEvent(
