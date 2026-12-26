@@ -3252,7 +3252,7 @@ class HollowhearthApp {
       let prepBodyHtml = '';
       if (this.prepTab === 'upgrades') {
         const upgCost = this.content.structures.marketUpgradeCost;
-        prepBodyHtml = `<div class="prep-items-grid">${ownedCardIds
+        prepBodyHtml = `<div class="prep-items-grid prep-upgrades-grid">${ownedCardIds
           .slice(0, 4)
           .map((cid) => {
             const cdef = this.content.cards.get(cid);
@@ -3270,15 +3270,15 @@ class HollowhearthApp {
           })
           .join('')}</div>`;
       } else if (this.prepTab === 'market') {
-        prepBodyHtml = `<div class="prep-items-grid">${this.state.marketStock
+        prepBodyHtml = `<div class="prep-items-grid prep-market-grid">${this.state.marketStock
           .map((slot) => {
             const mdef = this.content.marketItems.get(slot.itemId);
             if (!mdef) return '';
             const canBuy = !slot.bought && active.arcs >= mdef.arcCost && !this.prepLockedIn;
-            return `<div class="prep-item-card">
+            return `<div class="prep-item-card prep-market-card">
               <div class="prep-item-head"><strong>${escapeHtml(mdef.name)}</strong><span class="prep-cost">${slot.bought ? 'BOUGHT' : `${mdef.arcCost} Arcs`}</span></div>
               <div class="prep-item-desc">${escapeHtml(mdef.description)}</div>
-              <button type="button" class="prep-mini-btn" data-prep-buy="${escapeHtml(slot.itemId)}" ${canBuy ? '' : 'disabled'}>${slot.bought ? 'SOLD' : 'BUY'}</button>
+              <button type="button" class="prep-mini-btn prep-buy-btn" data-prep-buy="${escapeHtml(slot.itemId)}" ${canBuy ? '' : 'disabled'}>${slot.bought ? 'SOLD' : 'BUY'}</button>
             </div>`;
           })
           .join('')}</div>`;
@@ -3333,22 +3333,26 @@ class HollowhearthApp {
             </div>
           </div>
           <div class="prep-body">${prepBodyHtml}</div>
-          <div class="prep-footer-bar">
-            <div class="prep-gate-status">
-              <span class="gate-chip ${!this.bookOpen ? 'done' : ''}">${!this.bookOpen ? '✓' : '○'} Book Closed</span>
-              <span class="gate-chip ${this.prepLockedIn ? 'done' : ''}">${this.prepLockedIn ? '✓' : '○'} Prep Locked In</span>
-              <span class="prep-gate-hint">${escapeHtml(gateHint)}</span>
-            </div>
-            <div class="prep-footer-actions">
-              ${
-                !this.prepLockedIn
-                  ? `<button type="button" class="prep-preview-btn" id="btn-preview-table">PREVIEW TABLE</button>`
-                  : ''
-              }
+          <div class="prep-footer-stack">
+            <div class="prep-footer-bar">
+              <div class="prep-gate-status">
+                <span class="gate-chip ${!this.bookOpen ? 'done' : ''}">${!this.bookOpen ? '✓' : '○'} Book Closed</span>
+                <span class="gate-chip ${this.prepLockedIn ? 'done' : ''}">${this.prepLockedIn ? '✓' : '○'} Prep Locked In</span>
+              </div>
               <button type="button" class="prep-lockin-btn ${this.prepLockedIn ? 'locked' : ''}" id="btn-prep-lock-in" ${this.prepLockedIn ? 'disabled' : ''}>
                 ${this.prepLockedIn ? 'LOCKED IN' : 'LOCK IN'}
               </button>
             </div>
+            ${
+              !this.prepLockedIn
+                ? `<div class="prep-preview-row">
+                    <span class="prep-gate-hint">${escapeHtml(gateHint)}</span>
+                    <button type="button" class="prep-preview-btn" id="btn-preview-table">PREVIEW TABLE</button>
+                  </div>`
+                : `<div class="prep-preview-row">
+                    <span class="prep-gate-hint">${escapeHtml(gateHint)}</span>
+                  </div>`
+            }
           </div>
         </section>
       `;
