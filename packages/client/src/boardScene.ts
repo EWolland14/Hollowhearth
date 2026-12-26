@@ -145,13 +145,13 @@ export class IsometricBoardScene extends Phaser.Scene {
   private walkAnimActive = false;
   private lastBoardLabelMetrics: BoardLabelMetric[] = [];
 
-  // Section 8 Zoom & Pan state (in Table View, min zoom is strictly floored so tile >= 90px and text >= 14px!)
+  // Section 8 Zoom & Pan state (Table View: 0.6x..1.2x, rim stays on screen, text >= 14px!)
   private baseFitZoom = 0.72;
   private userZoom = 1.0;
   private panOffsetX = 0;
   private panOffsetY = 0;
   private readonly minUserZoom = 0.6;
-  private readonly maxUserZoom = 2.0;
+  private readonly maxUserZoom = 1.2;
 
   // Stage 1 (Section 3): Full continuous 360-degree orbit rotation state
   private angleDeg = 0;
@@ -303,10 +303,11 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     this.fitCameraToBoard();
 
-    // Pointer interaction (Section 3 + Zoom/Pan):
-    // - Right-click drag anywhere smoothly orbits the table & board through 360 degrees.
-    // - Drag on empty space or hold middle mouse button to pan. Left-clicks on tiles NEVER pan.
-    // - Mouse wheel & trackpad pinch zoom toward cursor between 0.6x and 2.0x.
+    // Pointer interaction (Quick Fix: Table is FIXED in place; clicks never pan):
+    // - Right-click drag anywhere smoothly orbits the view 360 degrees around the fixed table.
+    // - Left-click / left-drag on the table, its legs, or the board NEVER pans or moves them.
+    // - Panning uses middle-mouse drag or left-drag on empty room background ONLY (after > 6px movement).
+    // - Mouse wheel zooms between 0.6x and 1.2x (capped so the rim stays on screen in Table View).
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (!this.cameras?.main) return;
       const isRight = pointer.button === 2 || pointer.rightButtonDown();
@@ -314,6 +315,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         this.isRightRotating = true;
         this.isDragging = false;
         this.didPanDrag = false;
+        this.dragStart = { x: pointer.x, y: pointer.y };
         this.rotateDragStartX = pointer.x;
         this.rotateDragStartAngle = this.angleDeg;
         if (this.rotateTween) {
@@ -325,8 +327,10 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
       const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
       const hitTile = this.pickTileAt(wp.x, wp.y);
+      const onTableOrBoard = Boolean(hitTile) || this.isPointOnTableOrBoard(wp.x, wp.y);
       const isMiddle = pointer.button === 1 || pointer.middleButtonDown();
-      if (isMiddle || (pointer.button === 0 && !hitTile)) {
+      const canLeftPanEmptyRoom = pointer.button === 0 && this.viewMode === 'room' && !onTableOrBoard;
+      if (isMiddle || canLeftPanEmptyRoom) {
         this.isDragging = true;
         this.didPanDrag = false;
         this.dragStart = { x: pointer.x, y: pointer.y };
@@ -358,7 +362,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (this.isDragging && (pointer.leftButtonDown() || pointer.middleButtonDown())) {
         const dx = pointer.x - this.dragStart.x;
         const dy = pointer.y - this.dragStart.y;
-        if (Math.hypot(dx, dy) > 5) {
+        if (Math.hypot(dx, dy) > 6) {
           this.didPanDrag = true;
           const effZoom = Math.max(0.2, this.baseFitZoom * this.userZoom);
           this.panOffsetX = Phaser.Math.Clamp(this.camStart.x - dx / effZoom, -620, 620);
@@ -815,8 +819,8 @@ export class IsometricBoardScene extends Phaser.Scene {
 
   /**
    * Computes exact world-space camera pose (centerX, centerY, zoom) for Room View vs Table View.
-   * - Room View: right side of screen (x ≈ 69%, upper-right) leaving left side for the open Book & lower-right for Prep panels.
-   * - Table View: centered on the board/party with tile width >= 90px and board width >= 60% of viewport width!
+   * - Room View: keeps table size & leg length unchanged, positioned down so all 4 leg feet rest cleanly on the crimson rug!
+   * - Table View: board fills 45-55% of screen width (~50%), centered on the round tabletop with >= 15% wood visible on left & right.
    */
   private computeViewPose(targetMode: 'room' | 'table'): { x: number; y: number; zoom: number } {
     const vw = this.scale.width || window.innerWidth || 1920;
@@ -826,7 +830,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     const tableMetrics = computeRoundTableMetrics(w, h, 1.5);
 
     if (targetMode === 'room') {
-      // Right-hand upper area so the open Book occupies the left ~37% and Prep panels sit cleanly underneath on the right!
+      // Keep exact table size (roomZoom) and leg length unchanged; place table down over the crimson rug!
       const bookReserveLeft = Math.round(vw * 0.39);
       const rightPad = vw <= 1440 ? 22 : 34;
       const topPad = vw <= 1440 ? 58 : 74;
@@ -838,42 +842,111 @@ export class IsometricBoardScene extends Phaser.Scene {
         0.22,
         0.48
       );
-      const targetScreenX = bookReserveLeft + usableW * 0.5;
-      const targetScreenY = topPad + usableH * 0.52;
+      // Position the table over the crimson rug (left of hearth, clear of Book) with front leg feet landing squarely on the rug surface!
+      const defaultLegs = computeTableLegGeometry(
+        tableMetrics.rx,
+        tableMetrics.ry,
+        tableMetrics.rimThicknessPx,
+        0,
+        0.8,
+        515
+      );
+      const frontFootWorldY = Math.max(...defaultLegs.map((l) => l.footY));
+      const targetScreenX = vw <= 1440 ? vw * 0.575 : vw * 0.545;
+      // Rug floor plane sits cleanly on the crimson rug above the Prep Panel (top ~80.8% at 1080p, ~77.5% at 768p)
+      const targetFootScreenY = vw <= 1440 ? vh * 0.765 : vh * 0.788;
       return {
-        x: tableMetrics.bounds.centerX - (targetScreenX - vw / 2) / roomZoom,
-        y: tableMetrics.bounds.centerY - (targetScreenY - vh / 2) / roomZoom,
+        x: tableMetrics.centerX - (targetScreenX - vw / 2) / roomZoom,
+        y: frontFootWorldY - (targetFootScreenY - vh / 2) / roomZoom,
         zoom: roomZoom
       };
     }
 
-    // Table View: guarantee BOTH tile >= 90px wide AND board >= 60% screen width at 1366x768 & 1920x1080!
-    const minZoomForTile = 92 / TILE_W; // >= 92px per tile (> 90px requirement)
-    const minZoomForWidth = (0.64 * vw) / (w * TILE_W); // >= 64% screen width (> 60% requirement)
-    const tableZoom = Math.max(minZoomForTile, minZoomForWidth, vw >= 1600 ? 1.02 : 0.91);
+    // Table View (Quick Fix): board fills 45-55% of screen width (~50%) with >= 15% wood on left & right, centered on tabletop!
+    const boardWorldWidth = (w + 0.48) * TILE_W;
+    const rimWorldW = tableMetrics.rx * 2 + 24;
+    const rimWorldH = tableMetrics.ry * 2 + tableMetrics.rimThicknessPx + 24;
+    const zoomFor50Pct = (0.50 * vw) / boardWorldWidth;
+    const zoomForRimFit = Math.min((vw - 24) / rimWorldW, (vh - 18) / rimWorldH);
+    const minZoomFor45Pct = (0.455 * vw) / boardWorldWidth;
+    const maxZoomFor55Pct = (0.545 * vw) / boardWorldWidth;
+    const tableZoom = Phaser.Math.Clamp(Math.min(zoomFor50Pct, zoomForRimFit), minZoomFor45Pct, maxZoomFor55Pct);
 
-    // Center comfortably over the board/active play zone between top HUD and bottom card hand
-    const isCompact = vw <= 1520 || vh <= 840;
-    const topHud = isCompact ? 116 : 136;
-    const botHud = isCompact ? 222 : 250;
-    const safeCenterY = (topHud + (vh - botHud)) / 2;
-
-    // Slight focus bias toward the lower-middle active zone so Camp & Healing Spring stay cleanly above the card hand
-    const focusWorldY = isCompact ? 94 : 88;
-    const focusWorldX = isCompact ? -24 : 0;
-
+    // Center the board on the round tabletop in the viewport (keeping full wood rim visible on all sides)
+    const safeCenterY = vh / 2 - (vh <= 840 ? 12 : 16);
     return {
-      x: focusWorldX,
-      y: focusWorldY - (safeCenterY - vh / 2) / tableZoom,
+      x: 0,
+      y: tableMetrics.rimThicknessPx * 0.25 - (safeCenterY - vh / 2) / tableZoom,
       zoom: tableZoom
     };
   }
 
-  /** Minimum effective zoom allowed in Table View so tile >= 90px, board >= 60% width, and labels >= 14px! */
-  private getMinTableEffZoom(): number {
+  /** Max user zoom in Table View: up to 1.2x, stopping earlier if the round table rim would leave the screen! */
+  private getMaxTableUserZoom(): number {
     const vw = this.scale.width || window.innerWidth || 1920;
+    const vh = this.scale.height || window.innerHeight || 1080;
     const w = this.state?.width ?? 12;
-    return Math.max(90 / TILE_W, (0.61 * vw) / (w * TILE_W));
+    const h = this.state?.height ?? 12;
+    const tm = computeRoundTableMetrics(w, h, 1.5);
+    const maxEffZoomForRim = Math.min(
+      (vw - 8) / (tm.rx * 2),
+      (vh - 8) / (tm.ry * 2 + tm.rimThicknessPx)
+    );
+    const rimCapUserZoom = maxEffZoomForRim / Math.max(0.1, this.baseFitZoom);
+    return Phaser.Math.Clamp(Math.floor(rimCapUserZoom * 100) / 100, 1.0, this.maxUserZoom);
+  }
+
+  /** Returns true if world point (worldX, worldY) lies on the round table, its rim, or (in Room View) its legs. */
+  private isPointOnTableOrBoard(worldX: number, worldY: number): boolean {
+    const w = this.state?.width ?? 12;
+    const h = this.state?.height ?? 12;
+    const tm = computeRoundTableMetrics(w, h, 1.5);
+    const onTop = (worldX / (tm.rx + 16)) ** 2 + (worldY / (tm.ry + 16)) ** 2 <= 1;
+    const onRim =
+      worldY >= 0 && (worldX / (tm.rx + 16)) ** 2 + ((worldY - tm.rimThicknessPx) / (tm.ry + 16)) ** 2 <= 1;
+    if (onTop || onRim) return true;
+    if (this.roomVisibility > 0.01) {
+      const legs = computeTableLegGeometry(tm.rx, tm.ry, tm.rimThicknessPx, this.getAngleRad(), 0.8, 515);
+      for (const leg of legs) {
+        if (Math.abs(worldX - leg.x) <= 60 && worldY >= leg.undersideY && worldY <= leg.footY + 26) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  public getSelectedCoord(): Coord | null {
+    return this.selectedCoord ? { ...this.selectedCoord } : null;
+  }
+
+  public getCameraState(): {
+    viewMode: CameraViewMode;
+    angleDeg: number;
+    userZoom: number;
+    effZoom: number;
+    panOffsetX: number;
+    panOffsetY: number;
+    scrollX: number;
+    scrollY: number;
+    tableCenterScreen: IsoPoint;
+  } | null {
+    if (!this.cameras?.main) return null;
+    const cam = this.cameras.main;
+    return {
+      viewMode: this.viewMode,
+      angleDeg: this.angleDeg,
+      userZoom: this.userZoom,
+      effZoom: cam.zoom,
+      panOffsetX: this.panOffsetX,
+      panOffsetY: this.panOffsetY,
+      scrollX: cam.scrollX,
+      scrollY: cam.scrollY,
+      tableCenterScreen: {
+        x: (0 - cam.worldView.x) * cam.zoom,
+        y: (0 - cam.worldView.y) * cam.zoom
+      }
+    };
   }
 
   /** Immediately switches camera mode without transition (used on initial run start or reset). */
@@ -1079,16 +1152,14 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
-  /** Sets user zoom strictly clamped so Table View NEVER drops below 90px/tile, 60% board width, or 14px text! */
+  /** Sets user zoom strictly clamped to [0.6x, 1.2x] (and capped in Table View so the table rim stays on screen!). */
   public setUserZoom(nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): number {
-    const minAllowedUserZoom =
-      this.viewMode === 'table'
-        ? Math.max(this.minUserZoom, this.getMinTableEffZoom() / Math.max(0.1, this.baseFitZoom))
-        : this.minUserZoom;
+    const maxAllowedUserZoom =
+      this.viewMode === 'table' ? this.getMaxTableUserZoom() : this.maxUserZoom;
     const clamped = Phaser.Math.Clamp(
       Math.round(nextZoom * 100) / 100,
-      Math.round(minAllowedUserZoom * 100) / 100,
-      this.maxUserZoom
+      this.minUserZoom,
+      maxAllowedUserZoom
     );
     if (!this.cameras?.main) {
       this.userZoom = clamped;
@@ -1112,19 +1183,16 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.applyCameraTransform();
     }
 
-    // Re-scale board labels so text NEVER falls below 14 screen pixels at any zoom level
+    // Re-scale ONLY board labels so text NEVER falls below 14 screen pixels at any zoom level (including 0.6x)
     this.redrawTokensAndLabels();
     this.callbacks.onZoomChange?.(clamped);
     return clamped;
   }
 
-  /** Stage 4 (Section 9): Smoothly pulls camera zoom to target (clamped above Table View readability floor). */
+  /** Stage 4 (Section 9): Smoothly pulls camera zoom to target within [0.6x, maxAllowedUserZoom]. */
   public animateZoomTo(targetZoom: number, durationMs = 1000): void {
-    const minAllowed =
-      this.viewMode === 'table'
-        ? Math.max(this.minUserZoom, this.getMinTableEffZoom() / Math.max(0.1, this.baseFitZoom))
-        : this.minUserZoom;
-    const clamped = Phaser.Math.Clamp(Math.round(targetZoom * 100) / 100, minAllowed, this.maxUserZoom);
+    const maxAllowed = this.viewMode === 'table' ? this.getMaxTableUserZoom() : this.maxUserZoom;
+    const clamped = Phaser.Math.Clamp(Math.round(targetZoom * 100) / 100, this.minUserZoom, maxAllowed);
     if (!this.tweens || !this.cameras?.main) {
       this.setUserZoom(clamped);
       return;
@@ -1166,37 +1234,61 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.callbacks.onZoomChange?.(1.0);
   }
 
-  /** Returns live board label metrics, tile screen width, board screen width %, and room/leg visibility for automated checks. */
+  /** Returns live board label metrics, tile screen width, board screen width %, rim visibility, and leg foot coordinates. */
   public getReadabilityMetrics(): {
     viewMode: CameraViewMode;
     roomVisibility: number;
     roomOrLegsVisible: boolean;
     viewport: { width: number; height: number };
+    userZoom: number;
     effZoom: number;
     tileWidthScreenPx: number;
     boardWidthScreenPx: number;
     boardWidthPct: number;
+    woodLeftPct: number;
+    woodRightPct: number;
+    rimOnScreen: boolean;
+    legFeetScreen: Array<{ index: number; isFront: boolean; x: number; y: number; yPct: number }>;
     minLabelFontPx: number;
     labelCount: number;
     overlappingLabelPairs: number;
     labels: BoardLabelMetric[];
   } | null {
     if (!this.cameras?.main || !this.state) return null;
+    const cam = this.cameras.main;
     const vw = this.scale.width || window.innerWidth;
     const vh = this.scale.height || window.innerHeight;
-    const effZoom = this.cameras.main.zoom;
+    const effZoom = cam.zoom;
     const tileWidthScreenPx = TILE_W * effZoom;
+    const tm = computeRoundTableMetrics(this.state.width, this.state.height, 1.5);
     const align = computeBoardTableAlignment(
       this.state.width,
       this.state.height,
       this.getAngleRad(),
-      computeRoundTableMetrics(this.state.width, this.state.height, 1.5).rx,
-      computeRoundTableMetrics(this.state.width, this.state.height, 1.5).ry,
+      tm.rx,
+      tm.ry,
       0.24
     );
     const xs = align.boardCorners.map((c) => c.x);
-    const boardWidthScreenPx = (Math.max(...xs) - Math.min(...xs)) * effZoom;
+    const minBoardScreenX = (Math.min(...xs) - cam.worldView.x) * effZoom;
+    const maxBoardScreenX = (Math.max(...xs) - cam.worldView.x) * effZoom;
+    const boardWidthScreenPx = maxBoardScreenX - minBoardScreenX;
     const boardWidthPct = (boardWidthScreenPx / Math.max(1, vw)) * 100;
+    const woodLeftPct = (minBoardScreenX / Math.max(1, vw)) * 100;
+    const woodRightPct = ((vw - maxBoardScreenX) / Math.max(1, vw)) * 100;
+
+    const rimLeft = (-tm.rx - cam.worldView.x) * effZoom;
+    const rimRight = (tm.rx - cam.worldView.x) * effZoom;
+    const rimTop = (-tm.ry - cam.worldView.y) * effZoom;
+    const rimBottom = (tm.ry + tm.rimThicknessPx - cam.worldView.y) * effZoom;
+    const rimOnScreen = rimLeft >= -2 && rimRight <= vw + 2 && rimTop >= -2 && rimBottom <= vh + 2;
+
+    const legs = computeTableLegGeometry(tm.rx, tm.ry, tm.rimThicknessPx, this.getAngleRad(), 0.8, 515);
+    const legFeetScreen = legs.map((l) => {
+      const sx = Math.round((l.x - cam.worldView.x) * effZoom);
+      const sy = Math.round((l.footY - cam.worldView.y) * effZoom);
+      return { index: l.index, isFront: l.isFront, x: sx, y: sy, yPct: Math.round((sy / Math.max(1, vh)) * 1000) / 10 };
+    });
 
     let overlaps = 0;
     for (let i = 0; i < this.lastBoardLabelMetrics.length; i++) {
@@ -1219,10 +1311,15 @@ export class IsometricBoardScene extends Phaser.Scene {
       roomVisibility: this.roomVisibility,
       roomOrLegsVisible: this.roomVisibility > 0.01,
       viewport: { width: vw, height: vh },
+      userZoom: this.userZoom,
       effZoom,
       tileWidthScreenPx,
       boardWidthScreenPx,
       boardWidthPct,
+      woodLeftPct,
+      woodRightPct,
+      rimOnScreen,
+      legFeetScreen,
       minLabelFontPx,
       labelCount: this.lastBoardLabelMetrics.length,
       overlappingLabelPairs: overlaps,
@@ -1302,10 +1399,11 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
     const pose = this.computeViewPose(this.viewMode === 'room' ? 'room' : 'table');
     this.baseFitZoom = pose.zoom;
-    const effZoom =
-      this.viewMode === 'table'
-        ? Math.max(this.getMinTableEffZoom(), this.baseFitZoom * this.userZoom)
-        : this.baseFitZoom * this.userZoom;
+    const maxAllowed = this.viewMode === 'table' ? this.getMaxTableUserZoom() : this.maxUserZoom;
+    if (this.userZoom > maxAllowed) {
+      this.userZoom = maxAllowed;
+    }
+    const effZoom = this.baseFitZoom * this.userZoom;
     this.cameras.main.setZoom(effZoom);
     this.cameras.main.centerOn(pose.x + this.panOffsetX, pose.y + this.panOffsetY);
     this.syncTableBackdropToViewport();
@@ -1906,7 +2004,8 @@ export class IsometricBoardScene extends Phaser.Scene {
   ): void {
     const cx = this.boardOriginX;
     const cy = this.boardOriginY;
-    const floorCenterY = cy + rimH + ry + legDropPx * 0.56;
+    // Broad floor shadow sits strictly on the rug floor plane beneath all four feet (opacity <= 34%)
+    const floorCenterY = cy + rimH + ry * 0.56 + 435;
 
     ctx.save();
 
@@ -4290,14 +4389,16 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   private handleClick(pointer: Phaser.Input.Pointer): void {
-    if (!this.state || !this.content || this.viewMode !== 'table') return;
+    if (!this.state || !this.content || (this.viewMode !== 'table' && this.viewMode !== 'room')) return;
     const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
     const tile = this.pickTileAt(wp.x, wp.y);
     if (!tile) {
-      this.selectedCoord = null;
-      this.callbacks.onSelectTile(null);
-      this.redrawHighlights();
-      this.redrawTokensAndLabels();
+      if (this.viewMode === 'table') {
+        this.selectedCoord = null;
+        this.callbacks.onSelectTile(null);
+        this.redrawHighlights();
+        this.redrawTokensAndLabels();
+      }
       return;
     }
 
@@ -4305,6 +4406,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.callbacks.onSelectTile(this.selectedCoord);
     this.redrawHighlights();
     this.redrawTokensAndLabels();
+    if (this.viewMode !== 'table') return;
 
     if (this.mode.kind === 'basic_strike' || this.mode.kind === 'card') {
       const cardDef = this.mode.kind === 'card' ? this.content.cards.get(this.mode.cardId) : undefined;

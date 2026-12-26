@@ -157,13 +157,13 @@ describe('Hollowhearth Continuous 360-Degree Isometric Projection, Table Geometr
     }
   });
 
-  it('Zoom min (0.6x) and max (2.0x) clamp hold and screen-to-world picking lands on the exact tile across angles', () => {
-    const clampZoom = (z: number) => Math.max(0.6, Math.min(2.0, z));
+  it('Zoom min (0.6x) and max (1.2x) clamp hold and screen-to-world picking lands on the exact tile across angles', () => {
+    const clampZoom = (z: number) => Math.max(0.6, Math.min(1.2, z));
     expect(clampZoom(0.2)).toBe(0.6);
     expect(clampZoom(0.6)).toBe(0.6);
     expect(clampZoom(1.0)).toBe(1.0);
-    expect(clampZoom(2.0)).toBe(2.0);
-    expect(clampZoom(3.5)).toBe(2.0);
+    expect(clampZoom(1.2)).toBe(1.2);
+    expect(clampZoom(2.0)).toBe(1.2);
 
     const baseZoom = 0.72;
     const vw = 1920;
@@ -171,7 +171,7 @@ describe('Hollowhearth Continuous 360-Degree Isometric Projection, Table Geometr
 
     for (const deg of [0, 37, 135, 270]) {
       const rad = degToRad(deg);
-      for (const uz of [0.6, 1.0, 2.0]) {
+      for (const uz of [0.6, 1.0, 1.2]) {
         const effZoom = baseZoom * uz;
         const worldViewX = -vw / (2 * effZoom);
         const worldViewY = -vh / (2 * effZoom);

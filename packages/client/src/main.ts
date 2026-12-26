@@ -675,6 +675,8 @@ class HollowhearthApp {
       animateZoomTo: (z: number, ms?: number) => this.boardScene.animateZoomTo(z, ms),
       resetView: () => this.boardScene.resetView(),
       getUserZoom: () => this.boardScene.getUserZoom(),
+      getSelectedCoord: () => this.boardScene.getSelectedCoord(),
+      getCameraState: () => this.boardScene.getCameraState(),
       getTileScreenPosition: (coord: Coord) => this.boardScene.getTileScreenPosition(coord),
       startSinglePlayer: (explorerId?: string, seed?: string) => this.startSinglePlayerRun(explorerId, seed),
       dismissModifierCard: () => {
@@ -2951,26 +2953,7 @@ class HollowhearthApp {
         </div>
       `;
 
-      // Clicking off the open book page onto the room/table closes the book (without blocking right-drag 360 orbit!)
-      if (this.bookOpen && !isSlidingOut) {
-        const onDocClick = (ev: MouseEvent) => {
-          if (ev.button !== 0 || this.viewPhase !== 'room' || !this.bookOpen) {
-            window.removeEventListener('mousedown', onDocClick);
-            return;
-          }
-          const target = ev.target as HTMLElement | null;
-          if (
-            target?.closest('#boss-book-panel') ||
-            target?.closest('#room-prep-panel') ||
-            target?.closest('.rotate-btn')
-          ) {
-            return;
-          }
-          window.removeEventListener('mousedown', onDocClick);
-          this.handleCloseBook();
-        };
-        window.addEventListener('mousedown', onDocClick);
-      }
+      // Quick Fix: Book closes ONLY via the Close Book button (never on table, board, or room background clicks!)
       this.hudOverlay.querySelector('#btn-close-book')?.addEventListener('click', () => {
         this.handleCloseBook();
       });

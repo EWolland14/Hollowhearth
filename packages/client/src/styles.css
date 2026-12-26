@@ -3196,9 +3196,9 @@ body,
 }
 
 .room-view-shell .rotate-controls-layer {
-  left: max(548px, calc(34vw + 48px));
+  left: 544px;
   right: 18px;
-  top: 38%;
+  top: 40%;
 }
 
 .hud-fade-in {
@@ -3222,9 +3222,9 @@ body,
     width: min(460px, 36.5vw);
   }
   .room-view-shell .rotate-controls-layer {
-    left: max(490px, calc(36.5vw + 28px));
+    left: 486px;
     right: 14px;
-    top: 36%;
+    top: 38%;
   }
   .book-folio {
     padding: 14px 16px;
