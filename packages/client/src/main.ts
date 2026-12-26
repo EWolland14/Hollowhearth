@@ -616,15 +616,15 @@ class HollowhearthApp {
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (ev.key === 'Escape' && this.mode.kind !== 'move') {
         this.cancelSelection();
-      } else if (this.screen === 'game' && (ev.key === 'q' || ev.key === 'Q')) {
+      } else if (this.screen === 'game' && this.viewPhase === 'table_preview' && (ev.key === 'q' || ev.key === 'Q')) {
         this.boardScene.setHeldRotateKey('q', true);
-      } else if (this.screen === 'game' && (ev.key === 'e' || ev.key === 'E')) {
+      } else if (this.screen === 'game' && this.viewPhase === 'table_preview' && (ev.key === 'e' || ev.key === 'E')) {
         this.boardScene.setHeldRotateKey('e', true);
-      } else if (this.screen === 'game' && (ev.key === '+' || ev.key === '=')) {
+      } else if (this.screen === 'game' && this.viewPhase !== 'room' && (ev.key === '+' || ev.key === '=')) {
         this.boardScene.setUserZoom(this.boardScene.getUserZoom() + 0.2);
-      } else if (this.screen === 'game' && (ev.key === '-' || ev.key === '_')) {
+      } else if (this.screen === 'game' && this.viewPhase !== 'room' && (ev.key === '-' || ev.key === '_')) {
         this.boardScene.setUserZoom(this.boardScene.getUserZoom() - 0.2);
-      } else if (this.screen === 'game' && ev.key === '0') {
+      } else if (this.screen === 'game' && this.viewPhase !== 'room' && ev.key === '0') {
         this.boardScene.resetView();
       }
     });
@@ -773,21 +773,26 @@ class HollowhearthApp {
     this.hudFadeIn = false;
     this.screen = 'game';
     this.syncAll();
+    this.boardScene.setRotationAllowed(false);
+    this.boardScene.setAngleDeg(0);
     this.boardScene.setViewModeImmediate('room');
   }
 
-  /** Strict One-Way Lock-In Gate: book MUST be closed before locking in; once locked in, Preview & Back hide and full transition plays! */
+  /** Strict One-Way Lock-In Gate: book MUST be closed before locking in; once locked in, Preview, Back & rotation disable until round ends! */
   private checkAndTriggerTableTransition(): void {
     if (this.viewPhase !== 'room') return;
     if (!this.prepLockedIn || this.bookOpen) {
       this.renderGameHud();
       return;
     }
+    this.boardScene.setRotationAllowed(false);
+    this.boardScene.setAngleDeg(0);
     this.viewPhase = 'transition_to_table';
     this.hudFadeIn = false;
     this.renderGameHud();
     this.boardScene.transitionToTableView(
       () => {
+        this.boardScene.setRotationAllowed(false);
         this.viewPhase = 'table';
         this.hudFadeIn = true;
         this.renderGameHud();
@@ -806,14 +811,16 @@ class HollowhearthApp {
     this.renderGameHud();
   }
 
-  /** Section 3: Short (~1s) non-destructive preview of the board in Table View with a Back button; repeatable until lock-in! */
+  /** Section 5: Short (~1s) non-destructive preview of the board in Table View with Back button & rotation enabled; repeatable until lock-in! */
   private handlePreviewTable(): void {
     if (this.viewPhase !== 'room' || this.prepLockedIn) return;
+    this.boardScene.setRotationAllowed(false);
     this.viewPhase = 'preview_to_table';
     this.renderGameHud();
     this.boardScene.transitionToTableView(
       () => {
         this.viewPhase = 'table_preview';
+        this.boardScene.setRotationAllowed(true);
         this.renderGameHud();
       },
       1000,
@@ -821,9 +828,11 @@ class HollowhearthApp {
     );
   }
 
-  /** Section 3: Short (~1s) return from Table Preview to Room View without altering book or prep choices! */
+  /** Section 4 & 5: Snaps table back to default angle (0 deg), hides rotate controls, and returns (~1s) to Room View preserving all prep choices! */
   private handlePreviewBack(): void {
     if (this.viewPhase !== 'table_preview' || this.prepLockedIn) return;
+    this.boardScene.setRotationAllowed(false);
+    this.boardScene.setAngleDeg(0);
     this.viewPhase = 'preview_to_room';
     this.renderGameHud();
     this.boardScene.transitionToRoomView(() => {
@@ -832,7 +841,7 @@ class HollowhearthApp {
     }, 1000);
   }
 
-  /** Section 4: One-way lock-in for the round. Book must be closed first! */
+  /** Section 6: One-way lock-in for the round. Book must be closed first! */
   private handleTogglePrepLockIn(): void {
     if (this.viewPhase !== 'room' || this.prepLockedIn) return;
     if (this.bookOpen) {
@@ -843,7 +852,7 @@ class HollowhearthApp {
     this.checkAndTriggerTableTransition();
   }
 
-  /** Section 4: Returning to Room View is strictly blocked during an active round; allowed only after win or loss for next prep! */
+  /** Section 6: Returning to Room View is strictly blocked during an active round; allowed only after win or loss for next prep! */
   public returnToRoomView(): boolean {
     if (this.state && this.state.status === 'active') {
       return false;
@@ -851,6 +860,8 @@ class HollowhearthApp {
     if (this.viewPhase === 'room' || this.viewPhase === 'transition_to_room') {
       return false;
     }
+    this.boardScene.setRotationAllowed(false);
+    this.boardScene.setAngleDeg(0);
     if (this.isSinglePlayer && this.state && this.state.status !== 'active') {
       const activeExp = getActiveExplorer(this.state);
       const nextSeed = `hollow-${Date.now().toString(36)}-${Math.floor(Math.random() * 999)}`;
@@ -3070,7 +3081,6 @@ class HollowhearthApp {
         <div class="room-view-shell" id="room-view-shell">
           ${bookPanelHtml}
           ${prepPanelHtml}
-          ${isSlidingOut || isReturning ? '' : rotateButtonsHtml}
         </div>
       `;
 
@@ -3211,7 +3221,6 @@ class HollowhearthApp {
         ${beastBannerHtml}
         ${pauseBannerHtml}
       </div>
-      ${rotateButtonsHtml}
       <div class="${this.hudFadeIn ? 'hud-fade-in' : ''}">${bottomHudHtml}</div>
       ${marketPanelHtml}
       ${springModalHtml}

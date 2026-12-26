@@ -138,6 +138,7 @@ export class IsometricBoardScene extends Phaser.Scene {
 
   // Section 1 & 2 Two Camera Views (Room View & Table View) + Smooth 3s Transition State
   private viewMode: CameraViewMode = 'room';
+  private rotationAllowed = false;
   private roomVisibility = 1; // 1 = full room + legs visible, 0 = pure wood table view (no room/legs)
   private transitionTween: Phaser.Tweens.Tween | null = null;
   private transitionCamPose: { x: number; y: number; zoom: number } | null = null;
@@ -312,6 +313,9 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (!this.cameras?.main) return;
       const isRight = pointer.button === 2 || pointer.rightButtonDown();
       if (isRight) {
+        if (!this.rotationAllowed || this.viewMode !== 'table') {
+          return;
+        }
         this.isRightRotating = true;
         this.isDragging = false;
         this.didPanDrag = false;
@@ -406,7 +410,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         _deltaX: number,
         deltaY: number
       ) => {
-        if (!deltaY) return;
+        if (!deltaY || this.viewMode !== 'table') return;
         const factor = deltaY < 0 ? 1.12 : 1 / 1.12;
         this.setUserZoom(this.userZoom * factor, pointer.x, pointer.y);
       }
@@ -429,9 +433,9 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   public update(time: number, delta: number): void {
-    // Smooth continuous Q / E held rotation (90 deg/sec)
+    // Smooth continuous Q / E held rotation ONLY when rotation is enabled (Preview Table mode)
     const dir = (this.heldKeys.e ? 1 : 0) - (this.heldKeys.q ? 1 : 0);
-    if (dir !== 0 && this.boardTex && this.state) {
+    if (this.rotationAllowed && this.viewMode === 'table' && dir !== 0 && this.boardTex && this.state) {
       if (this.rotateTween) {
         this.rotateTween.stop();
         this.rotateTween = null;
@@ -467,7 +471,21 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
+  public setRotationAllowed(allowed: boolean): void {
+    this.rotationAllowed = allowed;
+    if (!allowed) {
+      this.isRightRotating = false;
+      this.heldKeys.q = false;
+      this.heldKeys.e = false;
+    }
+  }
+
+  public isRotationAllowed(): boolean {
+    return this.rotationAllowed;
+  }
+
   public setHeldRotateKey(key: 'q' | 'e', pressed: boolean): void {
+    if (pressed && (!this.rotationAllowed || this.viewMode !== 'table')) return;
     this.heldKeys[key] = pressed;
   }
 
@@ -507,8 +525,9 @@ export class IsometricBoardScene extends Phaser.Scene {
     return (Math.round(this.angleDeg / 90) % 4) as RotationStep;
   }
 
-  /** Smoothly rotates the table and board by `deltaDeg` (e.g., ±15 deg per button click) through 360 degrees. */
+  /** Smoothly rotates the table and board by `deltaDeg` (e.g., ±15 deg per button click) ONLY when rotation is allowed. */
   public rotateByDegrees(deltaDeg: number): void {
+    if (!this.rotationAllowed || this.viewMode !== 'table') return;
     if (this.rotateTween) {
       this.rotateTween.stop();
       this.rotateTween = null;
@@ -830,9 +849,9 @@ export class IsometricBoardScene extends Phaser.Scene {
     const tableMetrics = computeRoundTableMetrics(w, h, 1.5);
 
     if (targetMode === 'room') {
-      // Quick Fix: Table is SMALL in the background, resting all 4 feet squarely on the crimson carpet,
-      // clear of both the Book (left) and Prep panels (bottom-right), with the entire rim uncropped!
-      const roomZoom = Phaser.Math.Clamp(0.195 * (vw / 1920), 0.135, 0.21);
+      // Section 1: Table is small, in the background on the left of the room view, lowered onto the crimson rug
+      // so ALL FOUR feet and their soft <=35% contact shadows sit fully inside the rug's edges (clear of Book & right Prep panel)!
+      const roomZoom = Phaser.Math.Clamp(0.188 * (vw / 1920), 0.132, 0.20);
       const defaultLegs = computeTableLegGeometry(
         tableMetrics.rx,
         tableMetrics.ry,
@@ -842,8 +861,8 @@ export class IsometricBoardScene extends Phaser.Scene {
         515
       );
       const frontFootWorldY = Math.max(...defaultLegs.map((l) => l.footY));
-      const targetScreenX = vw <= 1440 ? vw * 0.485 : vw * 0.455;
-      const targetFootScreenY = vw <= 1440 ? vh * 0.728 : vh * 0.760;
+      const targetScreenX = vw <= 1440 ? vw * 0.452 : vw * 0.448;
+      const targetFootScreenY = vw <= 1440 ? vh * 0.840 : vh * 0.848;
       return {
         x: tableMetrics.centerX - (targetScreenX - vw / 2) / roomZoom,
         y: frontFootWorldY - (targetFootScreenY - vh / 2) / roomZoom,
@@ -1144,8 +1163,11 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
-  /** Sets user zoom strictly clamped to [0.6x, 1.2x] (and capped in Table View so the table rim stays on screen!). */
+  /** Sets user zoom strictly clamped to [0.6x, 1.2x] in Table View (disabled in Room View!). */
   public setUserZoom(nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): number {
+    if (this.viewMode === 'room') {
+      return this.userZoom;
+    }
     const maxAllowedUserZoom =
       this.viewMode === 'table' ? this.getMaxTableUserZoom() : this.maxUserZoom;
     const clamped = Phaser.Math.Clamp(
