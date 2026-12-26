@@ -591,11 +591,9 @@ class HollowhearthApp {
       if (ev.key === 'Escape' && this.mode.kind !== 'move') {
         this.cancelSelection();
       } else if (this.screen === 'game' && (ev.key === 'q' || ev.key === 'Q')) {
-        this.boardScene.rotate(-1);
-        this.renderGameHud();
+        this.boardScene.setHeldRotateKey('q', true);
       } else if (this.screen === 'game' && (ev.key === 'e' || ev.key === 'E')) {
-        this.boardScene.rotate(1);
-        this.renderGameHud();
+        this.boardScene.setHeldRotateKey('e', true);
       } else if (this.screen === 'game' && (ev.key === '+' || ev.key === '=')) {
         this.boardScene.setUserZoom(this.boardScene.getUserZoom() + 0.2);
       } else if (this.screen === 'game' && (ev.key === '-' || ev.key === '_')) {
@@ -603,6 +601,19 @@ class HollowhearthApp {
       } else if (this.screen === 'game' && ev.key === '0') {
         this.boardScene.resetView();
       }
+    });
+
+    window.addEventListener('keyup', (ev) => {
+      if (ev.key === 'q' || ev.key === 'Q') {
+        this.boardScene.setHeldRotateKey('q', false);
+      } else if (ev.key === 'e' || ev.key === 'E') {
+        this.boardScene.setHeldRotateKey('e', false);
+      }
+    });
+
+    window.addEventListener('blur', () => {
+      this.boardScene.setHeldRotateKey('q', false);
+      this.boardScene.setHeldRotateKey('e', false);
     });
 
     window.addEventListener('resize', () => {
@@ -618,6 +629,8 @@ class HollowhearthApp {
       getBoardScene: () => this.boardScene,
       getSoundManager: () => this.sound,
       getCenteringMetrics: () => this.boardScene.getCenteringMetrics(),
+      getAngleDeg: () => this.boardScene.getAngleDeg(),
+      setAngleDeg: (deg: number) => this.boardScene.setAngleDeg(deg),
       setZoom: (z: number) => this.boardScene.setUserZoom(z),
       animateZoomTo: (z: number, ms?: number) => this.boardScene.animateZoomTo(z, ms),
       resetView: () => this.boardScene.resetView(),
@@ -1969,8 +1982,8 @@ class HollowhearthApp {
       : `<div class="code-tag seed-tag" title="Shareable run seed"><span class="round-label">Seed</span><span class="code-value">${escapeHtml(this.state.seed)}</span></div>`;
 
     const compass = getLairCompassDirection(this.state);
-    const rotDeg = this.boardScene ? this.boardScene.getRotation() * 90 : 0;
-    // Grid-north in isometric view points up-right (-45deg); add sector*45deg + camera rotation
+    const rotDeg = this.boardScene ? this.boardScene.getAngleDeg() : 0;
+    // Grid-north in isometric view points up-right (-45deg); add sector*45deg + continuous camera angle
     const needleDeg = compass.sectorIndex * 45 - 45 + rotDeg;
 
     const topHudHtml = `
@@ -2054,11 +2067,11 @@ class HollowhearthApp {
 
     const rotateButtonsHtml = `
       <div class="rotate-controls-layer" aria-label="Camera Rotation">
-        <button type="button" class="rotate-btn" id="btn-rotate-left" title="Rotate Left (Q)" aria-label="Rotate Left">
+        <button type="button" class="rotate-btn" id="btn-rotate-left" title="Rotate Left 15° (Hold Q or Right-Drag)" aria-label="Rotate Left 15 degrees">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
           <span class="rotate-key">Q</span>
         </button>
-        <button type="button" class="rotate-btn" id="btn-rotate-right" title="Rotate Right (E)" aria-label="Rotate Right">
+        <button type="button" class="rotate-btn" id="btn-rotate-right" title="Rotate Right 15° (Hold E or Right-Drag)" aria-label="Rotate Right 15 degrees">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
           <span class="rotate-key">E</span>
         </button>
@@ -2716,13 +2729,11 @@ class HollowhearthApp {
     });
 
     this.hudOverlay.querySelector('#btn-rotate-left')?.addEventListener('click', () => {
-      this.boardScene.rotate(-1);
-      this.renderGameHud();
+      this.boardScene.rotateByDegrees(-15);
     });
 
     this.hudOverlay.querySelector('#btn-rotate-right')?.addEventListener('click', () => {
-      this.boardScene.rotate(1);
-      this.renderGameHud();
+      this.boardScene.rotateByDegrees(15);
     });
 
     this.hudOverlay.querySelector('#btn-zoom-in')?.addEventListener('click', () => {

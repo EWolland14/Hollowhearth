@@ -219,7 +219,7 @@ export function getRelicPassiveBonus(
   return total;
 }
 
-/** True if explorer is Corin (passiveId === 'rangers_trail') and stands on a tile adjacent to Overgrown Terraces. */
+/** True if explorer is Emmett (passiveId === 'rangers_trail') and stands on a tile adjacent to Overgrown Terraces. */
 export function isRangersTrailActive(state: GameState, explorer: ExplorerState): boolean {
   if (explorer.passiveId !== 'rangers_trail') return false;
   return getCardinalNeighbors(explorer.position, state.width, state.height).some((n) => {
@@ -1483,7 +1483,7 @@ export function moveExplorer(
     data: { to: { ...target }, speedRemaining: active.speedRemaining }
   });
 
-  // Corin's Ranger's Trail
+  // Emmett's Ranger's Trail
   if (!active.rangersTrailAppliedThisTurn && isRangersTrailActive(next, active)) {
     active.rangersTrailAppliedThisTurn = true;
     active.speedRemaining += 1;

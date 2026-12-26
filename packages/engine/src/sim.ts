@@ -691,7 +691,7 @@ function main(): void {
   );
 
   console.log('\n=== 4-PLAYER MULTIPLAYER SIMULATION (1,000 SEEDED GAMES) ===');
-  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'brenna'], false, 1000, 's4-mp-4p', false);
+  const mp = simulateBatch(['aldric', 'kestrel', 'seraphine', 'noemie'], false, 1000, 's4-mp-4p', false);
   console.log(
     `4P Co-op   | len=${mp.avgRounds.toFixed(1)} | win=${mp.winRate.toFixed(1)}% (${mp.wins}W/${mp.losses}L/${mp.timeouts}T) | endHP=${mp.avgEndHealth.toFixed(2)} | gamble=${mp.gamblePerGame.toFixed(2)}/g | ambush=${mp.ambushTotal} | pairs=${mp.pairTotal} | nestSpawns=${mp.nestSpawnsTotal} | altar=${mp.altarUsesTotal} well=${mp.wellUsesTotal}`
   );

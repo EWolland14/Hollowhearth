@@ -20,17 +20,22 @@ import {
   type TileState
 } from '@hollowhearth/engine';
 import {
-  computeCenteredMatVertices,
   computeMapWorldBounds,
-  computeTileDepth,
-  gridToIso,
+  computeRoundTableMetrics,
+  computeTileDepthAngle,
+  degToRad,
+  getBoardOuterCorners,
+  getTileTopCorners,
+  getVisibleTileSideFaces,
+  gridPointToIsoAngle,
   HALF_TILE_H,
   HALF_TILE_W,
   isoToFlatGrid,
-  pointInDiamond,
-  stepRotation,
+  normalizeAngleDeg,
+  pointInRotatedTile,
   tileSkirtPx,
   type BoundingBox,
+  type IsoPoint,
   type RotationStep
 } from './projection.js';
 
@@ -95,6 +100,9 @@ export class IsometricBoardScene extends Phaser.Scene {
   private fxLayer!: Phaser.GameObjects.Container;
 
   private tableImage!: Phaser.GameObjects.Image;
+  private roomImage: Phaser.GameObjects.Image | null = null;
+  private roomDimGfx: Phaser.GameObjects.Graphics | null = null;
+  private candleGfx: Phaser.GameObjects.Graphics | null = null;
   private boardImage!: Phaser.GameObjects.Image;
   private boardTex!: Phaser.Textures.CanvasTexture;
   private highlightGfx!: Phaser.GameObjects.Graphics;
@@ -106,9 +114,12 @@ export class IsometricBoardScene extends Phaser.Scene {
   private hoveredCoord: Coord | null = null;
   private selectedCoord: Coord | null = null;
   private isDragging = false;
+  private isRightRotating = false;
   private didPanDrag = false;
   private dragStart = { x: 0, y: 0 };
   private camStart = { x: 0, y: 0 };
+  private rotateDragStartX = 0;
+  private rotateDragStartAngle = 0;
 
   // Section 8 Zoom & Pan state (0.6x to 2.0x relative to fitted base zoom)
   private baseFitZoom = 0.72;
@@ -118,18 +129,19 @@ export class IsometricBoardScene extends Phaser.Scene {
   private readonly minUserZoom = 0.6;
   private readonly maxUserZoom = 2.0;
 
-  // 4-step 90-degree camera rotation state (animates smoothly over 0.3s)
-  private rotation: RotationStep = 0;
-  private angleOffsetRad = 0;
-  private rotating = false;
+  // Stage 1 (Section 3): Full continuous 360-degree orbit rotation state
+  private angleDeg = 0;
+  private rotateTween: Phaser.Tweens.Tween | null = null;
+  private heldKeys = { q: false, e: false };
+  private roomCoverRect = { x: 0, y: 0, w: 1920, h: 1080 };
 
-  // Dynamic world-space bounding boxes computed from all 144 projected tiles (zero hardcoded map offsets)
+  // Dynamic world-space bounding boxes computed from all projected tiles + round table
   private lastMapWorldBounds: BoundingBox | null = null;
   private lastMatWorldBounds: BoundingBox | null = null;
-  private boardCanvasW = 1660;
-  private boardCanvasH = 1040;
-  private boardOriginX = 830;
-  private boardOriginY = 520;
+  private boardCanvasW = 1860;
+  private boardCanvasH = 1140;
+  private boardOriginX = 930;
+  private boardOriginY = 560;
 
   constructor(callbacks: BoardCallbacks) {
     super('IsometricBoardScene');
@@ -142,9 +154,9 @@ export class IsometricBoardScene extends Phaser.Scene {
       'aldric_goldvane',
       'kestrel_ravenshade',
       'seraphine_bladewind',
-      'brenna_emberleaf',
+      'noemie_emberleaf',
       'dorvan_stonefist',
-      'corin_thornwood'
+      'emmett_thornwood'
     ];
     for (const sid of charSpriteIds) {
       this.load.image(`char_${sid}`, `/assets/chars/${sid}.png`);
@@ -155,6 +167,8 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.load.image('mob_overgrown_terraces', '/assets/props/mob_overgrown_terraces.png');
     this.load.image('boss_titan', '/assets/boss_titan.png');
     this.load.image('loc_campsite', '/assets/props/loc_campsite.png');
+    this.load.image('medieval_room_bg', '/assets/medieval_room_bg.jpg');
+    this.load.image('round_table_top', '/assets/round_table_top.png');
 
     // High-detail sculpted 3D isometric terrain tile textures
     for (const tk of [
@@ -218,7 +232,8 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   create(): void {
-    // 1. Dark Polished Wood Table backdrop (fixed to viewport, always fills 100% regardless of camera zoom)
+    // 1. Fixed Medieval Room Backdrop (stone walls, timber beams, shelf, chalkboard, cauldron hearth, rug, books, wall sconces).
+    // Never rotates with the table; only the sconce candle flames flicker slowly (disabled under Reduced Motion).
     const initW = this.scale.width || 1920;
     const initH = this.scale.height || 1080;
     this.buildTableTexture(initW, initH);
@@ -228,7 +243,17 @@ export class IsometricBoardScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setDepth(0);
 
-    // 2. High-detail 2D CanvasTexture for Recessed Slate Mat + 10x10 Raised Isometric Tiles, Cliffs, Obstacles & Structures
+    if (this.textures.exists('medieval_room_bg')) {
+      this.roomImage = this.add
+        .image(initW / 2, initH / 2, 'medieval_room_bg')
+        .setOrigin(0.5, 0.5)
+        .setScrollFactor(0)
+        .setDepth(1);
+    }
+    this.roomDimGfx = this.add.graphics().setScrollFactor(0).setDepth(2);
+    this.candleGfx = this.add.graphics().setScrollFactor(0).setDepth(3);
+
+    // 2. High-detail 2D CanvasTexture for Round Iron-Banded Wooden Table + Centered Square Board + 3D Sculpted Tiles
     if (this.textures.exists('iso_board_tex')) {
       this.textures.remove('iso_board_tex');
     }
@@ -244,18 +269,36 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.tokenGfx = this.add.graphics().setDepth(28);
     // 5. Original Explorer, Monster, and Beast Sprites (depth-sorted by y)
     this.entityLayer = this.add.container(0, 0).setDepth(34);
-    // 6. Crisp non-overlapping nameplates
+    // 6. Crisp non-overlapping upright nameplates
     this.labelLayer = this.add.container(0, 0).setDepth(42);
     // 7. Light confirmed-only combat VFX & floating numbers
     this.fxLayer = this.add.container(0, 0).setDepth(50);
 
+    // Suppress context menu on the game canvas so right-click drag smoothly orbits 360 degrees
+    this.input.mouse?.disableContextMenu();
+
     this.fitCameraToBoard();
 
-    // Pointer interaction (Section 8):
+    // Pointer interaction (Section 3 + Zoom/Pan):
+    // - Right-click drag anywhere smoothly orbits the table & board through 360 degrees.
     // - Drag on empty space or hold middle mouse button to pan. Left-clicks on tiles NEVER pan.
     // - Mouse wheel & trackpad pinch zoom toward cursor between 0.6x and 2.0x.
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (!this.cameras?.main) return;
+      const isRight = pointer.button === 2 || pointer.rightButtonDown();
+      if (isRight) {
+        this.isRightRotating = true;
+        this.isDragging = false;
+        this.didPanDrag = false;
+        this.rotateDragStartX = pointer.x;
+        this.rotateDragStartAngle = this.angleDeg;
+        if (this.rotateTween) {
+          this.rotateTween.stop();
+          this.rotateTween = null;
+        }
+        this.callbacks.onHover(null);
+        return;
+      }
       const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
       const hitTile = this.pickTileAt(wp.x, wp.y);
       const isMiddle = pointer.button === 1 || pointer.middleButtonDown();
@@ -271,6 +314,16 @@ export class IsometricBoardScene extends Phaser.Scene {
     });
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (this.isRightRotating && pointer.rightButtonDown()) {
+        const dx = pointer.x - this.rotateDragStartX;
+        const nextAngle = normalizeAngleDeg(this.rotateDragStartAngle + dx * 0.35);
+        if (Math.abs(nextAngle - this.angleDeg) > 0.01) {
+          this.angleDeg = nextAngle;
+          this.redrawAll();
+        }
+        this.callbacks.onHover(null);
+        return;
+      }
       if (this.isDragging && (pointer.leftButtonDown() || pointer.middleButtonDown())) {
         const dx = pointer.x - this.dragStart.x;
         const dy = pointer.y - this.dragStart.y;
@@ -289,6 +342,7 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     this.input.on('gameout', () => {
       this.isDragging = false;
+      this.isRightRotating = false;
       if (this.hoveredCoord) {
         this.hoveredCoord = null;
         this.redrawHighlights();
@@ -297,6 +351,10 @@ export class IsometricBoardScene extends Phaser.Scene {
     });
 
     this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.button === 2 || this.isRightRotating) {
+        this.isRightRotating = false;
+        return;
+      }
       const wasPan = this.didPanDrag;
       this.isDragging = false;
       this.didPanDrag = false;
@@ -335,6 +393,25 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
+  public update(time: number, delta: number): void {
+    // Smooth continuous Q / E held rotation (90 deg/sec)
+    const dir = (this.heldKeys.e ? 1 : 0) - (this.heldKeys.q ? 1 : 0);
+    if (dir !== 0 && this.boardTex && this.state) {
+      if (this.rotateTween) {
+        this.rotateTween.stop();
+        this.rotateTween = null;
+      }
+      const speedDegPerSec = this.reducedMotion ? 75 : 92;
+      this.angleDeg = normalizeAngleDeg(this.angleDeg + dir * speedDegPerSec * (delta / 1000));
+      this.redrawAll();
+    }
+
+    // Slow wall-sconce candle flame flicker only (static under Reduced Motion)
+    if (this.candleGfx) {
+      this.drawCandleFlames(time);
+    }
+  }
+
   public sync(state: GameState, content: ContentBundle, mode: BoardInteractionMode): void {
     const firstSync = !this.state;
     this.state = state;
@@ -350,54 +427,85 @@ export class IsometricBoardScene extends Phaser.Scene {
 
   public setReducedMotion(enabled: boolean): void {
     this.reducedMotion = enabled;
+    if (this.candleGfx) {
+      this.drawCandleFlames(0);
+    }
+  }
+
+  public setHeldRotateKey(key: 'q' | 'e', pressed: boolean): void {
+    this.heldKeys[key] = pressed;
+  }
+
+  private getAngleRad(): number {
+    return degToRad(this.angleDeg);
   }
 
   private project(x: number, y: number, h: number): { x: number; y: number } {
     const w = this.state?.width ?? 12;
     const ht = this.state?.height ?? 12;
-    return gridToIso(x, y, h, w, ht, this.rotation, this.angleOffsetRad);
+    return gridPointToIsoAngle(x, y, h, w, ht, this.getAngleRad());
   }
 
   private tileDepth(x: number, y: number): number {
     const w = this.state?.width ?? 12;
     const ht = this.state?.height ?? 12;
-    return computeTileDepth(x, y, w, ht, this.rotation, this.angleOffsetRad);
+    return computeTileDepthAngle(x, y, w, ht, this.getAngleRad());
   }
 
-  public getRotation(): RotationStep {
-    return this.rotation;
+  public getAngleDeg(): number {
+    return Math.round(this.angleDeg * 100) / 100;
   }
 
-  /** Rotates camera left (-1) or right (+1) in four exact 90-degree steps over 0.3s, recentering the map on the mat. */
-  public rotate(delta: -1 | 1): void {
-    if (this.rotating || !this.tweens) return;
-    const nextRot = stepRotation(this.rotation, delta);
-    const startOffset = -delta * (Math.PI / 2);
-    this.rotation = nextRot;
-    if (this.reducedMotion) {
-      this.angleOffsetRad = 0;
+  public setAngleDeg(deg: number): void {
+    if (this.rotateTween) {
+      this.rotateTween.stop();
+      this.rotateTween = null;
+    }
+    this.angleDeg = normalizeAngleDeg(deg);
+    if (this.boardTex && this.state) {
       this.redrawAll();
-      this.fitCameraToBoard();
+    }
+  }
+
+  /** Legacy 0..3 quadrant getter derived from continuous angleDeg. */
+  public getRotation(): RotationStep {
+    return (Math.round(this.angleDeg / 90) % 4) as RotationStep;
+  }
+
+  /** Smoothly rotates the table and board by `deltaDeg` (e.g., ±15 deg per button click) through 360 degrees. */
+  public rotateByDegrees(deltaDeg: number): void {
+    if (this.rotateTween) {
+      this.rotateTween.stop();
+      this.rotateTween = null;
+    }
+    const startDeg = this.angleDeg;
+    const targetDeg = startDeg + deltaDeg;
+    if (this.reducedMotion || !this.tweens) {
+      this.angleDeg = normalizeAngleDeg(targetDeg);
+      if (this.boardTex && this.state) this.redrawAll();
       return;
     }
-    this.rotating = true;
-    const proxy = { offset: startOffset };
-    this.tweens.add({
+    const proxy = { deg: startDeg };
+    this.rotateTween = this.tweens.add({
       targets: proxy,
-      offset: 0,
-      duration: 300,
-      ease: 'Cubic.easeInOut',
+      deg: targetDeg,
+      duration: 180,
+      ease: 'Cubic.easeOut',
       onUpdate: () => {
-        this.angleOffsetRad = proxy.offset;
-        this.redrawAll();
+        this.angleDeg = normalizeAngleDeg(proxy.deg);
+        if (this.boardTex && this.state) this.redrawAll();
       },
       onComplete: () => {
-        this.angleOffsetRad = 0;
-        this.rotating = false;
-        this.redrawAll();
-        this.fitCameraToBoard();
+        this.angleDeg = normalizeAngleDeg(targetDeg);
+        this.rotateTween = null;
+        if (this.boardTex && this.state) this.redrawAll();
       }
     });
+  }
+
+  /** Convenience step helper: turns 15 degrees per button click left (-1) or right (+1). */
+  public rotate(delta: -1 | 1): void {
+    this.rotateByDegrees(delta * 15);
   }
 
   /** Smoothly slides ONLY the moving explorer sprite after the rules engine confirms a move. */
@@ -729,13 +837,18 @@ export class IsometricBoardScene extends Phaser.Scene {
     });
   }
 
-  /** Section 8: Reset view fits the 12x12 map to the mat, centers it cleanly, and resets zoom to 1.0x. */
+  /** Section 3 & 8: Reset view returns the board to default angle (0 deg), centers it on the table, and resets zoom to 1.0x. */
   public resetView(): void {
+    if (this.rotateTween) {
+      this.rotateTween.stop();
+      this.rotateTween = null;
+    }
+    this.angleDeg = 0;
     this.userZoom = 1.0;
     this.panOffsetX = 0;
     this.panOffsetY = 0;
+    this.redrawAll();
     this.fitCameraToBoard();
-    this.redrawTokensAndLabels();
     this.callbacks.onZoomChange?.(1.0);
   }
 
@@ -784,9 +897,11 @@ export class IsometricBoardScene extends Phaser.Scene {
     const vh = this.scale.height || window.innerHeight || 1080;
     const isNarrow = vw <= 1180;
     const isCompact = vw <= 1520 || vh <= 840;
-    const topPad = isNarrow ? 128 : isCompact ? 116 : 134;
-    const bottomPad = isNarrow ? 236 : isCompact ? 246 : 276;
-    const sidePad = isNarrow ? 82 : isCompact ? 96 : 114;
+    // Lower the table slightly so the medieval room walls, chalkboard, apothecary shelf & hearth breathe behind it,
+    // while keeping the square board the largest centered focal element with zero HUD overlap.
+    const topPad = isNarrow ? 142 : isCompact ? 132 : 162;
+    const bottomPad = isNarrow ? 216 : isCompact ? 222 : 244;
+    const sidePad = isNarrow ? 76 : isCompact ? 88 : 104;
     const safeLeft = sidePad;
     const safeRight = Math.max(safeLeft + 200, vw - sidePad);
     const safeTop = topPad;
@@ -795,7 +910,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       vw,
       vh,
       safeCenterX: (safeLeft + safeRight) / 2,
-      safeCenterY: (safeTop + safeBottom) / 2
+      safeCenterY: (safeTop + safeBottom) / 2 + 12
     };
   }
 
@@ -811,30 +926,27 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   /**
-   * Computes exact screen-space margins and centers the camera on the actual projected bounding box
-   * of all 144 tiles and their aligned recessed mat. Works across 1920x1080, 1366x768, 1024x768,
-   * all 4 rotation steps, and live window resizes without reload.
+   * Fits and centers the round iron-banded wooden table and centered square board inside the safe play area
+   * across 1920x1080, 1366x768, 1024x768, and every continuous 360-degree angle.
    */
   public fitCameraToBoard(): void {
     if (!this.cameras?.main) return;
     const vw = this.scale.width || window.innerWidth || 1920;
     const vh = this.scale.height || window.innerHeight || 1080;
 
-    // Recompute exact map & mat world bounds from all 144 projected tiles at the current rotation
     const w = this.state?.width ?? 12;
     const h = this.state?.height ?? 12;
     const tileList = this.state ? Object.values(this.state.tiles) : [];
-    const mapBounds = computeMapWorldBounds(tileList, w, h, this.rotation, this.angleOffsetRad);
-    const { bounds: matBounds } = computeCenteredMatVertices(mapBounds, 64, 38);
+    const mapBounds = computeMapWorldBounds(tileList, w, h, 0, this.getAngleRad());
+    const tableMetrics = computeRoundTableMetrics(w, h, 0.58);
     this.lastMapWorldBounds = mapBounds;
-    this.lastMatWorldBounds = matBounds;
+    this.lastMatWorldBounds = tableMetrics.bounds;
 
-    // Safe viewport margins so the centered map + mat never overlaps HUD panels, card hand, or rotate buttons
     const isNarrow = vw <= 1180;
     const isCompact = vw <= 1520 || vh <= 840;
-    const topPad = isNarrow ? 128 : isCompact ? 116 : 134;
-    const bottomPad = isNarrow ? 236 : isCompact ? 246 : 276;
-    const sidePad = isNarrow ? 82 : isCompact ? 96 : 114;
+    const topPad = isNarrow ? 142 : isCompact ? 132 : 162;
+    const bottomPad = isNarrow ? 216 : isCompact ? 222 : 244;
+    const sidePad = isNarrow ? 76 : isCompact ? 88 : 104;
 
     const safeLeft = sidePad;
     const safeRight = Math.max(safeLeft + 200, vw - sidePad);
@@ -843,16 +955,17 @@ export class IsometricBoardScene extends Phaser.Scene {
     const usableW = safeRight - safeLeft;
     const usableH = safeBottom - safeTop;
 
-    const zoomX = usableW / (matBounds.width + 24);
-    const zoomY = usableH / (matBounds.height + 24);
+    const zoomX = usableW / (tableMetrics.bounds.width + 18);
+    const zoomY = usableH / (tableMetrics.bounds.height + 18);
     this.baseFitZoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), 0.36, 0.96);
     this.applyCameraTransform();
   }
 
-  /** Returns live screen-pixel bounding boxes & centering deltas for map vs recessed mat (used by verification). */
+  /** Returns live screen-pixel bounding boxes & centering deltas for board vs round table (used by verification). */
   public getCenteringMetrics(): {
     viewport: { width: number; height: number };
     rotation: RotationStep;
+    angleDeg: number;
     mapScreenBox: BoundingBox;
     matScreenBox: BoundingBox;
     deltaX: number;
@@ -866,10 +979,10 @@ export class IsometricBoardScene extends Phaser.Scene {
       Object.values(this.state.tiles),
       this.state.width,
       this.state.height,
-      this.rotation,
-      this.angleOffsetRad
+      0,
+      this.getAngleRad()
     );
-    const { bounds: matW } = computeCenteredMatVertices(mapW, 64, 38);
+    const tableW = computeRoundTableMetrics(this.state.width, this.state.height, 0.58).bounds;
 
     const toScreenBox = (b: BoundingBox): BoundingBox => {
       const sx1 = (b.minX - cam.worldView.x) * cam.zoom;
@@ -889,10 +1002,11 @@ export class IsometricBoardScene extends Phaser.Scene {
     };
 
     const mapScreenBox = toScreenBox(mapW);
-    const matScreenBox = toScreenBox(matW);
+    const matScreenBox = toScreenBox(tableW);
     return {
       viewport: { width: vw, height: vh },
-      rotation: this.rotation,
+      rotation: this.getRotation(),
+      angleDeg: this.getAngleDeg(),
       mapScreenBox,
       matScreenBox,
       deltaX: Math.abs(mapScreenBox.centerX - matScreenBox.centerX),
@@ -900,12 +1014,92 @@ export class IsometricBoardScene extends Phaser.Scene {
     };
   }
 
+  /** Locks the fixed medieval room backdrop & wall-sconce candles cleanly to the viewport regardless of zoom or rotation. */
   private syncTableBackdropToViewport(): void {
-    if (!this.tableImage || !this.cameras?.main) return;
+    if (!this.cameras?.main) return;
     const vw = this.scale.width || 1920;
     const vh = this.scale.height || 1080;
     const invZoom = 1 / Math.max(0.25, this.cameras.main.zoom);
-    this.tableImage.setOrigin(0.5, 0.5).setPosition(vw / 2, vh / 2).setScale(invZoom);
+
+    if (this.tableImage) {
+      this.tableImage.setOrigin(0.5, 0.5).setPosition(vw / 2, vh / 2).setScale(invZoom);
+    }
+
+    if (this.roomImage) {
+      const texW = this.roomImage.width || 1344;
+      const texH = this.roomImage.height || 756;
+      const coverScale = Math.max(vw / texW, vh / texH);
+      const drawW = texW * coverScale;
+      const drawH = texH * coverScale;
+      this.roomCoverRect = {
+        x: (vw - drawW) / 2,
+        y: (vh - drawH) / 2,
+        w: drawW,
+        h: drawH
+      };
+      this.roomImage
+        .setOrigin(0.5, 0.5)
+        .setPosition(vw / 2, vh / 2)
+        .setScale(coverScale * invZoom)
+        .setAngle(0);
+    }
+
+    if (this.roomDimGfx) {
+      this.roomDimGfx.clear();
+      this.roomDimGfx.setPosition(vw / 2, vh / 2).setScale(invZoom);
+      // Subtle dim warm-charcoal veil over the medieval room so foreground board & UI text stay effortlessly readable
+      this.roomDimGfx.fillStyle(0x09070a, 0.34);
+      this.roomDimGfx.fillRect(-vw / 2, -vh / 2, vw, vh);
+      // Gentle top/bottom edge framing for HUD contrast
+      this.roomDimGfx.fillStyle(0x060508, 0.24);
+      this.roomDimGfx.fillRect(-vw / 2, -vh / 2, vw, 118);
+      this.roomDimGfx.fillStyle(0x060508, 0.28);
+      this.roomDimGfx.fillRect(-vw / 2, vh / 2 - 210, vw, 210);
+    }
+
+    if (this.candleGfx) {
+      this.candleGfx.setPosition(vw / 2, vh / 2).setScale(invZoom);
+      this.drawCandleFlames(this.time?.now ?? 0);
+    }
+  }
+
+  /** Renders slow, gentle candle flame flicker ONLY on the two wall sconces (disabled under Reduced Motion). */
+  private drawCandleFlames(timeMs: number): void {
+    if (!this.candleGfx) return;
+    const vw = this.scale.width || 1920;
+    const vh = this.scale.height || 1080;
+    const rect = this.roomCoverRect;
+    this.candleGfx.clear();
+
+    // Exact measured wick coordinates on medieval_room_bg.jpg
+    const candles = [
+      { u: 0.1042, v: 0.1931, phase: 0.0 },
+      { u: 0.8891, v: 0.2381, phase: 2.3 }
+    ];
+
+    for (const c of candles) {
+      const sx = rect.x + c.u * rect.w - vw / 2;
+      const sy = rect.y + c.v * rect.h - vh / 2;
+      const t = this.reducedMotion ? 0 : timeMs * 0.0024 + c.phase;
+      const pulse = this.reducedMotion ? 0 : Math.sin(t) * 0.5 + Math.sin(t * 1.73) * 0.35 + Math.sin(t * 2.91) * 0.15;
+      const swayX = this.reducedMotion ? 0 : Math.sin(t * 1.35) * 1.1;
+      const flameH = 14 + pulse * 2.2;
+      const glowR = 54 + pulse * 8;
+      const glowA = 0.16 + pulse * 0.035;
+
+      // Soft warm amber candlelight halo
+      this.candleGfx.fillStyle(0xffa438, glowA * 0.55);
+      this.candleGfx.fillCircle(sx, sy - 4, glowR);
+      this.candleGfx.fillStyle(0xffcb68, glowA);
+      this.candleGfx.fillCircle(sx, sy - 4, glowR * 0.45);
+
+      // Outer golden flame teardrop
+      this.candleGfx.fillStyle(0xff9c2e, 0.85);
+      this.candleGfx.fillTriangle(sx - 4.5, sy + 2, sx + 4.5, sy + 2, sx + swayX, sy - flameH);
+      // Bright warm white-gold inner core
+      this.candleGfx.fillStyle(0xfff4c4, 0.96);
+      this.candleGfx.fillTriangle(sx - 2.2, sy + 1, sx + 2.2, sy + 1, sx + swayX * 0.5, sy - flameH * 0.62);
+    }
   }
 
   /**
@@ -1003,7 +1197,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.redrawTokensAndLabels();
   }
 
-  /** Renders the recessed dark slate Board Mat + every 10x10 isometric tile with height sides, cliffs, obstacles & structures. */
+  /** Renders the Round Iron-Banded Wooden Table + Centered Square Board + all 360-deg rotated 3D isometric tiles. */
   private redrawBoardCanvas(): void {
     if (!this.state || !this.content) return;
     const ctx = this.boardTex.getContext();
@@ -1011,32 +1205,30 @@ export class IsometricBoardScene extends Phaser.Scene {
 
     const state = this.state;
     const content = this.content;
+    const angleRad = this.getAngleRad();
 
-    // 1. Compute exact world bounding box of all 144 projected tiles & draw the aligned Recessed Stone Mat
-    const mapBounds = computeMapWorldBounds(
-      Object.values(state.tiles),
-      state.width,
-      state.height,
-      this.rotation,
-      this.angleOffsetRad
-    );
-    const { vertices: matWorldVerts, bounds: matBounds } = computeCenteredMatVertices(mapBounds, 64, 38);
+    // 1. Compute exact world bounds of the round table + square board (centered on world origin 0,0)
+    const mapBounds = computeMapWorldBounds(Object.values(state.tiles), state.width, state.height, 0, angleRad);
+    const tableMetrics = computeRoundTableMetrics(state.width, state.height, 0.58);
     this.lastMapWorldBounds = mapBounds;
-    this.lastMatWorldBounds = matBounds;
+    this.lastMatWorldBounds = tableMetrics.bounds;
 
-    // Position the board CanvasTexture cleanly around the computed mat center (zero hardcoded offset)
-    this.boardOriginX = Math.round(this.boardCanvasW / 2 - matBounds.centerX);
-    this.boardOriginY = Math.round(this.boardCanvasH / 2 - matBounds.centerY);
+    this.boardOriginX = Math.round(this.boardCanvasW / 2);
+    this.boardOriginY = Math.round(this.boardCanvasH / 2 - 26);
     this.boardImage.setPosition(-this.boardOriginX, -this.boardOriginY);
 
-    this.paintRecessedBoardMat(ctx, matWorldVerts);
+    // 2. Paint rotating Round Wooden Table with thick oak planks, iron rim bands, iron rivets, and sturdy legs
+    this.paintRoundWoodenTable(ctx, tableMetrics.rx, tableMetrics.ry, tableMetrics.rimThicknessPx, angleRad);
 
-    // 2. Sort tiles strictly back-to-front by rotated projection depth
+    // 3. Paint Centered Square Game Board Frame sitting flat on the round tabletop
+    const boardCorners = getBoardOuterCorners(state.width, state.height, angleRad, 0.24);
+    this.paintSquareBoardFrame(ctx, boardCorners);
+
+    // 4. Sort tiles strictly back-to-front by continuous rotated depth
     const sorted = Object.values(state.tiles).sort(
       (a, b) => this.tileDepth(a.x, a.y) - this.tileDepth(b.x, b.y)
     );
 
-    // Check which multi-tile structures currently have an explorer inside (roof fades to outline!)
     const occupiedStructures = new Set<string>();
     for (const exp of state.explorers) {
       if (exp.knockedOut) continue;
@@ -1045,42 +1237,43 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
 
     for (const tile of sorted) {
-      const iso = this.project(tile.x, tile.y, tile.revealed ? tile.height : 0);
+      const h = tile.revealed ? tile.height : 0;
+      const iso = this.project(tile.x, tile.y, h);
       const cx = this.boardOriginX + iso.x;
       const cy = this.boardOriginY + iso.y;
-      const skirt = tileSkirtPx(tile.revealed ? tile.height : 0);
+      const skirt = tileSkirtPx(h);
+      const corners = this.tileCanvasCorners(tile.x, tile.y, h, 0);
 
       if (!tile.revealed) {
-        this.paintUnexploredStoneTile(ctx, tile, cx, cy);
+        this.paintUnexploredStoneTile(ctx, tile, cx, cy, corners);
         continue;
       }
 
-      this.paintRevealedTileBlock(ctx, tile, cx, cy, skirt, content);
+      this.paintRevealedTileBlock(ctx, tile, cx, cy, skirt, content, corners);
 
-      // Paint transition overlays, crossings (ramps / bridges), obstacles, features, structures, Monuments
       if (tile.transition) {
-        this.paintTransitionOverlay(ctx, tile, cx, cy);
+        this.paintTransitionOverlay(ctx, tile, cx, cy, corners);
       }
       if (tile.crossing === 'ramp') {
         this.paintStoneRamp(ctx, cx, cy);
       }
       if (tile.crossing === 'bridge') {
-        this.paintStoneBridge(ctx, cx, cy);
+        this.paintStoneBridge(ctx, cx, cy, corners);
       }
       if (tile.feature) {
         this.paintTileFeature(ctx, tile, cx, cy);
       }
       if (tile.obstacle && tile.crossing !== 'bridge') {
-        this.paintObstacle(ctx, tile, cx, cy);
+        this.paintObstacle(ctx, tile, cx, cy, corners);
       }
       if (tile.structureId) {
         this.paintStructurePiece(ctx, tile, cx, cy, occupiedStructures.has(tile.structureId));
       }
       if (tile.cracked) {
-        this.paintCrackedGround(ctx, cx, cy);
+        this.paintCrackedGround(ctx, cx, cy, corners);
       }
       if (tile.cliffSides.length > 0) {
-        this.paintMarkedCliffEdges(ctx, tile, cx, cy);
+        this.paintMarkedCliffEdges(ctx, tile, cx, cy, corners);
       }
       if (tile.monument) {
         this.paintMonumentObelisk(ctx, tile.monument.accentColor, cx, cy);
@@ -1089,68 +1282,282 @@ export class IsometricBoardScene extends Phaser.Scene {
         this.paintCampfireHearth(ctx, cx, cy);
       }
       if (tile.isBeastLair) {
-        this.paintBeastLairSigil(ctx, cx, cy);
+        this.paintBeastLairSigil(ctx, cx, cy, corners);
       }
     }
 
     this.boardTex.refresh();
   }
 
-  /** Draws the physical recessed dark slate/stone mat strictly centered on the projected 144-tile bounding box. */
-  private paintRecessedBoardMat(
+  private tileCanvasCorners(
+    x: number,
+    y: number,
+    h: number,
+    inset = 0
+  ): [IsoPoint, IsoPoint, IsoPoint, IsoPoint] {
+    const w = this.state?.width ?? 12;
+    const ht = this.state?.height ?? 12;
+    const raw = getTileTopCorners(x, y, h, w, ht, this.getAngleRad(), inset);
+    return [
+      { x: this.boardOriginX + raw[0].x, y: this.boardOriginY + raw[0].y },
+      { x: this.boardOriginX + raw[1].x, y: this.boardOriginY + raw[1].y },
+      { x: this.boardOriginX + raw[2].x, y: this.boardOriginY + raw[2].y },
+      { x: this.boardOriginX + raw[3].x, y: this.boardOriginY + raw[3].y }
+    ];
+  }
+
+  private tracePoly(ctx: CanvasRenderingContext2D, pts: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]): void {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    ctx.lineTo(pts[1].x, pts[1].y);
+    ctx.lineTo(pts[2].x, pts[2].y);
+    ctx.lineTo(pts[3].x, pts[3].y);
+    ctx.closePath();
+  }
+
+  /**
+   * Warps a sculpted 2:1 isometric tile PNG (192x120, whose top diamond lies at (96,0)-(192,48)-(96,96)-(0,48))
+   * cleanly onto the exact rotated parallelogram corners [p0, p1, p2, p3] at ANY continuous angle 0..360.
+   */
+  private drawWarpedTileTexture(
     ctx: CanvasRenderingContext2D,
-    matWorldVerts: [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }]
+    img: HTMLImageElement,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
   ): void {
-    const pts = matWorldVerts.map((v) => ({
-      x: this.boardOriginX + v.x,
-      y: this.boardOriginY + v.y
-    }));
+    const W = img.width;
+    const topH = W / 2;
+    const [p0, p1, , p3] = corners;
+    const e1x = p1.x - p0.x;
+    const e1y = p1.y - p0.y;
+    const e2x = p3.x - p0.x;
+    const e2y = p3.y - p0.y;
 
-    const traceMat = (offsetY = 0, expand = 0) => {
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y - expand * 0.5 + offsetY);
-      ctx.lineTo(pts[1].x + expand, pts[1].y + offsetY);
-      ctx.lineTo(pts[2].x, pts[2].y + expand * 0.5 + offsetY);
-      ctx.lineTo(pts[3].x - expand, pts[3].y + offsetY);
-      ctx.closePath();
-    };
+    const a = (e1x - e2x) / W;
+    const b = (e1y - e2y) / W;
+    const c = (e1x + e2x) / topH;
+    const d = (e1y + e2y) / topH;
+    const e = p0.x - a * (W / 2);
+    const f = p0.y - b * (W / 2);
 
-    // Soft outer contact shadow where raised carved frame meets wood table
     ctx.save();
-    traceMat(12, 16);
-    ctx.fillStyle = 'rgba(5, 3, 2, 0.72)';
+    this.tracePoly(ctx, corners);
+    ctx.clip();
+    ctx.transform(a, b, c, d, e, f);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+
+  /**
+   * Section 2: Thick plank round wooden table with carved beveled wood rim, dark iron band straps,
+   * iron rivets, and sturdy iron-banded legs — all orbiting smoothly with `angleRad` through 360 degrees.
+   */
+  private paintRoundWoodenTable(
+    ctx: CanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    rimH: number,
+    angleRad: number
+  ): void {
+    const cx = this.boardOriginX;
+    const cy = this.boardOriginY;
+
+    ctx.save();
+
+    // 1. Deep soft cast shadow grounding the round table onto the medieval room rug below
+    const shadowGrad = ctx.createRadialGradient(cx, cy + rimH + 26, rx * 0.2, cx, cy + rimH + 26, rx * 1.08);
+    shadowGrad.addColorStop(0, 'rgba(4, 2, 2, 0.78)');
+    shadowGrad.addColorStop(0.72, 'rgba(4, 2, 2, 0.44)');
+    shadowGrad.addColorStop(1, 'rgba(4, 2, 2, 0)');
+    ctx.fillStyle = shadowGrad;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + rimH + 26, rx * 1.06, ry * 1.06, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Raised carved stone outer rim
-    traceMat(0, 12);
-    const frameGrad = ctx.createLinearGradient(pts[0].x, pts[0].y, pts[2].x, pts[2].y);
-    frameGrad.addColorStop(0, '#3c424f');
-    frameGrad.addColorStop(0.5, '#2b303a');
-    frameGrad.addColorStop(1, '#1d2129');
-    ctx.fillStyle = frameGrad;
+    // 2. Sturdy iron-banded carved oak pedestal legs peeking cleanly under the front lower rim (orbit with angleRad)
+    const legOrbitR = rx * 0.62;
+    const legOrbitRy = ry * 0.62;
+    for (let i = 0; i < 4; i++) {
+      const a = angleRad + Math.PI * 0.25 + i * (Math.PI / 2);
+      if (Math.sin(a) <= 0.12) continue; // only front-facing legs peek under the apron
+      const lx = cx + Math.cos(a) * legOrbitR;
+      const ly = cy + Math.sin(a) * legOrbitRy + rimH - 12;
+      const legW = 54;
+      const legH = 74;
+      // Oak leg timber
+      const legG = ctx.createLinearGradient(lx - legW / 2, ly, lx + legW / 2, ly);
+      legG.addColorStop(0, '#362112');
+      legG.addColorStop(0.45, '#593920');
+      legG.addColorStop(1, '#26160b');
+      ctx.fillStyle = legG;
+      ctx.beginPath();
+      ctx.roundRect(lx - legW / 2, ly, legW, legH, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#180d06';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      // Iron band & rivet around leg
+      ctx.fillStyle = '#24262b';
+      ctx.fillRect(lx - legW / 2 - 2, ly + 22, legW + 4, 15);
+      ctx.strokeStyle = '#4e525c';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx - legW / 2 - 2, ly + 22, legW + 4, 15);
+      ctx.fillStyle = '#6c707a';
+      ctx.beginPath();
+      ctx.arc(lx, ly + 29.5, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. Thick cylindrical carved wood outer rim & lower iron edge band
+    const rimGrad = ctx.createLinearGradient(cx - rx, cy, cx + rx, cy);
+    rimGrad.addColorStop(0, '#2a180d');
+    rimGrad.addColorStop(0.22, '#5a3820');
+    rimGrad.addColorStop(0.5, '#6b4528');
+    rimGrad.addColorStop(0.78, '#462a16');
+    rimGrad.addColorStop(1, '#22130a');
+    ctx.fillStyle = rimGrad;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI);
+    ctx.lineTo(cx - rx, cy + rimH);
+    ctx.ellipse(cx, cy + rimH, rx, ry, 0, Math.PI, 0, true);
+    ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = 'rgba(182, 162, 122, 0.34)';
-    ctx.lineWidth = 2;
+
+    // Lower forged dark-iron rim band hugging the bottom curve of the table edge
+    ctx.strokeStyle = '#25272d';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + rimH - 9, rx - 1, ry - 1, 0, 0.04, Math.PI - 0.04);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(130, 136, 148, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + rimH - 14, rx - 2, ry - 2, 0, 0.06, Math.PI - 0.06);
     ctx.stroke();
 
-    // Subtle carved geometric edge notches on the raised stone frame
-    traceMat(0, 6);
-    ctx.strokeStyle = 'rgba(10, 12, 16, 0.75)';
-    ctx.lineWidth = 2.5;
+    // 4. Twelve forged iron vertical rim straps + domed iron rivets orbiting smoothly around the front edge!
+    const strapCount = 12;
+    for (let i = 0; i < strapCount; i++) {
+      const a = angleRad + (i * Math.PI * 2) / strapCount;
+      const sinA = Math.sin(a);
+      if (sinA < 0.02) continue; // visible on front half of rim
+      const sx = cx + Math.cos(a) * rx;
+      const sy = cy + sinA * ry;
+      const strapW = 14 + sinA * 10;
+      ctx.fillStyle = '#23262c';
+      ctx.strokeStyle = '#111216';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(sx - strapW / 2, sy - 2, strapW, rimH + 2, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      // Domed metallic iron rivet centered on each vertical iron strap
+      ctx.fillStyle = '#5c616c';
+      ctx.beginPath();
+      ctx.arc(sx, sy + rimH * 0.5, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#9aa1b0';
+      ctx.beginPath();
+      ctx.arc(sx - 1.2, sy + rimH * 0.5 - 1.2, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 5. Rotating circular oak-plank tabletop surface (actual reference plank wood texture warped to 2:1 ellipse!)
+    const topImg = this.getTextureImage('round_table_top');
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.clip();
+    if (topImg) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, ry / rx);
+      ctx.rotate(angleRad);
+      ctx.drawImage(topImg, -rx, -rx, rx * 2, rx * 2);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#4f321c';
+      ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+    }
+
+    // Subtle warm top-down lighting vignette so outer wood rim reads rich and grounded under the board
+    const topLight = ctx.createRadialGradient(cx, cy - ry * 0.2, rx * 0.15, cx, cy, rx * 1.02);
+    topLight.addColorStop(0, 'rgba(255, 224, 176, 0.08)');
+    topLight.addColorStop(0.7, 'rgba(0, 0, 0, 0)');
+    topLight.addColorStop(1, 'rgba(12, 6, 3, 0.36)');
+    ctx.fillStyle = topLight;
+    ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+    ctx.restore();
+
+    // Crisp outer beveled wood/iron lip highlight
+    ctx.strokeStyle = 'rgba(222, 174, 118, 0.36)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx - 1, ry - 1, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Recessed neutral dark slate mat interior
-    traceMat(2, -1);
+    ctx.strokeStyle = 'rgba(10, 6, 4, 0.78)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + rimH, rx, ry, 0, 0.02, Math.PI - 0.02);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /** Renders the square carved dark-slate board slab sitting centered flat on the round wooden table. */
+  private paintSquareBoardFrame(
+    ctx: CanvasRenderingContext2D,
+    worldCorners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
+    const pts: [IsoPoint, IsoPoint, IsoPoint, IsoPoint] = [
+      { x: this.boardOriginX + worldCorners[0].x, y: this.boardOriginY + worldCorners[0].y },
+      { x: this.boardOriginX + worldCorners[1].x, y: this.boardOriginY + worldCorners[1].y },
+      { x: this.boardOriginX + worldCorners[2].x, y: this.boardOriginY + worldCorners[2].y },
+      { x: this.boardOriginX + worldCorners[3].x, y: this.boardOriginY + worldCorners[3].y }
+    ];
+    const boardThick = 16;
+
+    ctx.save();
+
+    // Contact shadow on the wooden tabletop directly underneath the square board
+    ctx.fillStyle = 'rgba(6, 3, 2, 0.62)';
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y + boardThick + 6);
+    ctx.lineTo(pts[1].x, pts[1].y + boardThick + 6);
+    ctx.lineTo(pts[2].x, pts[2].y + boardThick + 6);
+    ctx.lineTo(pts[3].x, pts[3].y + boardThick + 6);
+    ctx.closePath();
+    ctx.fill();
+
+    // Camera-facing beveled stone board edges (rotates cleanly at every angle 0..360!)
+    const faces = getVisibleTileSideFaces(pts);
+    for (const f of faces) {
+      ctx.fillStyle = f.outwardX < 0 ? '#2f3440' : '#1e222b';
+      ctx.beginPath();
+      ctx.moveTo(f.a.x, f.a.y);
+      ctx.lineTo(f.b.x, f.b.y);
+      ctx.lineTo(f.b.x, f.b.y + boardThick);
+      ctx.lineTo(f.a.x, f.a.y + boardThick);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(10, 12, 16, 0.72)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    // Recessed dark slate board base top face
+    this.tracePoly(ctx, pts);
     const matGrad = ctx.createLinearGradient(pts[0].x, pts[0].y, pts[2].x, pts[2].y);
-    matGrad.addColorStop(0, '#171b23');
-    matGrad.addColorStop(0.55, '#1b2029');
-    matGrad.addColorStop(1, '#14171f');
+    matGrad.addColorStop(0, '#1c2029');
+    matGrad.addColorStop(0.55, '#161a22');
+    matGrad.addColorStop(1, '#12151c');
     ctx.fillStyle = matGrad;
     ctx.fill();
 
-    // Inner recessed bevel shadow along top edges of the mat
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
-    ctx.lineWidth = 3;
+    // Thin carved bronze-gold inset frame rule around the square board perimeter
+    ctx.strokeStyle = 'rgba(202, 168, 108, 0.48)';
+    ctx.lineWidth = 2.4;
     ctx.stroke();
     ctx.restore();
   }
@@ -1166,59 +1573,65 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.closePath();
   }
 
-  /** Face-down unexplored tile: solid dark stone with faint grain texture and ZERO grid lines. */
-  private paintUnexploredStoneTile(ctx: CanvasRenderingContext2D, tile: TileState, cx: number, cy: number): void {
+  /** Face-down unexplored tile: solid dark stone polygon with faint texture, biome mist hints, and rotating edge skirts. */
+  private paintUnexploredStoneTile(
+    ctx: CanvasRenderingContext2D,
+    tile: TileState,
+    cx: number,
+    cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
     const skirt = tileSkirtPx(0);
     const maxW = (this.state?.width ?? 12) - 1;
     const maxH = (this.state?.height ?? 12) - 1;
-    // Subtle dark side skirt only along the front southern edges of the slab
-    if (tile.x === maxW || tile.y === maxH) {
-      ctx.fillStyle = '#151922';
-      ctx.beginPath();
-      ctx.moveTo(cx - HALF_TILE_W, cy);
-      ctx.lineTo(cx, cy + HALF_TILE_H);
-      ctx.lineTo(cx, cy + HALF_TILE_H + skirt);
-      ctx.lineTo(cx - HALF_TILE_W, cy + skirt);
-      ctx.closePath();
-      ctx.fill();
 
-      ctx.fillStyle = '#10141c';
+    // Camera-facing dark slab skirt along outer edges of the board at any angle 0..360
+    const faces = getVisibleTileSideFaces(corners);
+    for (const f of faces) {
+      const isOuter =
+        (f.edgeIndex === 0 && tile.y === 0) ||
+        (f.edgeIndex === 1 && tile.x === maxW) ||
+        (f.edgeIndex === 2 && tile.y === maxH) ||
+        (f.edgeIndex === 3 && tile.x === 0);
+      if (!isOuter) continue;
+      ctx.fillStyle = f.outwardX < 0 ? '#181c26' : '#11151d';
       ctx.beginPath();
-      ctx.moveTo(cx, cy + HALF_TILE_H);
-      ctx.lineTo(cx + HALF_TILE_W, cy);
-      ctx.lineTo(cx + HALF_TILE_W, cy + skirt);
-      ctx.lineTo(cx, cy + HALF_TILE_H + skirt);
+      ctx.moveTo(f.a.x, f.a.y);
+      ctx.lineTo(f.b.x, f.b.y);
+      ctx.lineTo(f.b.x, f.b.y + skirt);
+      ctx.lineTo(f.a.x, f.a.y + skirt);
       ctx.closePath();
       ctx.fill();
     }
 
-    // Solid cohesive dark stone top with tiny ±2 tone jitter and NO grid lines
+    // Solid cohesive dark stone top polygon (slightly expanded by -0.012 grid units to eliminate sub-pixel seams at arbitrary angles)
+    const expCorners = this.tileCanvasCorners(tile.x, tile.y, 0, -0.012);
     const delta = Math.round((tileHash(tile.x, tile.y, 1) - 0.5) * 4);
     const r = 30 + delta;
     const g = 35 + delta;
     const b = 45 + delta;
     ctx.fillStyle = `rgb(${r},${g},${b})`;
-    this.traceDiamond(ctx, cx, cy, -0.75);
+    this.tracePoly(ctx, expCorners);
     ctx.fill();
 
     // Faint matte stone texture flecks
     for (let i = 0; i < 4; i++) {
-      const ox = (tileHash(tile.x, tile.y, 10 + i) - 0.5) * 56;
-      const oy = (tileHash(tile.x, tile.y, 20 + i) - 0.5) * 24;
-      const rad = 1.1 + tileHash(tile.x, tile.y, 30 + i) * 1.6;
+      const ox = (tileHash(tile.x, tile.y, 10 + i) - 0.5) * 44;
+      const oy = (tileHash(tile.x, tile.y, 20 + i) - 0.5) * 20;
+      const rad = 1.1 + tileHash(tile.x, tile.y, 30 + i) * 1.5;
       ctx.fillStyle = i % 2 === 0 ? 'rgba(54, 62, 78, 0.34)' : 'rgba(14, 17, 24, 0.38)';
       ctx.beginPath();
       ctx.arc(cx + ox, cy + oy, rad, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Section 3: Subtle atmospheric biome hints on face-down regions (zero grid lines, never reveals discovery contents)
+    // Subtle atmospheric biome hints on face-down regions (zero grid lines, never reveals discovery contents)
     const hintRoll = tileHash(tile.x, tile.y, 91);
     ctx.save();
+    this.tracePoly(ctx, corners);
+    ctx.clip();
     if (tile.biome === 'frozen_span') {
-      // Blue mist wash + miniature ice spire silhouette hints
       ctx.fillStyle = 'rgba(116, 186, 232, 0.08)';
-      this.traceDiamond(ctx, cx, cy, 1);
       ctx.fill();
       if (hintRoll < 0.24) {
         ctx.fillStyle = 'rgba(154, 212, 248, 0.44)';
@@ -1237,9 +1650,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         ctx.fill();
       }
     } else if (tile.biome === 'sunken_ruins') {
-      // Glowing carved cyan-gold edge glyphs
       ctx.fillStyle = 'rgba(160, 178, 194, 0.05)';
-      this.traceDiamond(ctx, cx, cy, 1);
       ctx.fill();
       if (hintRoll < 0.26) {
         ctx.strokeStyle = 'rgba(126, 216, 224, 0.42)';
@@ -1253,9 +1664,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         ctx.fill();
       }
     } else if (tile.biome === 'lava_depths') {
-      // Warm heat shimmer & rising smoke column hints
       ctx.fillStyle = 'rgba(232, 92, 38, 0.07)';
-      this.traceDiamond(ctx, cx, cy, 1);
       ctx.fill();
       if (hintRoll < 0.26) {
         ctx.strokeStyle = 'rgba(255, 114, 52, 0.48)';
@@ -1271,9 +1680,7 @@ export class IsometricBoardScene extends Phaser.Scene {
         ctx.fill();
       }
     } else if (tile.biome === 'overgrown_terraces') {
-      // Soft mossy canopy tint & miniature tree crown hints
       ctx.fillStyle = 'rgba(116, 176, 94, 0.08)';
-      this.traceDiamond(ctx, cx, cy, 1);
       ctx.fill();
       if (hintRoll < 0.25) {
         ctx.fillStyle = 'rgba(92, 148, 76, 0.46)';
@@ -1291,137 +1698,108 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.restore();
   }
 
-  /** Renders a revealed raised isometric tile block with material-matched top, layered side faces & cliffs. */
+  /** Renders a revealed raised tile block at ANY continuous 360-deg angle with camera-facing side skirts & affine-warped sculpted PNGs. */
   private paintRevealedTileBlock(
     ctx: CanvasRenderingContext2D,
     tile: TileState,
     cx: number,
     cy: number,
     skirt: number,
-    content: ContentBundle
+    content: ContentBundle,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
   ): void {
     const bDef = tile.biome !== 'camp' ? content.biomes.get(tile.biome) : undefined;
     const baseHex = tile.isCamp ? '#6c5a44' : bDef?.baseColor ?? '#6d757e';
     const sideHex = tile.isCamp ? '#3d3124' : bDef?.sideColor ?? '#3a404a';
 
-    // 1. Left & Right raised cliff/side faces (clear depth readability for heights 0, 1, 2!)
-    const leftSideColor = shadeHex(sideHex, 1.05);
-    const rightSideColor = shadeHex(sideHex, 0.72);
-
-    ctx.fillStyle = leftSideColor;
-    ctx.beginPath();
-    ctx.moveTo(cx - HALF_TILE_W, cy);
-    ctx.lineTo(cx, cy + HALF_TILE_H);
-    ctx.lineTo(cx, cy + HALF_TILE_H + skirt);
-    ctx.lineTo(cx - HALF_TILE_W, cy + skirt);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = rightSideColor;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy + HALF_TILE_H);
-    ctx.lineTo(cx + HALF_TILE_W, cy);
-    ctx.lineTo(cx + HALF_TILE_W, cy + skirt);
-    ctx.lineTo(cx, cy + HALF_TILE_H + skirt);
-    ctx.closePath();
-    ctx.fill();
-
-    // Biome-specific cliff side strata (Ref 1 grass/dirt lip, Ref 2 dark blue ice, Ref 3 glowing lava cracks, Ref 4 mossy stone blocks)
-    if (tile.biome === 'overgrown_terraces') {
-      // Green turf overhang lip on top of dirt cliff face (Reference 1!)
-      ctx.fillStyle = '#4e7b3f';
+    // 1. Camera-facing raised cliff/side faces computed dynamically for the current 360-deg angle!
+    const faces = getVisibleTileSideFaces(corners);
+    for (const f of faces) {
+      const shadeFactor = f.outwardX < 0 ? 1.06 : 0.72;
+      ctx.fillStyle = shadeHex(sideHex, shadeFactor);
       ctx.beginPath();
-      ctx.moveTo(cx - HALF_TILE_W, cy);
-      ctx.lineTo(cx, cy + HALF_TILE_H);
-      ctx.lineTo(cx, cy + HALF_TILE_H + 5);
-      ctx.lineTo(cx - HALF_TILE_W, cy + 5);
+      ctx.moveTo(f.a.x, f.a.y);
+      ctx.lineTo(f.b.x, f.b.y);
+      ctx.lineTo(f.b.x, f.b.y + skirt);
+      ctx.lineTo(f.a.x, f.a.y + skirt);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = '#3b6130';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy + HALF_TILE_H);
-      ctx.lineTo(cx + HALF_TILE_W, cy);
-      ctx.lineTo(cx + HALF_TILE_W, cy + 5);
-      ctx.lineTo(cx, cy + HALF_TILE_H + 5);
-      ctx.closePath();
-      ctx.fill();
-    } else if (tile.biome === 'lava_depths') {
-      // Glowing crimson-orange magma veins glowing in the dark side walls (Reference 3!)
-      ctx.strokeStyle = '#ff4b1f';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(cx - HALF_TILE_W * 0.65, cy + HALF_TILE_H * 0.35);
-      ctx.lineTo(cx - HALF_TILE_W * 0.55, cy + HALF_TILE_H * 0.35 + skirt * 0.72);
-      ctx.moveTo(cx + HALF_TILE_W * 0.45, cy + HALF_TILE_H * 0.55);
-      ctx.lineTo(cx + HALF_TILE_W * 0.38, cy + HALF_TILE_H * 0.55 + skirt * 0.78);
-      ctx.stroke();
-    } else if (tile.biome === 'frozen_span') {
-      // Deep translucent ice edge gleam on dark blue side faces (Reference 2!)
-      ctx.strokeStyle = 'rgba(182, 232, 255, 0.35)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(cx - HALF_TILE_W + 2, cy + 2);
-      ctx.lineTo(cx, cy + HALF_TILE_H + 2);
-      ctx.lineTo(cx + HALF_TILE_W - 2, cy + 2);
-      ctx.stroke();
-    } else if (tile.biome === 'sunken_ruins') {
-      // Carved stone masonry block lines on side faces (Reference 4 & 7!)
-      ctx.strokeStyle = 'rgba(20, 22, 26, 0.48)';
-      ctx.lineWidth = 1;
-      for (let d = 10; d < skirt; d += 12) {
+
+      // Biome-specific cliff side strata along each visible face
+      if (tile.biome === 'overgrown_terraces') {
+        ctx.fillStyle = f.outwardX < 0 ? '#4e7b3f' : '#3b6130';
         ctx.beginPath();
-        ctx.moveTo(cx - HALF_TILE_W, cy + d);
-        ctx.lineTo(cx, cy + HALF_TILE_H + d);
-        ctx.lineTo(cx + HALF_TILE_W, cy + d);
+        ctx.moveTo(f.a.x, f.a.y);
+        ctx.lineTo(f.b.x, f.b.y);
+        ctx.lineTo(f.b.x, f.b.y + 5);
+        ctx.lineTo(f.a.x, f.a.y + 5);
+        ctx.closePath();
+        ctx.fill();
+      } else if (tile.biome === 'lava_depths') {
+        const mx = (f.a.x + f.b.x) / 2;
+        const my = (f.a.y + f.b.y) / 2;
+        ctx.strokeStyle = '#ff4b1f';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(mx, my + 2);
+        ctx.lineTo(mx - 2, my + skirt * 0.78);
         ctx.stroke();
+      } else if (tile.biome === 'frozen_span') {
+        ctx.strokeStyle = 'rgba(182, 232, 255, 0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(f.a.x, f.a.y + 2);
+        ctx.lineTo(f.b.x, f.b.y + 2);
+        ctx.stroke();
+      } else if (tile.biome === 'sunken_ruins') {
+        ctx.strokeStyle = 'rgba(20, 22, 26, 0.48)';
+        ctx.lineWidth = 1;
+        for (let d = 10; d < skirt; d += 12) {
+          ctx.beginPath();
+          ctx.moveTo(f.a.x, f.a.y + d);
+          ctx.lineTo(f.b.x, f.b.y + d);
+          ctx.stroke();
+        }
       }
+
+      // Crisp corner vertical crease
+      ctx.strokeStyle = 'rgba(8, 10, 14, 0.38)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(f.a.x, f.a.y);
+      ctx.lineTo(f.a.x, f.a.y + skirt);
+      ctx.stroke();
     }
 
-    // Side vertical crease for crisp 3D volume
-    ctx.strokeStyle = 'rgba(8, 10, 14, 0.42)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy + HALF_TILE_H);
-    ctx.lineTo(cx, cy + HALF_TILE_H + skirt);
-    ctx.stroke();
-
-    // 2. Top Diamond Surface — draw high-detail sculpted 3D isometric tile PNG directly onto the diamond!
+    // 2. Top Surface — affine-warp the high-detail sculpted 3D tile PNG cleanly onto the rotated tile polygon!
     const tileTexKey = this.pickTileTextureKey(tile);
     const tileImg = this.getTextureImage(tileTexKey);
+    const expCorners = this.tileCanvasCorners(tile.x, tile.y, tile.height, -0.01);
     if (tileImg) {
-      // Top diamond of the 192x120 tile PNG maps onto exact (HALF_TILE_W * 2, HALF_TILE_H * 2) with 12px sculpted bevel edge!
-      const drawW = HALF_TILE_W * 2;
-      const drawH = (drawW * tileImg.height) / tileImg.width;
-      ctx.save();
-      ctx.drawImage(tileImg, cx - HALF_TILE_W, cy - HALF_TILE_H, drawW, drawH);
-      // Subtle elevation brightness lift for height 1 and 2 plateaus
+      this.drawWarpedTileTexture(ctx, tileImg, expCorners);
       if (tile.height > 0) {
-        this.traceDiamond(ctx, cx, cy, 0);
-        ctx.fillStyle = tile.height === 2 ? 'rgba(255, 248, 228, 0.10)' : 'rgba(255, 248, 228, 0.04)';
+        ctx.save();
+        this.tracePoly(ctx, corners);
+        ctx.fillStyle = tile.height === 2 ? 'rgba(255, 248, 228, 0.11)' : 'rgba(255, 248, 228, 0.045)';
         ctx.fill();
+        ctx.restore();
       }
-      ctx.restore();
     } else {
       ctx.save();
-      this.traceDiamond(ctx, cx, cy, 0);
+      this.tracePoly(ctx, expCorners);
       ctx.clip();
-
-      // Soft top-down directional lighting gradient (brighter on higher elevation!)
       const elevBoost = 1 + tile.height * 0.08;
       const topGrad = ctx.createLinearGradient(cx - HALF_TILE_W, cy - HALF_TILE_H, cx + HALF_TILE_W, cy + HALF_TILE_H);
       topGrad.addColorStop(0, shadeHex(baseHex, 1.12 * elevBoost));
       topGrad.addColorStop(1, shadeHex(baseHex, 0.88 * elevBoost));
       ctx.fillStyle = topGrad;
-      ctx.fillRect(cx - HALF_TILE_W, cy - HALF_TILE_H, HALF_TILE_W * 2, HALF_TILE_H * 2);
-
-      // Paint reference-matched surface details for each of the 4 biomes & their 4 surface types
+      ctx.fill();
       this.paintBiomeSurfaceDetail(ctx, tile, cx, cy);
-
       ctx.restore();
     }
 
     // Low-opacity grid edge ONLY on revealed tiles
-    this.traceDiamond(ctx, cx, cy, 0.4);
+    this.tracePoly(ctx, corners);
     ctx.strokeStyle =
       tile.height === 2
         ? 'rgba(248, 232, 194, 0.36)'
@@ -1589,9 +1967,15 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
-  private paintTransitionOverlay(ctx: CanvasRenderingContext2D, tile: TileState, cx: number, cy: number): void {
+  private paintTransitionOverlay(
+    ctx: CanvasRenderingContext2D,
+    tile: TileState,
+    cx: number,
+    cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
     ctx.save();
-    this.traceDiamond(ctx, cx, cy, 1);
+    this.tracePoly(ctx, corners);
     ctx.clip();
     if (tile.transition === 'frost_creep') {
       ctx.fillStyle = 'rgba(176, 224, 248, 0.22)';
@@ -1633,21 +2017,32 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.restore();
   }
 
-  private paintStoneBridge(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+  private paintStoneBridge(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
     ctx.save();
-    // Deep water/chasm under bridge
-    this.traceDiamond(ctx, cx, cy, 3);
+    this.tracePoly(ctx, corners);
     ctx.fillStyle = '#1b475c';
     ctx.fill();
-    // Arched stone/timber bridge deck across tile
+    // Arched stone/timber bridge deck oriented cleanly with the rotated tile
+    const mx0 = (corners[0].x + corners[3].x) / 2;
+    const my0 = (corners[0].y + corners[3].y) / 2;
+    const mx1 = (corners[1].x + corners[2].x) / 2;
+    const my1 = (corners[1].y + corners[2].y) / 2;
+    const dx = corners[2].x - corners[1].x;
+    const dy = corners[2].y - corners[1].y;
+    const f = 0.28;
     ctx.fillStyle = '#b49e7c';
     ctx.strokeStyle = '#473a28';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(cx - 30, cy - 8);
-    ctx.lineTo(cx + 20, cy + 16);
-    ctx.lineTo(cx + 30, cy + 8);
-    ctx.lineTo(cx - 20, cy - 16);
+    ctx.moveTo(mx0 - dx * f, my0 - dy * f);
+    ctx.lineTo(mx1 - dx * f, my1 - dy * f);
+    ctx.lineTo(mx1 + dx * f, my1 + dy * f);
+    ctx.lineTo(mx0 + dx * f, my0 + dy * f);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -2122,7 +2517,13 @@ export class IsometricBoardScene extends Phaser.Scene {
   }
 
   /** Renders obstacles matching References 6 (cracked grey stone wall), 9 (mossy rock outcrop), water, lava river, thickets & trees. */
-  private paintObstacle(ctx: CanvasRenderingContext2D, tile: TileState, cx: number, cy: number): void {
+  private paintObstacle(
+    ctx: CanvasRenderingContext2D,
+    tile: TileState,
+    cx: number,
+    cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
     ctx.save();
     switch (tile.obstacle) {
       case 'stone_wall':
@@ -2190,7 +2591,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
       case 'deep_water':
       case 'frozen_lake': {
-        this.traceDiamond(ctx, cx, cy, 2);
+        this.tracePoly(ctx, corners);
         const wGrad = ctx.createRadialGradient(cx, cy - 2, 4, cx, cy, 46);
         if (tile.obstacle === 'frozen_lake') {
           wGrad.addColorStop(0, '#4482a8');
@@ -2206,15 +2607,15 @@ export class IsometricBoardScene extends Phaser.Scene {
         ctx.strokeStyle = 'rgba(176, 234, 255, 0.45)';
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.moveTo(cx - 22, cy - 3);
-        ctx.quadraticCurveTo(cx - 4, cy - 8, cx + 18, cy - 2);
-        ctx.moveTo(cx - 14, cy + 7);
-        ctx.quadraticCurveTo(cx + 4, cy + 2, cx + 22, cy + 7);
+        ctx.moveTo(cx - 18, cy - 3);
+        ctx.quadraticCurveTo(cx - 4, cy - 7, cx + 16, cy - 2);
+        ctx.moveTo(cx - 12, cy + 6);
+        ctx.quadraticCurveTo(cx + 4, cy + 2, cx + 18, cy + 6);
         ctx.stroke();
         break;
       }
       case 'lava_river': {
-        this.traceDiamond(ctx, cx, cy, 1.5);
+        this.tracePoly(ctx, corners);
         const lGrad = ctx.createRadialGradient(cx, cy, 3, cx, cy, 46);
         lGrad.addColorStop(0, '#fff07a');
         lGrad.addColorStop(0.28, '#ff7d1a');
@@ -2490,19 +2891,29 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.restore();
   }
 
-  private paintBeastLairSigil(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+  private paintBeastLairSigil(
+    ctx: CanvasRenderingContext2D,
+    _cx: number,
+    _cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
     ctx.save();
-    this.traceDiamond(ctx, cx, cy, 7);
+    this.tracePoly(ctx, corners);
     ctx.strokeStyle = '#d9483b';
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.4;
     ctx.stroke();
     ctx.restore();
   }
 
   /** Phase C.4: Dramatic dark-ember fractured ground overlay on Beast-cracked tiles (2 Speed cost). */
-  private paintCrackedGround(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+  private paintCrackedGround(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
     ctx.save();
-    this.traceDiamond(ctx, cx, cy, 2);
+    this.tracePoly(ctx, corners);
     ctx.clip();
     // Subtle ember scorch wash
     const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 34);
@@ -2538,66 +2949,45 @@ export class IsometricBoardScene extends Phaser.Scene {
     ctx.restore();
   }
 
-  /** Phase A.1: Crisp visible cliff rim markers on every tile edge dropping >= 2 height levels. */
-  private paintMarkedCliffEdges(ctx: CanvasRenderingContext2D, tile: TileState, cx: number, cy: number): void {
-    const dirOffsets: Record<'n' | 's' | 'e' | 'w', { dx: number; dy: number }> = {
-      n: { dx: 0, dy: -1 },
-      s: { dx: 0, dy: 1 },
-      e: { dx: 1, dy: 0 },
-      w: { dx: -1, dy: 0 }
+  /** Phase A.1: Crisp visible cliff rim markers on every tile edge dropping >= 2 height levels, honoring 360-deg rotation. */
+  private paintMarkedCliffEdges(
+    ctx: CanvasRenderingContext2D,
+    tile: TileState,
+    _cx: number,
+    _cy: number,
+    corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+  ): void {
+    // corners = [(-0.5,-0.5), (+0.5,-0.5), (+0.5,+0.5), (-0.5,+0.5)] -> edges: 0=n, 1=e, 2=s, 3=w
+    const sideToEdge: Record<'n' | 's' | 'e' | 'w', [IsoPoint, IsoPoint]> = {
+      n: [corners[0], corners[1]],
+      e: [corners[1], corners[2]],
+      s: [corners[2], corners[3]],
+      w: [corners[3], corners[0]]
     };
-    const baseIso = this.project(tile.x, tile.y, tile.height);
-    const corners = [
-      { x: cx, y: cy - HALF_TILE_H }, // top
-      { x: cx + HALF_TILE_W, y: cy }, // right
-      { x: cx, y: cy + HALF_TILE_H }, // bottom
-      { x: cx - HALF_TILE_W, y: cy }  // left
-    ];
-    const edges: Array<[typeof corners[number], typeof corners[number]]> = [
-      [corners[0], corners[1]],
-      [corners[1], corners[2]],
-      [corners[2], corners[3]],
-      [corners[3], corners[0]]
-    ];
 
     ctx.save();
     for (const side of tile.cliffSides) {
-      const off = dirOffsets[side];
-      const neighborIso = this.project(tile.x + off.dx, tile.y + off.dy, tile.height);
-      const vx = neighborIso.x - baseIso.x;
-      const vy = neighborIso.y - baseIso.y;
-      // Pick the diamond edge whose outward midpoint aligns best with (vx, vy)
-      let bestEdge = edges[0];
-      let bestDot = -Infinity;
-      for (const edge of edges) {
-        const mx = (edge[0].x + edge[1].x) / 2 - cx;
-        const my = (edge[0].y + edge[1].y) / 2 - cy;
-        const dot = mx * vx + my * vy;
-        if (dot > bestDot) {
-          bestDot = dot;
-          bestEdge = edge;
-        }
-      }
+      const edge = sideToEdge[side];
       ctx.strokeStyle = '#181410';
       ctx.lineWidth = 4.6;
       ctx.beginPath();
-      ctx.moveTo(bestEdge[0].x, bestEdge[0].y);
-      ctx.lineTo(bestEdge[1].x, bestEdge[1].y);
+      ctx.moveTo(edge[0].x, edge[0].y);
+      ctx.lineTo(edge[1].x, edge[1].y);
       ctx.stroke();
 
       ctx.strokeStyle = '#f2c272';
       ctx.lineWidth = 1.9;
       ctx.setLineDash([6, 4]);
       ctx.beginPath();
-      ctx.moveTo(bestEdge[0].x, bestEdge[0].y);
-      ctx.lineTo(bestEdge[1].x, bestEdge[1].y);
+      ctx.moveTo(edge[0].x, edge[0].y);
+      ctx.lineTo(edge[1].x, edge[1].y);
       ctx.stroke();
       ctx.setLineDash([]);
     }
     ctx.restore();
   }
 
-  /** Renders strictly the 3 allowed highlights: Teal (valid moves), Red (targets), Gold (selected tile). */
+  /** Renders highlights aligned to the exact rotated 360-degree tile polygons. */
   private redrawHighlights(): void {
     this.highlightGfx.clear();
     if (!this.state || !this.content) return;
@@ -2605,29 +2995,28 @@ export class IsometricBoardScene extends Phaser.Scene {
     const state = this.state;
     const content = this.content;
     const active = getActiveExplorer(state);
+    const angleRad = this.getAngleRad();
 
     const drawHighlight = (coord: Coord, color: number, alpha: number, width: number, fillAlpha: number) => {
       const t = state.tiles[coordKey(coord)];
       if (!t) return;
-      const iso = this.project(t.x, t.y, t.revealed ? t.height : 0);
-      const hw = HALF_TILE_W - 2;
-      const hh = HALF_TILE_H - 1;
+      const pts = getTileTopCorners(t.x, t.y, t.revealed ? t.height : 0, state.width, state.height, angleRad, 0.03);
       if (fillAlpha > 0) {
         this.highlightGfx.fillStyle(color, fillAlpha);
         this.highlightGfx.beginPath();
-        this.highlightGfx.moveTo(iso.x, iso.y - hh);
-        this.highlightGfx.lineTo(iso.x + hw, iso.y);
-        this.highlightGfx.lineTo(iso.x, iso.y + hh);
-        this.highlightGfx.lineTo(iso.x - hw, iso.y);
+        this.highlightGfx.moveTo(pts[0].x, pts[0].y);
+        this.highlightGfx.lineTo(pts[1].x, pts[1].y);
+        this.highlightGfx.lineTo(pts[2].x, pts[2].y);
+        this.highlightGfx.lineTo(pts[3].x, pts[3].y);
         this.highlightGfx.closePath();
         this.highlightGfx.fillPath();
       }
       this.highlightGfx.lineStyle(width, color, alpha);
       this.highlightGfx.beginPath();
-      this.highlightGfx.moveTo(iso.x, iso.y - hh);
-      this.highlightGfx.lineTo(iso.x + hw, iso.y);
-      this.highlightGfx.lineTo(iso.x, iso.y + hh);
-      this.highlightGfx.lineTo(iso.x - hw, iso.y);
+      this.highlightGfx.moveTo(pts[0].x, pts[0].y);
+      this.highlightGfx.lineTo(pts[1].x, pts[1].y);
+      this.highlightGfx.lineTo(pts[2].x, pts[2].y);
+      this.highlightGfx.lineTo(pts[3].x, pts[3].y);
       this.highlightGfx.closePath();
       this.highlightGfx.strokePath();
     };
@@ -3184,19 +3573,20 @@ export class IsometricBoardScene extends Phaser.Scene {
     this.entityLayer.sort('depth');
   }
 
-  /** Picks the front-most isometric tile under world point (wx, wy), honoring rotation and elevated height tops. */
+  /** Picks the front-most isometric tile under world point (wx, wy), honoring continuous 360-deg rotation and elevation. */
   private pickTileAt(wx: number, wy: number): TileState | null {
     if (!this.state) return null;
+    const angleRad = this.getAngleRad();
     const frontToBack = Object.values(this.state.tiles).sort(
       (a, b) => this.tileDepth(b.x, b.y) - this.tileDepth(a.x, a.y)
     );
     for (const tile of frontToBack) {
-      const iso = this.project(tile.x, tile.y, tile.revealed ? tile.height : 0);
-      if (pointInDiamond(wx, wy, iso.x, iso.y)) {
+      const h = tile.revealed ? tile.height : 0;
+      if (pointInRotatedTile(wx, wy, tile.x, tile.y, h, this.state.width, this.state.height, angleRad)) {
         return tile;
       }
     }
-    const flat = isoToFlatGrid(wx, wy, this.state.width, this.state.height, this.rotation);
+    const flat = isoToFlatGrid(wx, wy, this.state.width, this.state.height, 0, angleRad);
     return this.state.tiles[coordKey(flat)] ?? null;
   }
 

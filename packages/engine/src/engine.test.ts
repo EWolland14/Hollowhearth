@@ -102,13 +102,13 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       aldric: { hp: 12, spd: 2, arcs: 3 },
       kestrel: { hp: 10, spd: 3, arcs: 2 },
       seraphine: { hp: 11, spd: 2, arcs: 3 },
-      brenna: { hp: 13, spd: 2, arcs: 4 },
+      noemie: { hp: 13, spd: 2, arcs: 4 },
       dorvan: { hp: 14, spd: 2, arcs: 2 },
-      corin: { hp: 10, spd: 3, arcs: 3 }
+      emmett: { hp: 10, spd: 3, arcs: 3 }
     };
 
     // Check first 4 explorers (note: active explorer 0 gains +1 Arc on Turn 1 startTurn)
-    const g1 = createGame({ seed: 'stats-1', explorerIds: ['aldric', 'kestrel', 'seraphine', 'brenna'], content });
+    const g1 = createGame({ seed: 'stats-1', explorerIds: ['aldric', 'kestrel', 'seraphine', 'noemie'], content });
     expect(g1.explorers[0].maxHealth).toBe(expected.aldric.hp);
     expect(g1.explorers[0].health).toBe(expected.aldric.hp);
     expect(g1.explorers[0].baseSpeed).toBe(expected.aldric.spd);
@@ -121,14 +121,14 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       expect(exp.arcs).toBe(expected[exp.id].arcs);
     }
 
-    // Check Dorvan and Corin
-    const g2 = createGame({ seed: 'stats-2', explorerIds: ['dorvan', 'corin'], content });
+    // Check Dorvan and Emmett
+    const g2 = createGame({ seed: 'stats-2', explorerIds: ['dorvan', 'emmett'], content });
     expect(g2.explorers[0].health).toBe(expected.dorvan.hp);
     expect(g2.explorers[0].baseSpeed).toBe(expected.dorvan.spd);
     expect(g2.explorers[0].arcs).toBe(expected.dorvan.arcs + 1);
-    expect(g2.explorers[1].health).toBe(expected.corin.hp);
-    expect(g2.explorers[1].baseSpeed).toBe(expected.corin.spd);
-    expect(g2.explorers[1].arcs).toBe(expected.corin.arcs);
+    expect(g2.explorers[1].health).toBe(expected.emmett.hp);
+    expect(g2.explorers[1].baseSpeed).toBe(expected.emmett.spd);
+    expect(g2.explorers[1].arcs).toBe(expected.emmett.arcs);
 
     // Health cannot exceed Max Health even when healed at full HP
     g1.explorers[0].arcs = 5;
@@ -365,7 +365,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
   });
 
   it('All 6 signature cards, card costs, Relics, and Monster Arc drops (small monsters only, to killer only, never Beast)', () => {
-    let s1 = createGame({ seed: 'sigs-1', explorerIds: ['aldric', 'seraphine', 'dorvan', 'brenna'], content });
+    let s1 = createGame({ seed: 'sigs-1', explorerIds: ['aldric', 'seraphine', 'dorvan', 'noemie'], content });
     const { x: cx, y: cy } = s1.campPosition;
     for (const c of [{ x: cx, y: cy - 1 }, { x: cx, y: cy - 2 }, { x: cx + 1, y: cy }]) {
       s1.tiles[coordKey(c)].revealed = true;
@@ -445,17 +445,17 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       expect(bKill.state.stats.arcsEarnedFromDrops).toBe(0);
     }
 
-    // Brenna Mend heals adjacent injured explorer for 3
+    // Noémie Mend heals adjacent injured explorer for 3
     s1.activeExplorerIndex = 3;
     s1.explorers[0].health = 6;
     s1.explorers[3].arcs = 2;
     s1.explorers[3].hand = [{ instanceId: 'md', cardId: 'mend' }];
-    const mendRes = playCard(s1, 'brenna', 'md', { explorerId: 'aldric' }, content);
+    const mendRes = playCard(s1, 'noemie', 'md', { explorerId: 'aldric' }, content);
     expect(mendRes.ok).toBe(true);
     expect(mendRes.state.explorers[0].health).toBe(9);
 
-    // Corin Piercing Shot (2 Arcs: range 4 for 4 dmg, +1 with Long Bow relic -> range 5!)
-    let s2 = createGame({ seed: 'sigs-2', explorerIds: ['corin', 'kestrel'], content });
+    // Emmett Piercing Shot (2 Arcs: range 4 for 4 dmg, +1 with Long Bow relic -> range 5!)
+    let s2 = createGame({ seed: 'sigs-2', explorerIds: ['emmett', 'kestrel'], content });
     const c2x = s2.campPosition.x;
     const c2y = s2.campPosition.y;
     for (let y = c2y - 5; y <= c2y; y++) {
@@ -467,9 +467,9 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     s2.monsters = [
       { id: 'm_far', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: c2x, y: c2y - 5 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0 }
     ];
-    expect(playCard(s2, 'corin', 'ps', { monsterId: 'm_far' }, content).ok).toBe(false);
+    expect(playCard(s2, 'emmett', 'ps', { monsterId: 'm_far' }, content).ok).toBe(false);
     s2.explorers[0].relics.push('long_bow');
-    const psRes = playCard(s2, 'corin', 'ps', { monsterId: 'm_far' }, content);
+    const psRes = playCard(s2, 'emmett', 'ps', { monsterId: 'm_far' }, content);
     expect(psRes.ok).toBe(true);
     expect(psRes.state.monsters[0].health).toBe(2);
 
@@ -489,16 +489,16 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     s2.monsters = [
       { id: 'm_adj', defId: 'magma_brute', name: 'Magma Brute', biomeId: 'lava_depths', position: { x: c2x, y: c2y - 1 }, health: 11, maxHealth: 11, attack: 4, damageTag: null, slowedNextTurn: 0 }
     ];
-    s2 = playCard(s2, 'corin', 'hs1', { monsterId: 'm_adj' }, content).state;
+    s2 = playCard(s2, 'emmett', 'hs1', { monsterId: 'm_adj' }, content).state;
     expect(s2.monsters[0].health).toBe(4);
-    s2 = playCard(s2, 'corin', 'sh1', undefined, content).state;
+    s2 = playCard(s2, 'emmett', 'sh1', undefined, content).state;
     expect(s2.explorers[0].shield).toBe(6);
-    s2 = playCard(s2, 'corin', 'hl1', { explorerId: 'corin' }, content).state;
+    s2 = playCard(s2, 'emmett', 'hl1', { explorerId: 'emmett' }, content).state;
     expect(s2.explorers[0].health).toBe(10);
   });
 
-  it('Speed Overrides: Speed Tonic (+1 this turn only), Quick Step + Speed Tonic stack, Swift Boots permanent, Ranger\'s Trail (Corin only), Speed >= 1 under slow + web', () => {
-    let state = createGame({ seed: 'speed-overrides', explorerIds: ['kestrel', 'corin'], content });
+  it('Speed Overrides: Speed Tonic (+1 this turn only), Quick Step + Speed Tonic stack, Swift Boots permanent, Ranger\'s Trail (Emmett only), Speed >= 1 under slow + web', () => {
+    let state = createGame({ seed: 'speed-overrides', explorerIds: ['kestrel', 'emmett'], content });
     state.monsters = [];
     const { x: cx, y: cy } = state.campPosition;
     for (const c of [{ x: cx - 1, y: cy }, { x: cx + 1, y: cy }, { x: cx, y: cy - 1 }]) {
@@ -535,7 +535,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(getExplorerEffectiveSpeed(state, state.explorers[0], content)).toBe(4);
 
     state = endTurn(state, content).state;
-    expect(getActiveExplorer(state).id).toBe('corin');
+    expect(getActiveExplorer(state).id).toBe('emmett');
     expect(getActiveExplorer(state).speedRemaining).toBe(4);
 
     state.explorers[1].speedPenaltyNextTurn = 5;
@@ -618,14 +618,14 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
   });
 
   it('Knock-out, revive, monster attacks, Beast Roar at 20 HP, and Win/Loss with no Draw state', () => {
-    let state = createGame({ seed: 'endgame-m1', explorerIds: ['aldric', 'brenna'], content });
-    // Knock out Aldric, revive with adjacent Brenna's Heal to 3 HP
+    let state = createGame({ seed: 'endgame-m1', explorerIds: ['aldric', 'noemie'], content });
+    // Knock out Aldric, revive with adjacent Noémie's Heal to 3 HP
     state.explorers[0].health = 0;
     state.explorers[0].knockedOut = true;
     state.activeExplorerIndex = 1;
     state.explorers[1].arcs = 4;
     state.explorers[1].hand = [{ instanceId: 'h_rev', cardId: 'heal' }];
-    const rev = playCard(state, 'brenna', 'h_rev', { explorerId: 'aldric' }, content);
+    const rev = playCard(state, 'noemie', 'h_rev', { explorerId: 'aldric' }, content);
     expect(rev.ok).toBe(true);
     state = rev.state;
     expect(state.explorers[0].knockedOut).toBe(false);
@@ -664,7 +664,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
 
     // Loss condition: all explorers knocked out simultaneously -> status === 'lost' (no draw)
     // Stage 4: Beast telegraphs 1 round ahead, then resolves on the following round!
-    let sLose = createGame({ seed: 'loss-m1', explorerIds: ['aldric', 'brenna'], disableModifier: true, content });
+    let sLose = createGame({ seed: 'loss-m1', explorerIds: ['aldric', 'noemie'], disableModifier: true, content });
     sLose.monsters = [];
     sLose.explorers[0].health = 2;
     sLose.explorers[1].health = 0;
@@ -679,8 +679,8 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
 
   it('Card System Addendum: 2 starting reusable cards stay in hand, 0 starting earned cards, discovery adds up to 4 non-duplicate earned cards, 5th converts to +2 Arcs, draw 2 & reshuffle, hand limit 6', () => {
     // 1. Every explorer starts with exactly their 2 reusable cards in hand and 0 earned cards
-    const gA = createGame({ seed: 'cardsys-1', explorerIds: ['aldric', 'kestrel', 'seraphine', 'brenna'], content });
-    const gB = createGame({ seed: 'cardsys-2', explorerIds: ['dorvan', 'corin'], content });
+    const gA = createGame({ seed: 'cardsys-1', explorerIds: ['aldric', 'kestrel', 'seraphine', 'noemie'], content });
+    const gB = createGame({ seed: 'cardsys-2', explorerIds: ['dorvan', 'emmett'], content });
     for (const exp of [...gA.explorers, ...gB.explorers]) {
       const def = content.explorers.get(exp.id)!;
       expect(exp.hand.map((c) => c.cardId)).toEqual([...def.reusableCardIds]);
@@ -690,7 +690,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     }
 
     // 2. Playing a reusable card keeps it in hand (never enters draw or discard pile) and still costs Arcs
-    let state = createGame({ seed: 'cardsys-play', explorerIds: ['aldric', 'kestrel', 'seraphine', 'corin'], content });
+    let state = createGame({ seed: 'cardsys-play', explorerIds: ['aldric', 'kestrel', 'seraphine', 'emmett'], content });
     state.explorers[0].health = 9;
     state.explorers[0].arcs = 5;
     const holyWard = state.explorers[0].hand.find((c) => c.cardId === 'holy_ward')!;
@@ -704,7 +704,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(state.explorers[0].deck.some((c) => c.cardId === 'holy_ward')).toBe(false);
     expect(state.explorers[0].discard.some((c) => c.cardId === 'holy_ward')).toBe(false);
 
-    // Verify Kestrel Hunter's Mark (+2 next Bow Shot), Seraphine Whirlwind Blades (AoE 2), Dorvan Iron Stance (3 Shield + push immune), Corin Snare Arrow (slows target)
+    // Verify Kestrel Hunter's Mark (+2 next Bow Shot), Seraphine Whirlwind Blades (AoE 2), Dorvan Iron Stance (3 Shield + push immune), Emmett Snare Arrow (slows target)
     const { x: px, y: py } = state.campPosition;
     state.activeExplorerIndex = 1;
     state.explorers[1].arcs = 5;
@@ -741,7 +741,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       { id: 'm_snare', defId: 'bone_crawler', name: 'Bone Crawler', biomeId: 'sunken_ruins', position: { x: px, y: py - 2 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
     ];
     const sa = state.explorers[3].hand.find((c) => c.cardId === 'snare_arrow')!;
-    const saRes = playCard(state, 'corin', sa.instanceId, { monsterId: 'm_snare' }, content);
+    const saRes = playCard(state, 'emmett', sa.instanceId, { monsterId: 'm_snare' }, content);
     expect(saRes.ok).toBe(true);
     expect(saRes.state.monsters[0].slowedNextTurn).toBe(1);
     const afterSlowMon = runMonstersTurn(saRes.state, content);
@@ -1172,9 +1172,9 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(spIntents[0].targetExplorerId).toBe('dorvan');
   });
 
-  it('Overhaul Phases 1-3: Brenna solo kit, Kestrel Hunter Mark solo, Rest & Camp, Market, Shrines, Relic Choice, Ember Tide, and Monster Cap <= 4', () => {
-    // 1. Brenna solo kit: Mend self-heals 3, Nature's Grace heals 2 + deals 1 adj dmg, Thornbark Strike deals 2 adj dmg
-    let bState = createGame({ seed: 'oh-brenna-1', explorerIds: ['brenna'], singlePlayer: true, content });
+  it('Overhaul Phases 1-3: Noémie solo kit, Kestrel Hunter Mark solo, Rest & Camp, Market, Shrines, Relic Choice, Ember Tide, and Monster Cap <= 4', () => {
+    // 1. Noémie solo kit: Mend self-heals 3, Nature's Grace heals 2 + deals 1 adj dmg, Thornbark Strike deals 2 adj dmg
+    let bState = createGame({ seed: 'oh-noemie-1', explorerIds: ['noemie'], singlePlayer: true, content });
     expect(bState.explorers[0].hand.map((c) => c.cardId).sort()).toEqual(['mend', 'natures_grace', 'thornbark_strike']);
     bState.explorers[0].position = { x: 5, y: 5 };
     bState.explorers[0].health = 7;
@@ -1183,16 +1183,16 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       { id: 'bm1', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 4 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
     ];
     const mendId = bState.explorers[0].hand.find((c) => c.cardId === 'mend')!.instanceId;
-    bState = playCard(bState, 'brenna', mendId, { explorerId: 'brenna' }, content).state;
+    bState = playCard(bState, 'noemie', mendId, { explorerId: 'noemie' }, content).state;
     expect(bState.explorers[0].health).toBe(10); // self-healed +3 with no ally!
 
     const ngId = bState.explorers[0].hand.find((c) => c.cardId === 'natures_grace')!.instanceId;
-    bState = playCard(bState, 'brenna', ngId, undefined, content).state;
+    bState = playCard(bState, 'noemie', ngId, undefined, content).state;
     expect(bState.explorers[0].health).toBe(12); // healed +2
     expect(bState.monsters[0].health).toBe(5); // AND dealt 1 adj damage!
 
     const tbId = bState.explorers[0].hand.find((c) => c.cardId === 'thornbark_strike')!.instanceId;
-    bState = playCard(bState, 'brenna', tbId, { monsterId: 'bm1' }, content).state;
+    bState = playCard(bState, 'noemie', tbId, { monsterId: 'bm1' }, content).state;
     expect(bState.monsters[0].health).toBe(3); // Thornbark Strike dealt 2!
 
     // Kestrel solo: Hunter's Mark boosts Basic Attack by +2 (total 3 dmg!)
@@ -1300,11 +1300,11 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
 
   it('Overhaul Phase 4: Companion Pet (1 per run, follows, +1 Shield, Rest/Mend revive, 3-objective 2nd ability), Gear Slots (4-card limit), and Scars (floor 6 HP)', () => {
     // 1. Companion Pet via Pet Den (4 Arcs) — only 1 per run
-    let state = createGame({ seed: 'oh-phase4-1', explorerIds: ['brenna'], singlePlayer: true, content });
+    let state = createGame({ seed: 'oh-phase4-1', explorerIds: ['noemie'], singlePlayer: true, content });
     state.monsters = [];
     state.explorers[0].position = { ...state.petDenPosition };
     state.explorers[0].arcs = 10;
-    const boughtPet = adoptPetAtDen(state, 'brenna', content);
+    const boughtPet = adoptPetAtDen(state, 'noemie', content);
     expect(boughtPet.ok).toBe(true);
     state = boughtPet.state;
     expect(state.pet).not.toBeNull();
@@ -1312,7 +1312,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     expect(state.pet!.health).toBe(4);
     expect(state.pet!.knockedOut).toBe(false);
     expect(state.explorers[0].arcs).toBe(6);
-    expect(adoptPetAtDen(state, 'brenna', content).ok).toBe(false); // strictly 1 pet per run!
+    expect(adoptPetAtDen(state, 'noemie', content).ok).toBe(false); // strictly 1 pet per run!
 
     // Pet follows explorer onto previous tile and grants +1 Shield at start of turn
     const prevPos = { ...state.explorers[0].position };
@@ -1323,7 +1323,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     nextTile.revealed = true;
     nextTile.entered = true;
     state.explorers[0].speedRemaining = 3;
-    const moved = moveExplorer(state, 'brenna', nextCoord, content);
+    const moved = moveExplorer(state, 'noemie', nextCoord, content);
     expect(moved.ok).toBe(true);
     state = moved.state;
     expect(state.pet!.position).toEqual(prevPos);
@@ -1338,7 +1338,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     state.pet!.knockedOut = true;
     state.explorers[0].arcs = 8;
     state.explorers[0].usedRestThisTurn = false;
-    const restRev = restExplorer(state, 'brenna', content);
+    const restRev = restExplorer(state, 'noemie', content);
     expect(restRev.ok).toBe(true);
     expect(restRev.state.pet!.knockedOut).toBe(false);
     expect(restRev.state.pet!.health).toBe(2);
@@ -1348,7 +1348,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     state.pet!.health = 0;
     state.pet!.knockedOut = true;
     const mendInst = state.explorers[0].hand.find((c) => c.cardId === 'mend')!;
-    const mendRev = playCard(state, 'brenna', mendInst.instanceId, { explorerId: 'brenna' }, content);
+    const mendRev = playCard(state, 'noemie', mendInst.instanceId, { explorerId: 'noemie' }, content);
     expect(mendRev.ok).toBe(true);
     expect(mendRev.state.pet!.knockedOut).toBe(false);
     expect(mendRev.state.pet!.health).toBe(3);
@@ -1370,14 +1370,14 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
       { id: 'pet_m1', defId: 'ember_imp', name: 'Ember Imp', biomeId: 'lava_depths', position: { x: 5, y: 4 }, health: 1, maxHealth: 4, attack: 2, damageTag: 'Fire', slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] },
       { id: 'pet_m2', defId: 'frost_wolf', name: 'Frost Wolf', biomeId: 'frozen_span', position: { x: 5, y: 6 }, health: 6, maxHealth: 6, attack: 2, damageTag: null, slowedNextTurn: 0, hidden: false, noiseTarget: null, attackedByThisRound: [] }
     ];
-    const objKill = basicStrike(state, 'brenna', { monsterId: 'pet_m1' }, content);
+    const objKill = basicStrike(state, 'noemie', { monsterId: 'pet_m1' }, content);
     expect(objKill.ok).toBe(true);
     expect(objKill.state.pet!.objectivesCompletedWithPet).toBe(3);
     expect(objKill.state.pet!.secondAbilityUnlocked).toBe(true);
 
     // With Ember Fang unlocked, Basic Strike deals 1 + 1 = 2 damage!
     objKill.state.explorers[0].usedBasicStrikeThisTurn = false;
-    const fangHit = basicStrike(objKill.state, 'brenna', { monsterId: 'pet_m2' }, content);
+    const fangHit = basicStrike(objKill.state, 'noemie', { monsterId: 'pet_m2' }, content);
     expect(fangHit.state.monsters.find((m) => m.id === 'pet_m2')!.health).toBe(4); // 6 - 2 = 4!
 
     // 2. Gear Slots: weapon (+1 dmg), charm (+1 Shield), counts toward 4-card limit, unequip restores to discard
@@ -1447,7 +1447,7 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
 
   it('Stage 1 Rebuild: Thornbark Strike reach (range 2, blocked by middle obstacle), Threat Rings, Frost Wolf moves 2, Compass, 15-round solo limit, and Beast +1 dmg after Round 15', () => {
     // 1. Thornbark Strike hits 2 tiles away in a straight line and is BLOCKED by a middle obstacle!
-    let st = createGame({ seed: 's1-reach', explorerIds: ['brenna'], singlePlayer: true, content });
+    let st = createGame({ seed: 's1-reach', explorerIds: ['noemie'], singlePlayer: true, content });
     for (let y = 3; y <= 7; y++) {
       const t = st.tiles[coordKey({ x: 5, y })];
       t.height = 0;
@@ -1463,13 +1463,13 @@ describe('Hollowhearth Milestone M1: Rules Engine & Content Validation', () => {
     ];
     const tb = st.explorers[0].hand.find((c) => c.cardId === 'thornbark_strike')!;
     // Open middle tile (5,5) -> hits at range 2!
-    const okHit = playCard(st, 'brenna', tb.instanceId, { monsterId: 'rm1' }, content);
+    const okHit = playCard(st, 'noemie', tb.instanceId, { monsterId: 'rm1' }, content);
     expect(okHit.ok).toBe(true);
     expect(okHit.state.monsters[0].health).toBe(4);
 
     // Blocked middle tile (5,5) -> REJECTED!
     okHit.state.tiles[coordKey({ x: 5, y: 5 })].obstacle = 'stone_wall';
-    const blkHit = playCard(okHit.state, 'brenna', tb.instanceId, { monsterId: 'rm1' }, content);
+    const blkHit = playCard(okHit.state, 'noemie', tb.instanceId, { monsterId: 'rm1' }, content);
     expect(blkHit.ok).toBe(false);
     expect(blkHit.error).toContain('blocked');
 

@@ -1,4 +1,4 @@
-// Single isolated isometric projection, 4-step 90-degree camera rotation, and depth-sorting module.
+// Single isolated continuous 360-degree isometric tabletop projection and depth-sorting module.
 // Rotation changes ONLY the visual projection; logical tile coordinates and rules never change.
 
 import type { Coord, HeightLevel } from '@hollowhearth/engine';
@@ -17,9 +17,31 @@ export interface IsoPoint {
   y: number;
 }
 
-/** Steps discrete camera rotation left (-1) or right (+1) in four exact 90-degree increments. */
+export interface TileSideFace {
+  a: IsoPoint;
+  b: IsoPoint;
+  /** Outward screen-space X direction (> 0 faces right, < 0 faces left) for directional lighting. */
+  outwardX: number;
+  /** Outward screen-space Y direction (> 0 faces toward camera). */
+  outwardY: number;
+  /** Edge index 0=top(-y), 1=right(+x), 2=bottom(+y), 3=left(-x) in logical tile space. */
+  edgeIndex: 0 | 1 | 2 | 3;
+}
+
+/** Normalizes any angle in degrees cleanly into [0, 360). */
+export function normalizeAngleDeg(angleDeg: number): number {
+  const m = angleDeg % 360;
+  return m < 0 ? m + 360 : m;
+}
+
+/** Converts degrees to radians. */
+export function degToRad(angleDeg: number): number {
+  return (angleDeg * Math.PI) / 180;
+}
+
+/** Steps discrete rotation left (-1) or right (+1) in 90-degree increments (legacy helper). */
 export function stepRotation(current: RotationStep, delta: -1 | 1): RotationStep {
-  return (((current + delta) % 4) + 4) % 4 as RotationStep;
+  return ((((current + delta) % 4) + 4) % 4) as RotationStep;
 }
 
 /** Maps logical grid coordinate (x, y) to discrete rotated view coordinate (rx, ry) for step 0..3. */
@@ -62,40 +84,45 @@ export function unrotateGridCoord(
   }
 }
 
-/** Rotates centered logical coordinates by (rotation * 90deg + angleOffsetRad) for smooth 0.3s step transitions. */
-function rotatedCenteredCoord(
+/**
+ * Rotates centered logical coordinates (x, y) by an arbitrary angle `thetaRad` (radians).
+ * At thetaRad = 0, (ux, uy) = (dx, dy), matching the default isometric orientation.
+ */
+function rotateCentered(
   x: number,
   y: number,
   width: number,
   height: number,
-  rotation: RotationStep,
-  angleOffsetRad = 0
+  thetaRad: number
 ): { ux: number; uy: number } {
   const cx = (width - 1) / 2;
   const cy = (height - 1) / 2;
   const dx = x - cx;
   const dy = y - cy;
-
-  // Fast exact path at discrete 90-degree views (zero floating-point drift)
-  if (angleOffsetRad === 0) {
-    switch (rotation) {
-      case 0:
-        return { ux: dx, uy: dy };
-      case 1:
-        return { ux: -dy, uy: dx };
-      case 2:
-        return { ux: -dx, uy: -dy };
-      case 3:
-        return { ux: dy, uy: -dx };
-    }
+  if (thetaRad === 0) {
+    return { ux: dx, uy: dy };
   }
-
-  const theta = rotation * (Math.PI / 2) + angleOffsetRad;
-  const cos = Math.cos(theta);
-  const sin = Math.sin(theta);
+  const cos = Math.cos(thetaRad);
+  const sin = Math.sin(thetaRad);
   return {
     ux: dx * cos - dy * sin,
     uy: dx * sin + dy * cos
+  };
+}
+
+/** Projects continuous logical grid coordinates (may be fractional, e.g. tile corners x +/- 0.5) at any angle in radians. */
+export function gridPointToIsoAngle(
+  x: number,
+  y: number,
+  heightLevel: HeightLevel | number = 0,
+  width = 12,
+  height = 12,
+  angleRad = 0
+): IsoPoint {
+  const { ux, uy } = rotateCentered(x, y, width, height, angleRad);
+  return {
+    x: (ux - uy) * HALF_TILE_W,
+    y: (ux + uy) * HALF_TILE_H - heightLevel * HEIGHT_LEVEL_PX
   };
 }
 
@@ -109,29 +136,139 @@ export function gridToIso(
   rotation: RotationStep = 0,
   angleOffsetRad = 0
 ): IsoPoint {
-  const { ux, uy } = rotatedCenteredCoord(x, y, width, height, rotation, angleOffsetRad);
+  const theta = rotation * (Math.PI / 2) + angleOffsetRad;
+  return gridPointToIsoAngle(x, y, heightLevel, width, height, theta);
+}
+
+/**
+ * Returns the 4 projected top-face corners of tile (x, y) in clockwise screen order:
+ * [top-left (-0.5,-0.5), top-right (+0.5,-0.5), bottom-right (+0.5,+0.5), bottom-left (-0.5,+0.5)].
+ * Every shared edge between adjacent tiles matches identically at every angle 0..360.
+ */
+export function getTileTopCorners(
+  x: number,
+  y: number,
+  heightLevel: HeightLevel | number = 0,
+  width = 12,
+  height = 12,
+  angleRad = 0,
+  inset = 0
+): [IsoPoint, IsoPoint, IsoPoint, IsoPoint] {
+  const h = 0.5 - inset;
+  return [
+    gridPointToIsoAngle(x - h, y - h, heightLevel, width, height, angleRad),
+    gridPointToIsoAngle(x + h, y - h, heightLevel, width, height, angleRad),
+    gridPointToIsoAngle(x + h, y + h, heightLevel, width, height, angleRad),
+    gridPointToIsoAngle(x - h, y + h, heightLevel, width, height, angleRad)
+  ];
+}
+
+/**
+ * Returns the camera-facing (visible) side faces of a tile's top polygon at any rotation angle.
+ * In Y-down screen coordinates with clockwise polygon winding, outward normal of edge a->b is (by-ay, -(bx-ax)).
+ * Faces with outwardY > 0.25 face toward the camera and are drawn as 3D side skirts.
+ */
+export function getVisibleTileSideFaces(
+  corners: [IsoPoint, IsoPoint, IsoPoint, IsoPoint]
+): TileSideFace[] {
+  const faces: TileSideFace[] = [];
+  for (let i = 0; i < 4; i++) {
+    const a = corners[i];
+    const b = corners[(i + 1) % 4];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const outwardX = ey;
+    const outwardY = -ex;
+    if (outwardY > 0.25) {
+      faces.push({
+        a,
+        b,
+        outwardX,
+        outwardY,
+        edgeIndex: i as 0 | 1 | 2 | 3
+      });
+    }
+  }
+  return faces;
+}
+
+/** Returns the 4 projected outer corners of the square game board at height 0 (with optional grid margin). */
+export function getBoardOuterCorners(
+  width = 12,
+  height = 12,
+  angleRad = 0,
+  gridPad = 0.28
+): [IsoPoint, IsoPoint, IsoPoint, IsoPoint] {
+  const minX = -0.5 - gridPad;
+  const maxX = width - 0.5 + gridPad;
+  const minY = -0.5 - gridPad;
+  const maxY = height - 0.5 + gridPad;
+  return [
+    gridPointToIsoAngle(minX, minY, 0, width, height, angleRad),
+    gridPointToIsoAngle(maxX, minY, 0, width, height, angleRad),
+    gridPointToIsoAngle(maxX, maxY, 0, width, height, angleRad),
+    gridPointToIsoAngle(minX, maxY, 0, width, height, angleRad)
+  ];
+}
+
+/**
+ * Exact inverse projection from world-space (worldX, worldY) on a horizontal plane at `heightLevel`
+ * back to continuous logical grid coordinates at any continuous angle `angleRad`.
+ */
+export function isoToGridFloatAngle(
+  worldX: number,
+  worldY: number,
+  heightLevel: HeightLevel | number = 0,
+  width = 12,
+  height = 12,
+  angleRad = 0
+): { gx: number; gy: number } {
+  const adjY = worldY + heightLevel * HEIGHT_LEVEL_PX;
+  const ux = (worldX / HALF_TILE_W + adjY / HALF_TILE_H) / 2;
+  const uy = (adjY / HALF_TILE_H - worldX / HALF_TILE_W) / 2;
+  const cos = Math.cos(angleRad);
+  const sin = Math.sin(angleRad);
+  const dx = ux * cos + uy * sin;
+  const dy = -ux * sin + uy * cos;
   return {
-    x: (ux - uy) * HALF_TILE_W,
-    y: (ux + uy) * HALF_TILE_H - heightLevel * HEIGHT_LEVEL_PX
+    gx: dx + (width - 1) / 2,
+    gy: dy + (height - 1) / 2
   };
 }
 
-/** Inverse projection for a flat (height 0) tile plane at the current discrete rotation step. */
+/** Inverse projection for a flat (height 0) tile plane at any discrete step or arbitrary angle. */
 export function isoToFlatGrid(
   worldX: number,
   worldY: number,
   width = 12,
   height = 12,
-  rotation: RotationStep = 0
+  rotation: RotationStep = 0,
+  angleOffsetRad = 0
 ): Coord {
-  const ux = (worldX / HALF_TILE_W + worldY / HALF_TILE_H) / 2;
-  const uy = (worldY / HALF_TILE_H - worldX / HALF_TILE_W) / 2;
-  const rx = Math.round(ux + (width - 1) / 2) || 0;
-  const ry = Math.round(uy + (height - 1) / 2) || 0;
-  return unrotateGridCoord(rx, ry, width, height, rotation);
+  const theta = rotation * (Math.PI / 2) + angleOffsetRad;
+  const { gx, gy } = isoToGridFloatAngle(worldX, worldY, 0, width, height, theta);
+  return {
+    x: Math.round(gx) || 0,
+    y: Math.round(gy) || 0
+  };
 }
 
-/** Point-in-diamond hit test for accurate mouse picking on elevated isometric tiles. */
+/** Point-in-tile hit test at any continuous angle `angleRad` for accurate picking on elevated tiles. */
+export function pointInRotatedTile(
+  worldX: number,
+  worldY: number,
+  tileX: number,
+  tileY: number,
+  heightLevel: HeightLevel | number,
+  width = 12,
+  height = 12,
+  angleRad = 0
+): boolean {
+  const { gx, gy } = isoToGridFloatAngle(worldX, worldY, heightLevel, width, height, angleRad);
+  return Math.abs(gx - tileX) <= 0.515 && Math.abs(gy - tileY) <= 0.515;
+}
+
+/** Legacy point-in-diamond hit test (exact when angleRad is a multiple of 90deg). */
 export function pointInDiamond(px: number, py: number, cx: number, cy: number): boolean {
   const dx = Math.abs(px - cx) / HALF_TILE_W;
   const dy = Math.abs(py - cy) / HALF_TILE_H;
@@ -139,9 +276,21 @@ export function pointInDiamond(px: number, py: number, cx: number, cy: number): 
 }
 
 /**
- * Deterministic painter's back-to-front depth key for a tile at the current rotation step/angle.
+ * Deterministic painter's back-to-front depth key for a tile at any continuous angle.
  * Smaller values are further back (drawn first); larger values are closer to the camera (drawn last).
  */
+export function computeTileDepthAngle(
+  x: number,
+  y: number,
+  width = 12,
+  height = 12,
+  angleRad = 0
+): number {
+  const { ux, uy } = rotateCentered(x, y, width, height, angleRad);
+  return (ux + uy) * 1000 + ux * 0.001;
+}
+
+/** Legacy wrapper taking RotationStep + angleOffsetRad. */
 export function computeTileDepth(
   x: number,
   y: number,
@@ -150,8 +299,7 @@ export function computeTileDepth(
   rotation: RotationStep = 0,
   angleOffsetRad = 0
 ): number {
-  const { ux, uy } = rotatedCenteredCoord(x, y, width, height, rotation, angleOffsetRad);
-  return (ux + uy) * 1000 + ux * 0.01;
+  return computeTileDepthAngle(x, y, width, height, rotation * (Math.PI / 2) + angleOffsetRad);
 }
 
 /** Returns total side-face skirt height in pixels for a tile at the given height level. */
@@ -171,8 +319,45 @@ export interface BoundingBox {
 }
 
 /**
- * Projects all (width * height) tiles at the given rotation and computes the exact world-space
- * bounding box of the map (including tile diamond extents and elevated height/skirt bounds).
+ * Computes the round wooden table's rotation-invariant ellipse geometry in world coordinates
+ * so that the square game board sits strictly centered on the round table with a consistent thin
+ * wood margin at every angle 0..360.
+ */
+export function computeRoundTableMetrics(
+  width = 12,
+  height = 12,
+  woodMarginGrid = 0.58
+): {
+  centerX: number;
+  centerY: number;
+  radiusGrid: number;
+  rx: number;
+  ry: number;
+  rimThicknessPx: number;
+  bounds: BoundingBox;
+} {
+  const boardHalfDiag = Math.hypot(width / 2 + 0.35, height / 2 + 0.35);
+  const radiusGrid = boardHalfDiag + woodMarginGrid;
+  // A circle of radius R in ground grid units projects to an exact 2:1 ellipse in isometric world space:
+  const rx = radiusGrid * Math.SQRT2 * HALF_TILE_W;
+  const ry = radiusGrid * Math.SQRT2 * HALF_TILE_H;
+  const rimThicknessPx = 56;
+  const bounds: BoundingBox = {
+    minX: -rx - 12,
+    maxX: rx + 12,
+    minY: -ry - 14,
+    maxY: ry + rimThicknessPx + 18,
+    width: (rx + 12) * 2,
+    height: ry * 2 + rimThicknessPx + 32,
+    centerX: 0,
+    centerY: (rimThicknessPx + 4) / 2
+  };
+  return { centerX: 0, centerY: 0, radiusGrid, rx, ry, rimThicknessPx, bounds };
+}
+
+/**
+ * Projects all (width * height) tiles at the given angle and computes the exact world-space
+ * bounding box of the map (including tile corners and elevated height/skirt bounds).
  */
 export function computeMapWorldBounds(
   tiles: Iterable<{ x: number; y: number; height: HeightLevel; revealed?: boolean }>,
@@ -181,32 +366,33 @@ export function computeMapWorldBounds(
   rotation: RotationStep = 0,
   angleOffsetRad = 0
 ): BoundingBox {
+  const theta = rotation * (Math.PI / 2) + angleOffsetRad;
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
   let count = 0;
 
+  const includeTile = (x: number, y: number, h: HeightLevel) => {
+    const corners = getTileTopCorners(x, y, h, width, height, theta);
+    const skirt = tileSkirtPx(h);
+    for (const p of corners) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y + skirt > maxY) maxY = p.y + skirt;
+    }
+  };
+
   for (const t of tiles) {
     count += 1;
-    const h = t.revealed === false ? 0 : t.height;
-    const iso = gridToIso(t.x, t.y, h, width, height, rotation, angleOffsetRad);
-    const skirt = tileSkirtPx(h);
-    if (iso.x - HALF_TILE_W < minX) minX = iso.x - HALF_TILE_W;
-    if (iso.x + HALF_TILE_W > maxX) maxX = iso.x + HALF_TILE_W;
-    if (iso.y - HALF_TILE_H < minY) minY = iso.y - HALF_TILE_H;
-    if (iso.y + HALF_TILE_H + skirt > maxY) maxY = iso.y + HALF_TILE_H + skirt;
+    includeTile(t.x, t.y, t.revealed === false ? 0 : t.height);
   }
 
   if (count === 0) {
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
-        const iso = gridToIso(x, y, 0, width, height, rotation, angleOffsetRad);
-        const skirt = tileSkirtPx(0);
-        if (iso.x - HALF_TILE_W < minX) minX = iso.x - HALF_TILE_W;
-        if (iso.x + HALF_TILE_W > maxX) maxX = iso.x + HALF_TILE_W;
-        if (iso.y - HALF_TILE_H < minY) minY = iso.y - HALF_TILE_H;
-        if (iso.y + HALF_TILE_H + skirt > maxY) maxY = iso.y + HALF_TILE_H + skirt;
+        includeTile(x, y, 0);
       }
     }
   }
@@ -224,9 +410,7 @@ export function computeMapWorldBounds(
 }
 
 /**
- * Computes the recessed stone mat's 4 diamond vertices strictly centered on the exact map bounding box
- * center `(mapBounds.centerX, mapBounds.centerY)` in the same coordinate space, guaranteeing that the
- * map's bounding box center and the mat's bounding box center align within 0px at every rotation.
+ * Legacy recessed mat vertices helper centered on `mapBounds` (retained for compatibility).
  */
 export function computeCenteredMatVertices(
   mapBounds: BoundingBox,
@@ -239,10 +423,10 @@ export function computeCenteredMatVertices(
   const cy = mapBounds.centerY;
 
   const vertices: [IsoPoint, IsoPoint, IsoPoint, IsoPoint] = [
-    { x: cx, y: cy - halfH }, // top
-    { x: cx + halfW, y: cy }, // right
-    { x: cx, y: cy + halfH }, // bottom
-    { x: cx - halfW, y: cy }  // left
+    { x: cx, y: cy - halfH },
+    { x: cx + halfW, y: cy },
+    { x: cx, y: cy + halfH },
+    { x: cx - halfW, y: cy }
   ];
 
   const bounds: BoundingBox = {

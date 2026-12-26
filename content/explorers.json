@@ -42,18 +42,18 @@
     "flavorText": "Trained in the wind-carved courts of the twin spires, Seraphine turns every opening into twin strikes."
   },
   {
-    "id": "brenna",
-    "name": "Brenna",
-    "fullName": "Brenna Emberleaf",
+    "id": "noemie",
+    "name": "Noémie",
+    "fullName": "Noémie Emberleaf",
     "role": "The Wildwood Druid",
-    "spriteId": "brenna_emberleaf",
+    "spriteId": "noemie_emberleaf",
     "maxHealth": 13,
     "speed": 2,
     "startingArcs": 4,
     "reusableCardIds": ["mend", "natures_grace", "thornbark_strike"],
     "passiveId": null,
     "accentColor": "#2d6a4f",
-    "flavorText": "Guided by roots and moss, Brenna mends battered allies where stone yields to wild growth."
+    "flavorText": "Guided by roots and moss, Noémie mends battered allies where stone yields to wild growth."
   },
   {
     "id": "dorvan",
@@ -70,11 +70,11 @@
     "flavorText": "After decades of pilgrimage across shattered ridges, Dorvan's fists carry the quiet weight of mountain stone."
   },
   {
-    "id": "corin",
-    "name": "Corin",
-    "fullName": "Corin Thornwood",
+    "id": "emmett",
+    "name": "Emmett",
+    "fullName": "Emmett Thornwood",
     "role": "The Forest Ranger",
-    "spriteId": "corin_thornwood",
+    "spriteId": "emmett_thornwood",
     "maxHealth": 10,
     "speed": 3,
     "startingArcs": 3,
@@ -83,6 +83,6 @@
     "passiveName": "Ranger's Trail",
     "passiveDescription": "Gain 1 Speed while standing on a tile adjacent to an Overgrown Terraces tile.",
     "accentColor": "#4f6d3a",
-    "flavorText": "Reading every bent fern and mossy ridge, Corin looses shafts across the terraces before foes draw near."
+    "flavorText": "Reading every bent fern and mossy ridge, Emmett looses shafts across the terraces before foes draw near."
   }
 ]

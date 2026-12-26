@@ -302,7 +302,7 @@ describe('Hollowhearth Stage 4 — All 10 Addendum Mechanics', () => {
     expect(step2.state.tiles[coordKey(cBridge)].obstacle).toBe('deep_water');
 
     // Spore Field adds +1 range and deals 1 poison at turn end
-    let sp = createGame({ seed: 's4-spore', explorerIds: ['corin'], singlePlayer: true, disableModifier: true, content });
+    let sp = createGame({ seed: 's4-spore', explorerIds: ['emmett'], singlePlayer: true, disableModifier: true, content });
     sp.monsters = [];
     sp.tiles[coordKey({ x: 5, y: 5 })].feature = 'spore_field';
     sp.tiles[coordKey({ x: 5, y: 5 })].height = 0;
@@ -350,7 +350,7 @@ describe('Hollowhearth Stage 4 — All 10 Addendum Mechanics', () => {
     expect(hungry.beast.awakened).toBe(true);
 
     // Keen Eyes adds +1 range to ranged cards
-    const keen = createGame({ seed: 's4-keen', explorerIds: ['corin'], singlePlayer: true, modifierId: 'keen_eyes', content });
+    const keen = createGame({ seed: 's4-keen', explorerIds: ['emmett'], singlePlayer: true, modifierId: 'keen_eyes', content });
     keen.tiles[coordKey(keen.explorers[0].position)].height = 0;
     const piercing = content.cards.get('piercing_shot')!;
     expect(getBowRange(keen, keen.explorers[0], piercing, content)).toBe(piercing.range + 1);
