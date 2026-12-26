@@ -6,7 +6,7 @@ import type { Coord, HeightLevel } from '@hollowhearth/engine';
 export type RotationStep = 0 | 1 | 2 | 3;
 
 export const TILE_W = 104;
-export const TILE_H = 52;
+export const TILE_H = 64;
 export const HALF_TILE_W = TILE_W / 2;
 export const HALF_TILE_H = TILE_H / 2;
 export const BASE_SKIRT_PX = 14;
@@ -320,13 +320,13 @@ export interface BoundingBox {
 
 /**
  * Computes the round wooden table's rotation-invariant ellipse geometry in world coordinates
- * so that the square game board sits strictly centered on the round table with a consistent thin
- * wood margin at every angle 0..360.
+ * so that the square game board sits strictly centered at ~2/3 of the round tabletop diameter
+ * (boardScaleRatio ≈ 0.67 -> radiusGrid = boardHalfDiag * 1.50), with sturdy grounded legs beneath it.
  */
 export function computeRoundTableMetrics(
   width = 12,
   height = 12,
-  woodMarginGrid = 0.58
+  tableToBoardRatio = 1.5
 ): {
   centerX: number;
   centerY: number;
@@ -334,25 +334,27 @@ export function computeRoundTableMetrics(
   rx: number;
   ry: number;
   rimThicknessPx: number;
+  legDropPx: number;
   bounds: BoundingBox;
 } {
-  const boardHalfDiag = Math.hypot(width / 2 + 0.35, height / 2 + 0.35);
-  const radiusGrid = boardHalfDiag + woodMarginGrid;
-  // A circle of radius R in ground grid units projects to an exact 2:1 ellipse in isometric world space:
+  const boardHalfDiag = Math.hypot(width / 2 + 0.3, height / 2 + 0.3);
+  const radiusGrid = boardHalfDiag * tableToBoardRatio;
+  // A circle of radius R in ground grid units projects to an exact ellipse in isometric world space:
   const rx = radiusGrid * Math.SQRT2 * HALF_TILE_W;
   const ry = radiusGrid * Math.SQRT2 * HALF_TILE_H;
-  const rimThicknessPx = 56;
+  const rimThicknessPx = 62;
+  const legDropPx = 285;
   const bounds: BoundingBox = {
-    minX: -rx - 12,
-    maxX: rx + 12,
-    minY: -ry - 14,
-    maxY: ry + rimThicknessPx + 18,
-    width: (rx + 12) * 2,
-    height: ry * 2 + rimThicknessPx + 32,
+    minX: -rx - 18,
+    maxX: rx + 18,
+    minY: -ry - 18,
+    maxY: ry + rimThicknessPx + legDropPx,
+    width: (rx + 18) * 2,
+    height: ry * 2 + rimThicknessPx + legDropPx + 18,
     centerX: 0,
-    centerY: (rimThicknessPx + 4) / 2
+    centerY: (rimThicknessPx + legDropPx) / 2 - 24
   };
-  return { centerX: 0, centerY: 0, radiusGrid, rx, ry, rimThicknessPx, bounds };
+  return { centerX: 0, centerY: 0, radiusGrid, rx, ry, rimThicknessPx, legDropPx, bounds };
 }
 
 /**

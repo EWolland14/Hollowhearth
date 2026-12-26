@@ -78,8 +78,8 @@ describe('Hollowhearth Continuous 360-Degree Isometric Projection, Table Geometr
     }
   });
 
-  it('keeps the square game board strictly centered inside the round wooden table with visible wood margin at every angle', () => {
-    const table = computeRoundTableMetrics(W, H, 0.58);
+  it('keeps the square game board strictly centered at ~2/3 the size of the round wooden table at every angle', () => {
+    const table = computeRoundTableMetrics(W, H, 1.5);
     const tiles: Array<{ x: number; y: number; height: 0 | 1 | 2; revealed: boolean }> = [];
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
@@ -92,11 +92,12 @@ describe('Hollowhearth Continuous 360-Degree Isometric Projection, Table Geometr
       const mapBox = computeMapWorldBounds(tiles, W, H, 0, rad);
       expect(Math.abs(mapBox.centerX - table.centerX)).toBeLessThanOrEqual(0.5);
 
-      // Every outer corner of the square board sits cleanly inside the round table ellipse with thin wood margin
+      // Square board spans roughly 2/3 (0.66) of the round tabletop diameter -> normSq ≈ (2/3)^2 = 0.44
       const boardCorners = getBoardOuterCorners(W, H, rad, 0.24);
       for (const c of boardCorners) {
-        const normSq = (c.x / table.rx) ** 2 + (c.y / table.ry) ** 2;
-        expect(normSq).toBeLessThan(0.94);
+        const norm = Math.sqrt((c.x / table.rx) ** 2 + (c.y / table.ry) ** 2);
+        expect(norm).toBeGreaterThan(0.58);
+        expect(norm).toBeLessThan(0.72);
       }
     }
   });
