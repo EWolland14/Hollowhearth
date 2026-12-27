@@ -495,11 +495,22 @@ export interface ScoutingConfig {
   maxTilesPerChapter: number;
 }
 
+export interface ChapterSmallMonstersConfig {
+  countsByChapter: Record<string, number>;
+  maxHealth: number;
+  speed: number;
+  range: number;
+  attack: number;
+  arcDrop: number;
+}
+
 export interface BossesConfig {
   wakeRadius: number;
   lairMinDistanceFromEntrance: number;
   bossArcDrop: number;
   marketStockSize: number;
+  staggerDamageThreshold: number;
+  chapterSmallMonsters: ChapterSmallMonstersConfig;
   scouting: ScoutingConfig;
   chapters: readonly ChapterConfigDef[];
   bosses: ReadonlyMap<string, BossDef>;
@@ -662,12 +673,18 @@ export interface MonsterState {
   health: number;
   maxHealth: number;
   attack: number;
+  moveSteps?: number;
+  attackRange?: number;
   damageTag: string | null;
   slowedNextTurn: number;
   hidden: boolean;
   ambushTriggered?: boolean;
   actedOnAmbushRound?: number | null;
   noiseTarget: Coord | null;
+  telegraphedTarget?: Coord | null;
+  telegraphedDamage?: number;
+  lastMovePath?: Coord[];
+  spawnedOnRound?: number;
   attackedByThisRound: string[];
 }
 
@@ -688,6 +705,7 @@ export interface BeastState {
   mechanic?: BossMechanicId;
   mechanicSummary?: string;
   lastMovePath?: Coord[];
+  staggered?: boolean;
   awakened: boolean;
   awakenedOnRound: number | null;
   hiddenByShadow?: boolean;
@@ -699,6 +717,7 @@ export interface BeastState {
   phase30Triggered: boolean;
   endgameTriggered: boolean;
   telegraphedTarget: Coord | null;
+  telegraphedTargetKind?: 'explorer' | 'pet' | null;
   telegraphedDamage: number;
   telegraphedPhaseCoords: Coord[];
   attackedByThisRound: string[];
@@ -825,6 +844,14 @@ export interface GameEvent {
     | 'boss_hidden'
     | 'boss_reappeared'
     | 'boss_lava_trail'
+    | 'boss_staggered'
+    | 'boss_attack_missed'
+    | 'monster_telegraph'
+    | 'monster_telegraph_resolved'
+    | 'monster_attack_missed'
+    | 'pet_damaged'
+    | 'start_tile_chosen'
+    | 'scout_target_marked'
     | 'explorer_rooted'
     | 'boss_defeated_seal'
     | 'round_ended'
@@ -850,6 +877,9 @@ export interface GameState {
   status: GameStatus;
   activeExplorerIndex: number;
   campPosition: Coord;
+  validStartTiles?: Coord[];
+  selectedStartTile?: Coord | null;
+  scoutTargetCoord?: Coord | null;
   marketPosition: Coord;
   healingSpringPosition: Coord;
   petDenPosition: Coord;

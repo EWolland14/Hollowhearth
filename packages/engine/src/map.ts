@@ -624,6 +624,7 @@ function transformTemplateCoord(x: number, y: number, flipX: boolean, flipY: boo
 export interface GeneratedMapResult {
   tiles: Record<string, TileState>;
   campPosition: Coord;
+  validStartTiles?: Coord[];
   marketPosition: Coord;
   healingSpringPosition: Coord;
   petDenPosition: Coord;
@@ -1448,7 +1449,12 @@ export function generateChapter5Map(
     }
   }
 
-  // 4. Configure bottom-center Entrance (Camp) at (4, 9), flat & revealed with neighbors
+  // 4. Configure bottom-center Entrance (Camp) at (4, 9) and 3 valid start tiles along the bottom edge
+  const validStartTiles: Coord[] = [
+    { x: campPosition.x - 1, y: campPosition.y },
+    { x: campPosition.x, y: campPosition.y },
+    { x: campPosition.x + 1, y: campPosition.y }
+  ];
   const campTile = tiles[coordKey(campPosition)];
   campTile.biome = 'camp';
   campTile.height = 0;
@@ -1459,6 +1465,16 @@ export function generateChapter5Map(
   campTile.isCamp = true;
   campTile.revealed = true;
   campTile.entered = true;
+
+  for (const st of validStartTiles) {
+    const t = tiles[coordKey(st)];
+    if (t && !t.isCamp) {
+      t.height = 0;
+      t.obstacle = null;
+      t.feature = null;
+      t.revealed = true;
+    }
+  }
 
   for (const n of getCardinalNeighbors(campPosition, size, size)) {
     const nt = tiles[coordKey(n)];
@@ -1491,10 +1507,34 @@ export function generateChapter5Map(
   lairTile.isBeastLair = true;
   lairTile.obstacle = null;
   lairTile.feature = null;
-  lairTile.height = Math.min(lairTile.height, 1) as HeightLevel;
+  lairTile.height = 0;
+  lairTile.revealed = true; // Boss starts awake and visible in its lair from Round 1!
 
-  // 7. Place at most one structure of each type per quarter via seeded RNG, NEVER on the lair or entrance!
-  const used = new Set<string>([campTile.key, lairTile.key]);
+  // Keep a clear open corridor from entrance (4, 9) up seam x=4 to lairTile.y and across to lairTile.x
+  const laneKeys = new Set<string>([campTile.key, lairTile.key]);
+  for (let y = campPosition.y; y >= lairTile.y; y--) {
+    const lt = tiles[coordKey({ x: campPosition.x, y })];
+    if (lt) {
+      lt.obstacle = null;
+      if (!lt.isCamp && !lt.isBeastLair) lt.feature = null;
+      lt.height = 0;
+      laneKeys.add(lt.key);
+    }
+  }
+  const minLx = Math.min(campPosition.x, lairTile.x);
+  const maxLx = Math.max(campPosition.x, lairTile.x);
+  for (let x = minLx; x <= maxLx; x++) {
+    const lt = tiles[coordKey({ x, y: lairTile.y })];
+    if (lt) {
+      lt.obstacle = null;
+      if (!lt.isCamp && !lt.isBeastLair) lt.feature = null;
+      lt.height = 0;
+      laneKeys.add(lt.key);
+    }
+  }
+
+  // 7. Place at most one structure of each type per quarter via seeded RNG, NEVER on the lair, start tiles, or open lane!
+  const used = new Set<string>([...laneKeys, ...validStartTiles.map(coordKey)]);
   const pickInQuarter = (qxMin: number, qxMax: number, qyMin: number, qyMax: number): TileState => {
     const pool = Object.values(tiles).filter(
       (t) =>
@@ -1531,6 +1571,17 @@ export function generateChapter5Map(
   const petDenTile = pickInQuarter(5, 9, 0, 4); // Sunken Ruins (TR, guaranteed != lair)
   petDenTile.feature = 'pet_den';
 
+  // Cap obstacles + ice hazards to <= 25% of map tiles (<= 22 of 100 tiles)
+  const obsOrIce = Object.values(tiles).filter(
+    (t) => t.obstacle !== null || t.feature === 'frost_ridge' || t.feature === 'lava'
+  );
+  if (obsOrIce.length > 22) {
+    for (const extra of rng.shuffle(obsOrIce).slice(22)) {
+      extra.obstacle = null;
+      if (extra.feature === 'frost_ridge' || extra.feature === 'lava') extra.feature = null;
+    }
+  }
+
   // Ensure every quarter keeps its key biome surfaces represented
   computeCliffSides(tiles, size, size, content.config.cliffHeightDifference);
 
@@ -1539,6 +1590,7 @@ export function generateChapter5Map(
     height: size,
     tiles,
     campPosition,
+    validStartTiles,
     marketPosition: { x: marketTile.x, y: marketTile.y },
     healingSpringPosition: { x: healingSpringTile.x, y: healingSpringTile.y },
     petDenPosition: { x: petDenTile.x, y: petDenTile.y },
@@ -1628,7 +1680,13 @@ export function generateChapterMap(
     }
   }
 
-  // Configure entrance (Camp) on bottom edge: flat, open, revealed from start
+  // Configure entrance (Camp) on bottom edge and 3 valid start tiles for Preview Table
+  const validStartTiles: Coord[] = [
+    { x: campPosition.x - 1, y: campPosition.y },
+    { x: campPosition.x, y: campPosition.y },
+    { x: campPosition.x + 1, y: campPosition.y }
+  ].filter((c) => c.x >= 0 && c.x < size);
+
   const campTile = tiles[coordKey(campPosition)];
   campTile.biome = 'camp';
   campTile.height = 0;
@@ -1640,6 +1698,17 @@ export function generateChapterMap(
   campTile.revealed = true;
   campTile.entered = true;
 
+  for (const st of validStartTiles) {
+    const t = tiles[coordKey(st)];
+    if (t && !t.isCamp) {
+      t.height = 0;
+      t.obstacle = null;
+      t.feature = null;
+      t.crossing = null;
+      t.revealed = true;
+    }
+  }
+
   // Reveal tiles directly adjacent to the entrance
   for (const n of getCardinalNeighbors(campPosition, size, size)) {
     const nt = tiles[coordKey(n)];
@@ -1650,7 +1719,46 @@ export function generateChapterMap(
     }
   }
 
-  // BFS reachable tiles from entrance to place lair >= 4 tiles away and all structures cleanly
+  // Phase 3D (Section 4 Clearer Board): Place Boss Lair straight across on the entrance column (distance 5 >= 4)
+  // and keep the ENTIRE straight lane from entrance to lair completely open (zero obstacles, zero structures, flat height 0)!
+  const lairCoord: Coord = { x: campPosition.x, y: 0 };
+  const lairTile = tiles[coordKey(lairCoord)];
+  lairTile.isBeastLair = true;
+  lairTile.obstacle = null;
+  lairTile.feature = null;
+  lairTile.crossing = null;
+  lairTile.height = 0;
+  lairTile.revealed = true; // Boss starts awake and visible in its lair from Round 1!
+
+  const straightLaneKeys = new Set<string>();
+  for (let y = 0; y < size; y++) {
+    const lt = tiles[coordKey({ x: campPosition.x, y })];
+    if (lt) {
+      lt.obstacle = null;
+      if (!lt.isCamp && !lt.isBeastLair) lt.feature = null;
+      lt.crossing = null;
+      lt.height = 0;
+      straightLaneKeys.add(lt.key);
+    }
+  }
+
+  // Phase 3D (Section 4 Clearer Board): Cap obstacles and ice hazards to no more than ~25% of tiles (<= 8 of 36 tiles)
+  const maxObsAndIce = Math.min(8, Math.floor(size * size * 0.25));
+  const obsAndIceTiles = Object.values(tiles).filter(
+    (t) =>
+      !straightLaneKeys.has(t.key) &&
+      (t.obstacle !== null || t.feature === 'frost_ridge' || t.feature === 'lava')
+  );
+  if (obsAndIceTiles.length > maxObsAndIce) {
+    for (const extra of rng.shuffle(obsAndIceTiles).slice(maxObsAndIce)) {
+      extra.obstacle = null;
+      if (extra.feature === 'frost_ridge' || extra.feature === 'lava') {
+        extra.feature = null;
+      }
+    }
+  }
+
+  // BFS reachable tiles from entrance to place structures cleanly off the straight lane & start tiles
   const computeReachable = (): Set<string> => {
     const visited = new Set<string>([coordKey(campPosition)]);
     const queue: Coord[] = [campPosition];
@@ -1671,71 +1779,44 @@ export function generateChapterMap(
     return visited;
   };
 
-  let reachable = computeReachable();
-  // Guarantee boss lair candidate >= 4 tiles from entrance (top-right / top-left far quadrant)
-  const minDist = content.bosses.lairMinDistanceFromEntrance;
-  let lairCandidates = Object.values(tiles).filter(
-    (t) =>
-      reachable.has(t.key) &&
-      !t.isCamp &&
-      !isObstacleBlockingMovement(t, content) &&
-      manhattanDistance(t, campPosition) >= minDist
-  );
-  if (lairCandidates.length === 0) {
-    // Clear a guaranteed open corridor to far corner (size-1, 0)
-    for (let y = size - 1; y >= 0; y--) {
-      const t = tiles[coordKey({ x: campPosition.x, y })];
-      t.obstacle = null;
-      t.height = 0;
-    }
-    for (let x = campPosition.x; x < size; x++) {
-      const t = tiles[coordKey({ x, y: 0 })];
-      t.obstacle = null;
-      t.height = 0;
-    }
-    reachable = computeReachable();
-    lairCandidates = Object.values(tiles).filter(
-      (t) => reachable.has(t.key) && !t.isCamp && manhattanDistance(t, campPosition) >= minDist
-    );
-  }
-  lairCandidates.sort(
-    (a, b) => manhattanDistance(b, campPosition) - manhattanDistance(a, campPosition)
-  );
-  const topLairs = lairCandidates.slice(0, Math.min(4, lairCandidates.length));
-  const lairTile = rng.pick(topLairs);
-  lairTile.isBeastLair = true;
-  lairTile.obstacle = null;
-  lairTile.feature = null;
+  const reachable = computeReachable();
 
-  const used = new Set<string>([campTile.key, lairTile.key]);
-  const pickStructureTile = (preferMid: boolean): TileState => {
+  // At most 3 structures (Entrance + Healing Spring + Watchtower; +1 Pet Den on Chapters 1 and 3 = 4 total)
+  // Never placed on the straight lane, lair, or valid start tiles!
+  const used = new Set<string>([...straightLaneKeys, ...validStartTiles.map(coordKey)]);
+  const pickStructureTile = (preferSide: 'left' | 'right', preferMid: boolean): TileState => {
     const pool = Object.values(tiles).filter(
       (t) =>
         reachable.has(t.key) &&
         !used.has(t.key) &&
+        !t.feature &&
         !isObstacleBlockingMovement(t, content)
     );
     const ranked = pool.sort((a, b) => {
-      const da = Math.abs(manhattanDistance(a, campPosition) - (preferMid ? 2 : 3));
-      const db = Math.abs(manhattanDistance(b, campPosition) - (preferMid ? 2 : 3));
+      const aSideMatch = (preferSide === 'left' ? a.x < campPosition.x : a.x > campPosition.x) ? 0 : 2;
+      const bSideMatch = (preferSide === 'left' ? b.x < campPosition.x : b.x > campPosition.x) ? 0 : 2;
+      const da = Math.abs(manhattanDistance(a, campPosition) - (preferMid ? 2 : 3)) + aSideMatch;
+      const db = Math.abs(manhattanDistance(b, campPosition) - (preferMid ? 2 : 3)) + bSideMatch;
       return da - db;
     });
-    const chosen = ranked[0] ?? Object.values(tiles).find((t) => !used.has(t.key))!;
+    const chosen =
+      ranked[0] ??
+      Object.values(tiles).find((t) => !used.has(t.key) && !t.isCamp && !t.isBeastLair)!;
     used.add(chosen.key);
     chosen.obstacle = null;
-    chosen.revealed = true; // Section 6: Structures are visible from the start!
+    chosen.revealed = true;
     return chosen;
   };
 
-  const healingSpringTile = pickStructureTile(true);
+  const healingSpringTile = pickStructureTile('left', true);
   healingSpringTile.feature = 'healing_spring';
 
-  const watchtowerTile = pickStructureTile(false);
+  const watchtowerTile = pickStructureTile('right', false);
   watchtowerTile.feature = 'watchtower';
 
   let petDenPosition: Coord = { x: -1, y: -1 };
   if (chCfg.hasPetDen) {
-    const petDenTile = pickStructureTile(true);
+    const petDenTile = pickStructureTile('right', true);
     petDenTile.feature = 'pet_den';
     petDenPosition = { x: petDenTile.x, y: petDenTile.y };
   }
@@ -1763,6 +1844,7 @@ export function generateChapterMap(
     height: size,
     tiles,
     campPosition,
+    validStartTiles,
     marketPosition: { x: -1, y: -1 },
     healingSpringPosition: { x: healingSpringTile.x, y: healingSpringTile.y },
     petDenPosition,

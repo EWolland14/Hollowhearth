@@ -7,12 +7,14 @@ import {
   getActiveExplorer,
   getBowRange,
   getMonsterIntents,
+  getMonsterRangeTiles,
   getMonsterThreatTiles,
   getReachableTiles,
   getValidCardTargets,
   inspectLineOfSight,
   isInStraightLine,
   manhattanDistance,
+  predictBossRound1Route,
   type ActionTarget,
   type ContentBundle,
   type Coord,
@@ -69,6 +71,7 @@ export interface HoverPayload {
 
 export interface BoardCallbacks {
   onTileClick: (coord: Coord) => void;
+  onPreviewTileClick?: (coord: Coord) => void;
   onTargetEnemyClick: (target: ActionTarget) => void;
   onTargetAllyClick: (explorerId: string) => void;
   onSelectTile: (coord: Coord | null) => void;
@@ -129,6 +132,9 @@ export class IsometricBoardScene extends Phaser.Scene {
 
   private hoveredCoord: Coord | null = null;
   private selectedCoord: Coord | null = null;
+  private selectedMonsterId: string | null = null;
+  private bossVisualOverridePos: { x: number; y: number } | null = null;
+  private isPreviewMode = false;
   private isDragging = false;
   private isRightRotating = false;
   private didPanDrag = false;
@@ -486,6 +492,308 @@ export class IsometricBoardScene extends Phaser.Scene {
     }
   }
 
+  public setPreviewMode(preview: boolean): void {
+    this.isPreviewMode = preview;
+    if (preview) {
+      this.selectedMonsterId = null;
+    }
+    if (this.boardTex && this.state) {
+      this.redrawHighlights();
+      this.redrawTokensAndLabels();
+    }
+  }
+
+  public getSelectedMonsterId(): string | null {
+    return this.selectedMonsterId;
+  }
+
+  public selectMonsterForTest(monsterId: string | null): void {
+    this.selectedMonsterId = monsterId;
+    if (this.boardTex && this.state) {
+      this.redrawHighlights();
+      this.redrawTokensAndLabels();
+    }
+  }
+
+  /** Phase 3D (Section 1): Slides the boss sprite, shadow, and HP bar one visible tile at a time (~0.4s per tile). */
+  public animateBossMovePath(path: Coord[], onComplete?: () => void): void {
+    if (!this.state || !this.tweens || path.length < 2) {
+      this.bossVisualOverridePos = null;
+      onComplete?.();
+      return;
+    }
+    const spr = this.entitySprites.get('boss_titan');
+    if (!spr) {
+      this.bossVisualOverridePos = null;
+      onComplete?.();
+      return;
+    }
+    const stepMs = this.reducedMotion ? 110 : 400;
+    const pts = path.map((c) => {
+      const tile = this.state?.tiles[coordKey(c)];
+      return this.project(c.x, c.y, tile?.revealed ? tile.height : 0);
+    });
+    const proxy = { x: pts[0].x, y: pts[0].y };
+    this.bossVisualOverridePos = { x: proxy.x, y: proxy.y };
+    this.redrawTokensAndLabels();
+
+    let idx = 1;
+    const stepNext = () => {
+      if (idx >= pts.length || !spr.active) {
+        this.bossVisualOverridePos = null;
+        this.redrawTokensAndLabels();
+        onComplete?.();
+        return;
+      }
+      const nextPt = pts[idx++];
+      this.tweens.add({
+        targets: proxy,
+        x: nextPt.x,
+        y: nextPt.y,
+        duration: stepMs,
+        ease: 'Sine.easeInOut',
+        onUpdate: () => {
+          this.bossVisualOverridePos = { x: proxy.x, y: proxy.y };
+          this.redrawTokensAndLabels();
+        },
+        onComplete: stepNext
+      });
+    };
+    stepNext();
+  }
+
+  /** Phase 3D: Smoothly slides a small monster 1 tile along its move path (~0.32s). */
+  public animateMonsterMovePath(monsterId: string, path: Coord[]): void {
+    if (!this.state || !this.tweens || path.length < 2) return;
+    const spr = this.entitySprites.get(`mob_${monsterId}`);
+    if (!spr) return;
+    const startTile = this.state.tiles[coordKey(path[0])];
+    const endTile = this.state.tiles[coordKey(path[path.length - 1])];
+    const p0 = this.project(path[0].x, path[0].y, startTile?.revealed ? startTile.height : 0);
+    const p1 = this.project(path[path.length - 1].x, path[path.length - 1].y, endTile?.revealed ? endTile.height : 0);
+    spr.setPosition(p0.x, p0.y + 4);
+    this.tweens.add({
+      targets: spr,
+      x: p1.x,
+      y: p1.y + 4,
+      duration: this.reducedMotion ? 100 : 320,
+      ease: 'Sine.easeInOut'
+    });
+  }
+
+  /** Deterministic helper to position the boss (with shadow & HP bar) mid-step between two tiles for live visual verification. */
+  public setBossMidMoveForTest(from: Coord, to: Coord, progress = 0.55): void {
+    if (!this.state) return;
+    if (progress <= 0 || progress >= 1) {
+      this.bossVisualOverridePos = null;
+      this.redrawTokensAndLabels();
+      return;
+    }
+    const t0 = this.state.tiles[coordKey(from)];
+    const t1 = this.state.tiles[coordKey(to)];
+    const p0 = this.project(from.x, from.y, t0?.revealed ? t0.height : 0);
+    const p1 = this.project(to.x, to.y, t1?.revealed ? t1.height : 0);
+    this.bossVisualOverridePos = {
+      x: p0.x + (p1.x - p0.x) * progress,
+      y: p0.y + (p1.y - p0.y) * progress
+    };
+    this.redrawTokensAndLabels();
+  }
+
+  /**
+   * Phase 3D (Section 2): Visible Boss / Monster telegraph resolution (< 1s):
+   * - Hit: melee swing (range 1) or ranged bolt (range > 1), target white flash + shake, floating damage number.
+   * - Miss: swing/bolt at empty ground + crisp "Missed" floating label.
+   */
+  public playEnemyAttackFx(opts: {
+    from: Coord;
+    to: Coord;
+    range: number;
+    missed: boolean;
+    damage?: number;
+    attackerSpriteId?: string;
+    targetSpriteId?: string;
+    holdMs?: number;
+  }): void {
+    if (!this.fxLayer || !this.state || !this.tweens) return;
+    const fromTile = this.state.tiles[coordKey(opts.from)];
+    const toTile = this.state.tiles[coordKey(opts.to)];
+    const p1 = this.project(opts.from.x, opts.from.y, fromTile?.revealed ? fromTile.height : 0);
+    const p2 = this.project(opts.to.x, opts.to.y, toTile?.revealed ? toTile.height : 0);
+    const isRanged = opts.range > 1;
+    const totalMs = opts.holdMs ? opts.holdMs : this.reducedMotion ? 240 : 720;
+
+    // Brief attacker lunge toward target
+    const attackerSpr = opts.attackerSpriteId ? this.entitySprites.get(opts.attackerSpriteId) : undefined;
+    if (attackerSpr && !this.reducedMotion && !opts.holdMs) {
+      const origX = attackerSpr.x;
+      const origY = attackerSpr.y;
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      this.tweens.add({
+        targets: attackerSpr,
+        x: origX + (dx / dist) * 14,
+        y: origY + (dy / dist) * 10,
+        duration: 130,
+        yoyo: true,
+        ease: 'Quad.easeOut'
+      });
+    }
+
+    const gfx = this.add.graphics();
+    this.fxLayer.add(gfx);
+
+    const showImpact = () => {
+      if (opts.missed) {
+        // Empty-ground swing dust / miss ring
+        gfx.lineStyle(3.2, 0xcbd5e1, 0.85);
+        gfx.strokeEllipse(p2.x, p2.y - 4, 42, 20);
+        gfx.lineStyle(4, 0xf87171, 0.78);
+        gfx.beginPath();
+        gfx.arc(p2.x, p2.y - 16, 26, -Math.PI * 0.85, Math.PI * 0.15, false);
+        gfx.strokePath();
+
+        const missLbl = this.add
+          .text(p2.x, p2.y - 46, 'Missed', {
+            fontFamily: 'Inter, system-ui, sans-serif',
+            fontSize: '18px',
+            fontStyle: 'bold',
+            color: '#f1f5f9',
+            backgroundColor: 'rgba(15, 20, 32, 0.90)',
+            padding: { x: 10, y: 4 },
+            stroke: '#090b10',
+            strokeThickness: 3
+          })
+          .setOrigin(0.5);
+        this.fxLayer.add(missLbl);
+        if (opts.holdMs) {
+          this.time.delayedCall(opts.holdMs, () => {
+            if (missLbl.active) missLbl.destroy();
+            if (gfx.active) gfx.destroy();
+          });
+        } else {
+          this.tweens.add({
+            targets: [missLbl, gfx],
+            alpha: 0,
+            duration: Math.round(totalMs * 0.72),
+            delay: Math.round(totalMs * 0.25),
+            ease: 'Quad.easeOut',
+            onComplete: () => {
+              missLbl.destroy();
+              gfx.destroy();
+            }
+          });
+          this.tweens.add({
+            targets: missLbl,
+            y: p2.y - 72,
+            duration: totalMs,
+            ease: 'Cubic.easeOut'
+          });
+        }
+        return;
+      }
+
+      // Hit: white flash + short shake on target + bold floating damage number
+      if (opts.targetSpriteId) {
+        const targetSpr = this.entitySprites.get(opts.targetSpriteId);
+        if (targetSpr) {
+          targetSpr.setTintFill(0xffffff);
+          this.time.delayedCall(opts.holdMs ? 160 : 110, () => {
+            if (targetSpr.active) targetSpr.clearTint();
+          });
+          if (!this.reducedMotion && !opts.holdMs) {
+            const tx = targetSpr.x;
+            this.tweens.add({
+              targets: targetSpr,
+              x: tx + 6,
+              duration: 55,
+              yoyo: true,
+              repeat: 1,
+              ease: 'Sine.easeInOut',
+              onComplete: () => {
+                if (targetSpr.active) targetSpr.x = tx;
+              }
+            });
+          }
+        }
+      }
+
+      gfx.lineStyle(4.5, 0xff523b, 0.94);
+      gfx.beginPath();
+      gfx.arc(p2.x, p2.y - 22, 28, -Math.PI * 0.85, Math.PI * 0.2, false);
+      gfx.strokePath();
+      gfx.fillStyle(0xffd2a6, 0.92);
+      gfx.fillCircle(p2.x, p2.y - 22, 7);
+
+      const dmgText = `-${opts.damage ?? 1}`;
+      const dmgLbl = this.add
+        .text(p2.x, p2.y - 54, dmgText, {
+          fontFamily: 'JetBrains Mono, monospace',
+          fontSize: '20px',
+          fontStyle: 'bold',
+          color: '#ff6b57',
+          backgroundColor: 'rgba(18, 8, 10, 0.88)',
+          padding: { x: 8, y: 3 },
+          stroke: '#090608',
+          strokeThickness: 3
+        })
+        .setOrigin(0.5);
+      this.fxLayer.add(dmgLbl);
+
+      if (opts.holdMs) {
+        this.time.delayedCall(opts.holdMs, () => {
+          if (dmgLbl.active) dmgLbl.destroy();
+          if (gfx.active) gfx.destroy();
+        });
+      } else {
+        this.tweens.add({
+          targets: dmgLbl,
+          y: p2.y - 84,
+          alpha: 0,
+          duration: totalMs,
+          ease: 'Cubic.easeOut',
+          onComplete: () => dmgLbl.destroy()
+        });
+        this.tweens.add({
+          targets: gfx,
+          alpha: 0,
+          duration: Math.round(totalMs * 0.7),
+          ease: 'Quad.easeOut',
+          onComplete: () => gfx.destroy()
+        });
+      }
+    };
+
+    if (isRanged && !opts.holdMs) {
+      // Glowing ranged bolt traveling from attacker to target tile
+      const bolt = this.add.circle(p1.x, p1.y - 28, 6, 0xff6238, 1);
+      bolt.setStrokeStyle(2, 0xfff0b8, 1);
+      this.fxLayer.add(bolt);
+      this.tweens.add({
+        targets: bolt,
+        x: p2.x,
+        y: p2.y - 22,
+        duration: Math.round(totalMs * 0.42),
+        ease: 'Linear',
+        onComplete: () => {
+          bolt.destroy();
+          showImpact();
+        }
+      });
+    } else {
+      if (isRanged) {
+        // Draw crisp bolt trail in static hold capture mode
+        gfx.lineStyle(3.5, 0xff7040, 0.9);
+        gfx.beginPath();
+        gfx.moveTo(p1.x, p1.y - 28);
+        gfx.lineTo(p2.x, p2.y - 22);
+        gfx.strokePath();
+      }
+      showImpact();
+    }
+  }
+
   public isRotationAllowed(): boolean {
     return this.rotationAllowed;
   }
@@ -618,9 +926,24 @@ export class IsometricBoardScene extends Phaser.Scene {
         const targetSpr = this.entitySprites.get(req.targetSpriteId);
         if (targetSpr) {
           targetSpr.setTintFill(0xffffff);
-          this.time.delayedCall(100, () => {
+          this.time.delayedCall(120, () => {
             if (targetSpr.active) targetSpr.clearTint();
           });
+          // Phase 3D (Section 3): Hitting the boss plays a short crisp impact shake!
+          if (!this.reducedMotion && req.targetSpriteId === 'boss_titan') {
+            const baseX = targetSpr.x;
+            this.tweens.add({
+              targets: targetSpr,
+              x: baseX + 7,
+              duration: 48,
+              yoyo: true,
+              repeat: 2,
+              ease: 'Sine.easeInOut',
+              onComplete: () => {
+                if (targetSpr.active) targetSpr.x = baseX;
+              }
+            });
+          }
         }
       }
       if (req.floatingText) {
@@ -3004,44 +3327,41 @@ export class IsometricBoardScene extends Phaser.Scene {
       ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (tile.feature === 'frost_ridge') {
-      // Crystalline blue frost spires on ridge rim
+      // Phase 3D (Section 4): Keep decorative crystals strictly on outer tile border edges, never in the center!
       ctx.fillStyle = '#b8e8ff';
       ctx.strokeStyle = '#2d597a';
-      ctx.lineWidth = 1.4;
-      for (const [ox, oy, h] of [[-20, -4, 13], [20, -6, 11], [0, -14, 10]]) {
+      ctx.lineWidth = 1.3;
+      for (const [ox, oy, h] of [[-32, -3, 10], [31, -2, 9]]) {
         ctx.beginPath();
-        ctx.moveTo(cx + ox - 5, cy + oy);
+        ctx.moveTo(cx + ox - 4, cy + oy);
         ctx.lineTo(cx + ox, cy + oy - h);
-        ctx.lineTo(cx + ox + 5, cy + oy);
+        ctx.lineTo(cx + ox + 4, cy + oy);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
       }
     } else if (tile.feature === 'vent') {
-      // Glowing thermal vent fissure granting +1 Arc
+      // Glowing thermal vent fissure tucked cleanly at tile border
       ctx.fillStyle = '#2a1c18';
       ctx.beginPath();
-      ctx.ellipse(cx, cy, 14, 7, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx + 22, cy - 8, 9, 4.5, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#ff9838';
       ctx.beginPath();
-      ctx.ellipse(cx, cy, 8, 4, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx + 22, cy - 8, 5, 2.5, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#f2c96b';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
     } else if (tile.feature === 'herb' && !tile.herbConsumed) {
-      // Bright emerald healing herb blossoms
+      // Healing herb blossoms tucked cleanly along the outer tile rim, keeping center clear for units
       ctx.fillStyle = '#5ad47a';
-      for (const [ox, oy] of [[-12, 2], [10, -3], [0, 5]]) {
+      for (const [ox, oy] of [[-26, -3], [24, -4]]) {
         ctx.beginPath();
-        ctx.arc(cx + ox, cy + oy, 4.5, 0, Math.PI * 2);
+        ctx.arc(cx + ox, cy + oy, 3.8, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.fillStyle = '#e8f9a2';
       ctx.beginPath();
-      ctx.arc(cx - 12, cy + 1, 1.8, 0, Math.PI * 2);
-      ctx.arc(cx + 10, cy - 4, 1.8, 0, Math.PI * 2);
+      ctx.arc(cx - 26, cy - 4, 1.5, 0, Math.PI * 2);
+      ctx.arc(cx + 24, cy - 5, 1.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (
       tile.feature === 'market' ||
@@ -3965,13 +4285,65 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.highlightGfx.strokePath();
     };
 
+    // Scout Target gold outline (Preview Table Section 3: shows in BOTH preview AND active play!)
+    if (state.scoutTargetCoord) {
+      drawHighlight(state.scoutTargetCoord, 0xf2c94c, 0.96, 3.2, 0.16);
+    }
+
+    // Preview Table mode ONLY: show valid start tile choices + predicted Round 1 boss route!
+    if (this.isPreviewMode) {
+      const validStarts = state.validStartTiles ?? [state.campPosition];
+      const chosenStart = state.selectedStartTile ?? state.campPosition;
+      for (const st of validStarts) {
+        const isChosen = st.x === chosenStart.x && st.y === chosenStart.y;
+        drawHighlight(st, 0x4fd1c5, isChosen ? 1.0 : 0.72, isChosen ? 3.4 : 2.1, isChosen ? 0.24 : 0.09);
+      }
+
+      // Boss Route Preview (Section 2): faint predicted Round 1 path from lair toward chosen start tile (PREVIEW ONLY!)
+      const route = predictBossRound1Route(state, content);
+      if (route.length >= 2) {
+        const pts = route.map((c) => {
+          const t = state.tiles[coordKey(c)];
+          return this.project(c.x, c.y, t?.revealed ? t.height : 0);
+        });
+        this.highlightGfx.lineStyle(3.0, 0xf28b52, 0.72);
+        this.highlightGfx.beginPath();
+        this.highlightGfx.moveTo(pts[0].x, pts[0].y + 2);
+        for (let i = 1; i < pts.length; i++) {
+          this.highlightGfx.lineTo(pts[i].x, pts[i].y + 2);
+        }
+        this.highlightGfx.strokePath();
+        // Subtle waypoint dots along predicted route
+        for (let i = 1; i < pts.length; i++) {
+          this.highlightGfx.fillStyle(0xf2a663, 0.78);
+          this.highlightGfx.fillCircle(pts[i].x, pts[i].y + 2, 4.5);
+        }
+        const prev = pts[pts.length - 2];
+        const tip = pts[pts.length - 1];
+        const ang = Math.atan2(tip.y - prev.y, tip.x - prev.x);
+        this.highlightGfx.fillStyle(0xf28b52, 0.85);
+        this.highlightGfx.beginPath();
+        this.highlightGfx.moveTo(tip.x, tip.y + 2);
+        this.highlightGfx.lineTo(tip.x - 11 * Math.cos(ang - Math.PI / 6), tip.y + 2 - 11 * Math.sin(ang - Math.PI / 6));
+        this.highlightGfx.lineTo(tip.x - 11 * Math.cos(ang + Math.PI / 6), tip.y + 2 - 11 * Math.sin(ang + Math.PI / 6));
+        this.highlightGfx.closePath();
+        this.highlightGfx.fillPath();
+      }
+      if (this.hoveredCoord) {
+        drawHighlight(this.hoveredCoord, 0xe6b95c, 0.7, 2.0, 0.05);
+      }
+      return;
+    }
+
     if (state.status === 'active' && active && !active.knockedOut) {
-      // Section 5: Threat rings — every tile a visible monster can reach next turn is shown in red during the explorer's turn
-      const threatTiles = getMonsterThreatTiles(state, content);
-      for (const tk of threatTiles) {
-        const t = state.tiles[tk];
-        if (t) {
-          drawHighlight({ x: t.x, y: t.y }, 0xd94336, 0.72, 2.0, 0.14);
+      // Legacy mode threat rings only (Chapter mode uses hover/selection-only Monster Range!)
+      if (!state.chapterMode) {
+        const threatTiles = getMonsterThreatTiles(state, content);
+        for (const tk of threatTiles) {
+          const t = state.tiles[tk];
+          if (t) {
+            drawHighlight({ x: t.x, y: t.y }, 0xd94336, 0.72, 2.0, 0.14);
+          }
         }
       }
 
@@ -4082,8 +4454,8 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
     }
 
-    // Phase B.2: Draw each visible monster's planned path as a faint arrow during the explorer's turn
-    if (state.status === 'active') {
+    // Phase B.2: Legacy planned monster path arrows (disabled in chapterMode to keep board clean)
+    if (state.status === 'active' && !state.chapterMode) {
       const intents = getMonsterIntents(state, content);
       for (const intent of intents) {
         const mon = state.monsters.find((m) => m.id === intent.monsterId && !m.hidden);
@@ -4130,12 +4502,44 @@ export class IsometricBoardScene extends Phaser.Scene {
       drawHighlight(state.emberTideWarningCoord, 0xff6b2b, 0.98, 3.4, 0.28);
     }
 
-    // Stage 4 (Section 2): RED Beast Telegraph on target tile & phase crack tiles!
+    // Stage 4 (Section 2) & Phase 3D: RED Boss & Monster Telegraphs on target tiles!
     if (state.beast.telegraphedTarget) {
       drawHighlight(state.beast.telegraphedTarget, 0xff3b2f, 1.0, 3.8, 0.44);
     }
+    for (const m of state.monsters) {
+      if (!m.hidden && m.telegraphedTarget) {
+        drawHighlight(m.telegraphedTarget, 0xff3b2f, 0.96, 3.4, 0.36);
+      }
+    }
     for (const pc of state.beast.telegraphedPhaseCoords ?? []) {
       drawHighlight(pc, 0xff4c38, 0.96, 3.2, 0.34);
+    }
+
+    // Phase 3D Addition (Monster Range Visible): Show monster range ONLY on hover OR selection, in distinct violet-purple!
+    const activeRangeMonsterIds = new Set<string>();
+    if (this.selectedMonsterId && state.monsters.some((m) => !m.hidden && m.id === this.selectedMonsterId)) {
+      activeRangeMonsterIds.add(this.selectedMonsterId);
+    } else if (this.selectedMonsterId) {
+      this.selectedMonsterId = null;
+    }
+    if (this.hoveredCoord) {
+      const hoveredMob = state.monsters.find(
+        (m) => !m.hidden && m.position.x === this.hoveredCoord!.x && m.position.y === this.hoveredCoord!.y
+      );
+      if (hoveredMob) activeRangeMonsterIds.add(hoveredMob.id);
+    }
+    for (const mobId of activeRangeMonsterIds) {
+      const rangeData = getMonsterRangeTiles(state, mobId, content);
+      for (const c of rangeData.extended) {
+        drawHighlight(c, 0xb066ff, 0.56, 1.8, 0.09);
+      }
+      for (const c of rangeData.direct) {
+        drawHighlight(c, 0xb066ff, 0.90, 2.6, 0.19);
+      }
+      const mob = state.monsters.find((m) => m.id === mobId);
+      if (mob && this.selectedMonsterId === mobId) {
+        drawHighlight(mob.position, 0xd4a6ff, 0.98, 2.8, 0.14);
+      }
     }
 
     // Phase 3B (Section 4): Boss move path shows as a faint line when the boss moves!
@@ -4324,8 +4728,8 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (fireSpr) fireSpr.setDepth(Math.round(campIso.y + 1950));
     }
 
-    // Phase 3B (Section 3): Readable Board — NO names, structure labels, or stat text shown on the board by default!
-    // Only tiles, units, structures, the thin HP bar above each boss, and telegraphed red-tile damage badges appear on the board.
+    // Phase 3B & 3D: Readable Board — NO names, structure labels, or stat text shown on the board by default!
+    // Only tiles, units, structures, thin HP bars above bosses & small monsters, and telegraphed red-tile damage badges appear on the board.
     if (state.beast.telegraphedTarget && state.beast.telegraphedDamage > 0) {
       const tt = state.tiles[coordKey(state.beast.telegraphedTarget)];
       const iso = this.project(state.beast.telegraphedTarget.x, state.beast.telegraphedTarget.y, tt?.height ?? 0);
@@ -4335,34 +4739,58 @@ export class IsometricBoardScene extends Phaser.Scene {
       });
     }
 
-    // Small monsters are never drawn in chapter mode (Phase 3 & 4: Bosses are the only enemies!)
+    // Small monsters: in chapterMode render cleanly with thin HP bar + telegraph badge (NO default name/stats!);
+    // in legacy mode preserve legacy labels.
     const isTargeting = this.mode.kind === 'basic_strike' || this.mode.kind === 'card';
-    if (!state.chapterMode) {
-      const intentMap = new Map(
-        (this.content ? getMonsterIntents(state, this.content) : []).map((i) => [i.monsterId, i])
-      );
-      for (const m of state.monsters) {
-        if (m.hidden) continue;
-        const tile = state.tiles[coordKey(m.position)];
-        const iso = this.project(m.position.x, m.position.y, tile?.revealed ? tile.height : 0);
-        const isHovered = this.hoveredCoord?.x === m.position.x && this.hoveredCoord?.y === m.position.y;
-        const dist = active ? manhattanDistance(active.position, m.position) : 99;
-        const targetable = isHovered || (isTargeting && dist <= 4) || dist <= 1;
+    const intentMap = !state.chapterMode
+      ? new Map((this.content ? getMonsterIntents(state, this.content) : []).map((i) => [i.monsterId, i]))
+      : new Map();
+    for (const m of state.monsters) {
+      if (m.hidden) continue;
+      const tile = state.tiles[coordKey(m.position)];
+      const iso = this.project(m.position.x, m.position.y, tile?.revealed ? tile.height : 0);
+      const isHovered = this.hoveredCoord?.x === m.position.x && this.hoveredCoord?.y === m.position.y;
+      const isSelectedMob = this.selectedMonsterId === m.id;
+      const dist = active ? manhattanDistance(active.position, m.position) : 99;
+      const targetable = isHovered || isSelectedMob || (isTargeting && dist <= 4);
 
-        if (targetable) {
-          this.tokenGfx.fillStyle(0xc2462f, 0.16);
-          this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 58, 28);
-          this.tokenGfx.fillStyle(0xe05542, 0.24);
-          this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 38, 18);
+      if (targetable && !state.chapterMode) {
+        this.tokenGfx.fillStyle(0xc2462f, 0.16);
+        this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 58, 28);
+        this.tokenGfx.fillStyle(0xe05542, 0.24);
+        this.tokenGfx.fillEllipse(iso.x, iso.y + 4, 38, 18);
+      }
+
+      this.tokenGfx.fillStyle(0x05060c, 0.54);
+      this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 32, 14);
+
+      const mobTex = `mob_${m.biomeId}`;
+      const spr = upsertSprite(`mob_${m.id}`, mobTex, iso.x, iso.y + 4, 56, 0.9);
+      if (spr) spr.clearTint();
+
+      if (state.chapterMode) {
+        // Thin HP bar sitting cleanly above the small monster (narrower than tile)
+        const barW = 44;
+        const barH = 4;
+        const bx = iso.x - barW / 2;
+        const by = iso.y - 60;
+        const pct = Math.max(0, Math.min(1, m.health / Math.max(1, m.maxHealth)));
+        this.tokenGfx.fillStyle(0x160a0d, 0.90);
+        this.tokenGfx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+        this.tokenGfx.fillStyle(0xd9483b, 1);
+        this.tokenGfx.fillRect(bx, by, Math.round(barW * pct), barH);
+        this.tokenGfx.lineStyle(1, 0xb066ff, 0.85);
+        this.tokenGfx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
+
+        if (m.telegraphedTarget && (m.telegraphedDamage ?? m.attack) > 0) {
+          const mt = state.tiles[coordKey(m.telegraphedTarget)];
+          const miso = this.project(m.telegraphedTarget.x, m.telegraphedTarget.y, mt?.height ?? 0);
+          addLabel(miso.x, miso.y - 10, `${m.name.toUpperCase()} -${m.telegraphedDamage ?? m.attack} DMG`, {
+            color: '#ffffff',
+            plateBg: 'rgba(156, 24, 24, 0.88)'
+          });
         }
-
-        this.tokenGfx.fillStyle(0x05060c, 0.54);
-        this.tokenGfx.fillEllipse(iso.x, iso.y + 5, 34, 15);
-
-        const mobTex = `mob_${m.biomeId}`;
-        const spr = upsertSprite(`mob_${m.id}`, mobTex, iso.x, iso.y + 4, 62, 0.9);
-        if (spr) spr.clearTint();
-
+      } else {
         const intent = intentMap.get(m.id);
         const intentSub = intent ? `moves ${intent.moves}, hits ${intent.damage}` : `moves 1, hits ${m.attack}`;
         addLabel(iso.x, iso.y - 56, `${m.name}  HP ${m.health}/${m.maxHealth}\n${intentSub}`, {
@@ -4372,10 +4800,11 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
     }
 
-    // Awakened Boss: Standing figure matching explorer scale/style, feet on tile surface, thin HP bar <= tile width, readable label >= 14px!
+    // Awakened Boss: Standing figure matching explorer scale/style, feet on tile surface, thin HP bar <= tile width!
     if (state.beast.awakened && state.beast.health > 0 && !state.beast.hiddenByShadow) {
       const tile = state.tiles[coordKey(state.beast.position)];
-      const iso = this.project(state.beast.position.x, state.beast.position.y, tile?.revealed ? tile.height : 0);
+      const baseIso = this.project(state.beast.position.x, state.beast.position.y, tile?.revealed ? tile.height : 0);
+      const iso = this.bossVisualOverridePos ?? baseIso;
 
       // Neutral soft ground shadow under the standing figure's feet (same grounding language as explorers!)
       this.tokenGfx.fillStyle(0x05060c, 0.58);
@@ -4566,6 +4995,20 @@ export class IsometricBoardScene extends Phaser.Scene {
       };
     }
 
+    // 1b. Small Monster on tile: name, HP, Speed, Range, Hits (Phase 3D hover-only!)
+    const mob = this.state.monsters.find((m) => !m.hidden && m.position.x === tile.x && m.position.y === tile.y);
+    if (mob) {
+      return {
+        title: mob.name,
+        lines: [
+          `HP ${mob.health}/${mob.maxHealth} | Speed ${mob.moveSteps ?? 1} | Range ${mob.attackRange ?? 1} | Hits ${mob.attack}`,
+          this.selectedMonsterId === mob.id ? 'Range pinned (click again to hide)' : 'Click to pin range outline'
+        ],
+        clientX,
+        clientY
+      };
+    }
+
     // 2. Explorer on tile: name, HP, Speed, Arcs (+ telegraph warning if standing on a red telegraphed tile!)
     const exp = this.state.explorers.find((e) => e.position.x === tile.x && e.position.y === tile.y);
     if (exp) {
@@ -4577,10 +5020,15 @@ export class IsometricBoardScene extends Phaser.Scene {
       ) {
         lines.push(`${this.state.beast.name} telegraph: ${this.state.beast.telegraphedDamage} damage`);
       }
+      for (const tm of this.state.monsters) {
+        if (!tm.hidden && tm.telegraphedTarget && tm.telegraphedTarget.x === tile.x && tm.telegraphedTarget.y === tile.y) {
+          lines.push(`${tm.name} telegraph: ${tm.telegraphedDamage ?? tm.attack} damage`);
+        }
+      }
       return { title: exp.name, lines, clientX, clientY };
     }
 
-    // 3. Telegraphed tile: attacker's name and damage!
+    // 3. Telegraphed tile (Boss or Small Monster): attacker's name and damage!
     if (
       this.state.beast.telegraphedTarget &&
       this.state.beast.telegraphedTarget.x === tile.x &&
@@ -4590,6 +5038,17 @@ export class IsometricBoardScene extends Phaser.Scene {
       return {
         title: this.state.beast.name,
         lines: [`Telegraphed attack: ${this.state.beast.telegraphedDamage} damage`],
+        clientX,
+        clientY
+      };
+    }
+    const teleMob = this.state.monsters.find(
+      (m) => !m.hidden && m.telegraphedTarget && m.telegraphedTarget.x === tile.x && m.telegraphedTarget.y === tile.y
+    );
+    if (teleMob) {
+      return {
+        title: teleMob.name,
+        lines: [`Telegraphed attack: ${teleMob.telegraphedDamage ?? teleMob.attack} damage`],
         clientX,
         clientY
       };
@@ -4687,6 +5146,7 @@ export class IsometricBoardScene extends Phaser.Scene {
     if (!tile) {
       if (this.viewMode === 'table') {
         this.selectedCoord = null;
+        this.selectedMonsterId = null;
         this.callbacks.onSelectTile(null);
         this.redrawHighlights();
         this.redrawTokensAndLabels();
@@ -4694,11 +5154,37 @@ export class IsometricBoardScene extends Phaser.Scene {
       return;
     }
 
+    // Preview Table mode: clicks choose a valid start tile OR mark the gold scout target!
+    if (this.isPreviewMode) {
+      this.callbacks.onPreviewTileClick?.({ x: tile.x, y: tile.y });
+      return;
+    }
+
     this.selectedCoord = { x: tile.x, y: tile.y };
     this.callbacks.onSelectTile(this.selectedCoord);
+    if (this.viewMode !== 'table') {
+      this.redrawHighlights();
+      this.redrawTokensAndLabels();
+      return;
+    }
+
+    // Phase 3D Addition (Monster Range Visible): in default move mode, clicking a monster pins/unpins its range outline!
+    if (this.mode.kind === 'move') {
+      const clickedMon = this.state.monsters.find(
+        (m) => !m.hidden && m.position.x === tile.x && m.position.y === tile.y
+      );
+      if (clickedMon) {
+        this.selectedMonsterId = this.selectedMonsterId === clickedMon.id ? null : clickedMon.id;
+        this.redrawHighlights();
+        this.redrawTokensAndLabels();
+        return;
+      }
+      if (this.selectedMonsterId) {
+        this.selectedMonsterId = null;
+      }
+    }
     this.redrawHighlights();
     this.redrawTokensAndLabels();
-    if (this.viewMode !== 'table') return;
 
     if (this.mode.kind === 'basic_strike' || this.mode.kind === 'card') {
       const cardDef = this.mode.kind === 'card' ? this.content.cards.get(this.mode.cardId) : undefined;

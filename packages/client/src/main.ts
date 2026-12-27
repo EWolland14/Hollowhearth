@@ -28,9 +28,13 @@ import {
   manhattanDistance,
   moveExplorerAlongPath,
   playCard,
+  predictBossRound1Route,
   restExplorer,
+  sameCoord,
   scoutTile,
   selectRetryHint,
+  selectStartTile,
+  setScoutTarget,
   unequipGearSlot,
   upgradeCardAtMarket,
   useAltar,
@@ -506,6 +510,9 @@ class HollowhearthApp {
   // Dramatic Beast intro / phase announcement banner (Phase C.4 & D.6)
   private beastBanner: { title: string; line: string } | null = null;
   private beastBannerTimer: number | null = null;
+  // Phase 3D (Section 3): Short stagger banner "[Boss name] staggered."
+  private staggerBanner: string | null = null;
+  private staggerBannerTimer: number | null = null;
 
   // Two Camera Views (Room View & Table View) + Preview Table + One-Way Lock-In Gate state
   private viewPhase:
@@ -587,6 +594,10 @@ class HollowhearthApp {
       onTileClick: (coord) => {
         if (this.viewPhase !== 'table') return;
         this.handleTileClick(coord);
+      },
+      onPreviewTileClick: (coord) => {
+        if (this.viewPhase !== 'table_preview' || this.prepLockedIn) return;
+        this.handlePreviewTileClick(coord);
       },
       onTargetEnemyClick: (target) => {
         if (this.viewPhase !== 'table') return;
@@ -726,6 +737,43 @@ class HollowhearthApp {
         return res;
       },
       hoverCoordForTest: (coord: Coord | null) => this.boardScene.setHoveredCoordForTest(coord),
+      selectMonsterForTest: (id: string | null) => this.boardScene.selectMonsterForTest(id),
+      getSelectedMonsterId: () => this.boardScene.getSelectedMonsterId(),
+      selectStartTileForTest: (coord: Coord) => {
+        const res = selectStartTile(this.state, coord, this.content);
+        if (res.ok) {
+          this.state = res.state;
+          this.syncAll();
+        }
+        return res;
+      },
+      setScoutTargetForTest: (coord: Coord | null) => {
+        const res = setScoutTarget(this.state, coord, this.content);
+        if (res.ok) {
+          this.state = res.state;
+          this.syncAll();
+        }
+        return res;
+      },
+      getPredictedBossRouteForTest: () => predictBossRound1Route(this.state, this.content),
+      setBossMidMoveForTest: (from: Coord, to: Coord, progress = 0.55) => {
+        this.state.beast.lastMovePath = [from, to];
+        this.syncAll();
+        this.boardScene.setBossMidMoveForTest(from, to, progress);
+      },
+      playEnemyAttackFxForTest: (opts: {
+        from: Coord;
+        to: Coord;
+        range: number;
+        missed: boolean;
+        damage?: number;
+        attackerSpriteId?: string;
+        targetSpriteId?: string;
+        holdMs?: number;
+      }) => this.boardScene.playEnemyAttackFx(opts),
+      showStaggerBannerForTest: (bossName?: string) => {
+        this.showStaggerBanner(bossName ?? this.state.beast.name, 12000);
+      },
       revealAllTilesForTest: () => {
         for (const t of Object.values(this.state.tiles)) {
           t.revealed = true;
@@ -1012,6 +1060,26 @@ class HollowhearthApp {
     })();
   }
 
+  private handlePreviewTileClick(coord: Coord): void {
+    if (this.viewPhase !== 'table_preview' || this.prepLockedIn) return;
+    const validStarts = this.state.validStartTiles ?? [this.state.campPosition];
+    if (validStarts.some((c) => sameCoord(c, coord))) {
+      const res = selectStartTile(this.state, coord, this.content);
+      if (res.ok) {
+        this.state = res.state;
+        this.sound.play('card_played');
+        this.syncAll();
+      }
+      return;
+    }
+    const scoutRes = setScoutTarget(this.state, coord, this.content);
+    if (scoutRes.ok) {
+      this.state = scoutRes.state;
+      this.sound.play('arc_gain');
+      this.syncAll();
+    }
+  }
+
   /** Strict One-Way Lock-In Gate: book MUST be closed before locking in; rotation works from transition start through end of round! */
   private checkAndTriggerTableTransition(): void {
     if (this.viewPhase !== 'room') return;
@@ -1019,12 +1087,14 @@ class HollowhearthApp {
       this.renderGameHud();
       return;
     }
+    this.boardScene.setPreviewMode(false);
     this.boardScene.setRotationAllowed(true);
     this.viewPhase = 'transition_to_table';
     this.hudFadeIn = false;
     this.renderGameHud();
     this.boardScene.transitionToTableView(
       () => {
+        this.boardScene.setPreviewMode(false);
         this.boardScene.setRotationAllowed(true);
         this.viewPhase = 'table';
         this.hudFadeIn = true;
@@ -1053,6 +1123,7 @@ class HollowhearthApp {
     this.boardScene.transitionToTableView(
       () => {
         this.viewPhase = 'table_preview';
+        this.boardScene.setPreviewMode(true);
         this.boardScene.setRotationAllowed(true);
         this.renderGameHud();
       },
@@ -1064,6 +1135,7 @@ class HollowhearthApp {
   /** Section 4 & 5: Snaps table back to default angle (0 deg), hides rotate controls, and returns (~1s) to Room View preserving all prep choices! */
   private handlePreviewBack(): void {
     if (this.viewPhase !== 'table_preview' || this.prepLockedIn) return;
+    this.boardScene.setPreviewMode(false);
     this.boardScene.setRotationAllowed(false);
     this.boardScene.setAngleDeg(0);
     this.viewPhase = 'preview_to_room';
@@ -1245,7 +1317,19 @@ class HollowhearthApp {
     }, durationMs);
   }
 
+  private showStaggerBanner(bossName: string, durationMs = 2400): void {
+    this.staggerBanner = `${bossName} staggered.`;
+    if (this.staggerBannerTimer) window.clearTimeout(this.staggerBannerTimer);
+    this.renderGameHud();
+    this.staggerBannerTimer = window.setTimeout(() => {
+      this.staggerBanner = null;
+      if (this.screen === 'game') this.renderGameHud();
+    }, durationMs);
+  }
+
   private processEventFeedback(prevState: GameState, events: GameEvent[]): void {
+    let animatedBossMove = false;
+    const animatedMonsterIds = new Set<string>();
     for (const ev of events) {
       if (ev.type === 'explorer_moved' && ev.actorId) {
         const before = prevState.explorers.find((e) => e.id === ev.actorId);
@@ -1256,6 +1340,76 @@ class HollowhearthApp {
       } else if (ev.type === 'noise_created') {
         const coord = ev.data?.coord as Coord | undefined;
         if (coord) this.boardScene.playNoiseRing(coord);
+      } else if (ev.type === 'boss_staggered') {
+        this.sound.play('beast_phase');
+        const bossName = String(ev.data?.bossName ?? this.state.beast.name);
+        const coord = ev.data?.coord as Coord | undefined;
+        this.showStaggerBanner(bossName);
+        if (coord) {
+          this.boardScene.spawnFloatingLabel(coord, 'STAGGERED', '#ffe285', 80);
+        }
+      } else if (ev.type === 'beast_moved') {
+        this.sound.play('monster_move');
+        if (!animatedBossMove && this.state.beast.lastMovePath && this.state.beast.lastMovePath.length >= 2) {
+          animatedBossMove = true;
+          this.boardScene.animateBossMovePath(this.state.beast.lastMovePath);
+        }
+      } else if (ev.type === 'monster_moved') {
+        this.sound.play('monster_move');
+        const mobId = String(ev.data?.monsterId ?? ev.actorId ?? '');
+        if (mobId && !animatedMonsterIds.has(mobId)) {
+          const mob = this.state.monsters.find((m) => m.id === mobId);
+          if (mob?.lastMovePath && mob.lastMovePath.length >= 2) {
+            animatedMonsterIds.add(mobId);
+            this.boardScene.animateMonsterMovePath(mobId, mob.lastMovePath);
+          }
+        }
+      } else if (ev.type === 'beast_attack') {
+        this.sound.play('hit');
+        const from = (ev.data?.from as Coord | undefined) ?? this.state.beast.position;
+        const coord = ev.data?.coord as Coord | undefined;
+        const dmg = Number(ev.data?.damage ?? this.state.beast.attack);
+        const range = Number(ev.data?.range ?? this.state.beast.attackRange ?? 1);
+        const targetId = ev.data?.targetExplorerId ? `exp_${String(ev.data.targetExplorerId)}` : undefined;
+        if (coord) {
+          this.boardScene.playEnemyAttackFx({
+            from,
+            to: coord,
+            range,
+            missed: false,
+            damage: dmg,
+            attackerSpriteId: 'boss_titan',
+            targetSpriteId: targetId
+          });
+        }
+      } else if (ev.type === 'boss_attack_missed') {
+        this.sound.play('miss_or_block');
+        const from = (ev.data?.from as Coord | undefined) ?? this.state.beast.position;
+        const coord = ev.data?.coord as Coord | undefined;
+        const range = Number(ev.data?.range ?? this.state.beast.attackRange ?? 1);
+        if (coord) {
+          this.boardScene.playEnemyAttackFx({
+            from,
+            to: coord,
+            range,
+            missed: true,
+            attackerSpriteId: 'boss_titan'
+          });
+        }
+      } else if (ev.type === 'monster_attack_missed') {
+        this.sound.play('miss_or_block');
+        const from = ev.data?.from as Coord | undefined;
+        const coord = ev.data?.coord as Coord | undefined;
+        const mobId = String(ev.data?.monsterId ?? ev.actorId ?? '');
+        if (from && coord) {
+          this.boardScene.playEnemyAttackFx({
+            from,
+            to: coord,
+            range: 1,
+            missed: true,
+            attackerSpriteId: mobId ? `mob_${mobId}` : undefined
+          });
+        }
       } else if (ev.type === 'turn_started') {
         const coord = (ev.data?.coord as Coord | undefined) ?? getActiveExplorer(this.state)?.position;
         const gained = Number(ev.data?.arcs ?? 0);
@@ -1268,14 +1422,25 @@ class HollowhearthApp {
         }
       } else if (ev.type === 'card_played') {
         this.sound.play('card_played');
-      } else if (ev.type === 'monster_moved' || ev.type === 'beast_moved') {
-        this.sound.play('monster_move');
       } else if (ev.type === 'monster_attack') {
         this.sound.play('hit');
+        const from = ev.data?.from as Coord | undefined;
         const coord = ev.data?.coord as Coord | undefined;
         const dmg = Number(ev.data?.damage ?? 0);
         const packBonus = Number(ev.data?.packBonus ?? 0);
-        if (coord) {
+        const mobId = String(ev.data?.monsterId ?? ev.actorId ?? '');
+        const targetId = ev.data?.targetExplorerId ? `exp_${String(ev.data.targetExplorerId)}` : undefined;
+        if (this.state.chapterMode && from && coord) {
+          this.boardScene.playEnemyAttackFx({
+            from,
+            to: coord,
+            range: 1,
+            missed: false,
+            damage: dmg,
+            attackerSpriteId: mobId ? `mob_${mobId}` : undefined,
+            targetSpriteId: targetId
+          });
+        } else if (coord) {
           if (packBonus > 0) {
             this.boardScene.spawnFloatingLabel(coord, `Pack +${packBonus}`, '#9ee3ff', 0);
           }
@@ -2558,6 +2723,10 @@ class HollowhearthApp {
       `
       : '';
 
+    const staggerBannerHtml = this.staggerBanner
+      ? `<div class="stagger-banner" id="stagger-banner" role="alert">${escapeHtml(this.staggerBanner)}</div>`
+      : '';
+
     const pauseBannerHtml = this.room?.pausedByDisconnect
       ? `<div class="pause-banner">Paused: waiting for ${escapeHtml(this.room.disconnectedPlayerName ?? 'player')} to reconnect (Code: ${escapeHtml(roomCode ?? '')}).</div>`
       : '';
@@ -3192,13 +3361,14 @@ class HollowhearthApp {
       `
       : '';
 
-    // Section 3: Table View Preview Mode (short 1s camera move, readable board labels, Back button, NO lock-in!)
+    // Section 3: Table View Preview Mode (short 1s camera move, start tile choice, boss route preview, gold scout mark, Back button!)
     if (this.viewPhase === 'table_preview') {
       const zoomPct = `${this.boardScene.getUserZoom().toFixed(1)}x`;
       this.hudOverlay.innerHTML = `
         <div class="preview-table-shell" id="preview-table-shell">
           <div class="preview-top-bar">
             <div class="preview-badge">TABLE PREVIEW &middot; CHAPTER ${this.currentChapter}</div>
+            <div class="preview-hint-pill" id="preview-hint-pill">Click a teal start tile to reposition &middot; Click any other tile to mark your gold scout target</div>
             <div class="preview-controls-right">
               <div class="zoom-controls" aria-label="Board zoom controls">
                 <button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out (-)">−</button>
@@ -3596,6 +3766,7 @@ class HollowhearthApp {
         ${objectiveBarHtml}
         ${tideBannerHtml}
         ${beastBannerHtml}
+        ${staggerBannerHtml}
         ${pauseBannerHtml}
       </div>
       ${rotateButtonsHtml}

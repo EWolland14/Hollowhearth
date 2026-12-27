@@ -57,6 +57,9 @@ function cloneState(state: GameState): GameState {
   return {
     ...state,
     campPosition: { ...state.campPosition },
+    validStartTiles: state.validStartTiles ? state.validStartTiles.map((c) => ({ ...c })) : undefined,
+    selectedStartTile: state.selectedStartTile ? { ...state.selectedStartTile } : null,
+    scoutTargetCoord: state.scoutTargetCoord ? { ...state.scoutTargetCoord } : null,
     marketPosition: { ...state.marketPosition },
     healingSpringPosition: { ...state.healingSpringPosition },
     petDenPosition: { ...state.petDenPosition },
@@ -79,11 +82,14 @@ function cloneState(state: GameState): GameState {
       ...m,
       position: { ...m.position },
       noiseTarget: m.noiseTarget ? { ...m.noiseTarget } : null,
+      telegraphedTarget: m.telegraphedTarget ? { ...m.telegraphedTarget } : null,
+      lastMovePath: m.lastMovePath ? m.lastMovePath.map((c) => ({ ...c })) : undefined,
       attackedByThisRound: (m.attackedByThisRound ?? []).slice()
     })),
     beast: {
       ...state.beast,
       position: { ...state.beast.position },
+      lastMovePath: state.beast.lastMovePath ? state.beast.lastMovePath.map((c) => ({ ...c })) : [],
       lastKnownPosition: state.beast.lastKnownPosition ? { ...state.beast.lastKnownPosition } : null,
       defeatedAtPosition: state.beast.defeatedAtPosition ? { ...state.beast.defeatedAtPosition } : null,
       telegraphedTarget: state.beast.telegraphedTarget ? { ...state.beast.telegraphedTarget } : null,
@@ -894,6 +900,7 @@ export function createGame(options: {
     height,
     tiles,
     campPosition,
+    validStartTiles,
     marketPosition,
     healingSpringPosition,
     petDenPosition,
@@ -987,6 +994,9 @@ export function createGame(options: {
     status: 'active',
     activeExplorerIndex: 0,
     campPosition,
+    validStartTiles: validStartTiles ? validStartTiles.map((c) => ({ ...c })) : [{ ...campPosition }],
+    selectedStartTile: { ...campPosition },
+    scoutTargetCoord: null,
     marketPosition,
     healingSpringPosition,
     petDenPosition,
@@ -1014,8 +1024,9 @@ export function createGame(options: {
           mechanic: chapterBossDef.mechanic,
           mechanicSummary: chapterBossDef.mechanicSummary,
           lastMovePath: [],
-          awakened: false,
-          awakenedOnRound: null,
+          staggered: false,
+          awakened: true,
+          awakenedOnRound: 1,
           hiddenByShadow: false,
           lastKnownPosition: { ...beastLairPosition },
           defeatedAtPosition: null,
@@ -1025,6 +1036,7 @@ export function createGame(options: {
           phase30Triggered: false,
           endgameTriggered: false,
           telegraphedTarget: null,
+          telegraphedTargetKind: null,
           telegraphedDamage: 0,
           telegraphedPhaseCoords: [],
           attackedByThisRound: []
@@ -1135,8 +1147,63 @@ export function createGame(options: {
 
   state.marketStock = rollMarketStock(state, content);
 
-  // Phase 3: Small monsters are removed in chapterMode — bosses are the ONLY enemies!
-  if (!chapterMode) {
+  // Phase 3D: Chapter small monsters (Ch 1: 0, Ch 2: 1, Ch 3: 2, Ch 4: 2, Ch 5: 3) — 3 HP, Speed 1, Range 1, Hits 1, 0 Arc drop!
+  if (chapterMode && chapterNum !== undefined) {
+    const csm = content.bosses.chapterSmallMonsters;
+    const targetCount = csm.countsByChapter[String(chapterNum)] ?? 0;
+    if (targetCount > 0) {
+      const startKeys = new Set((state.validStartTiles ?? [campPosition]).map(coordKey));
+      const candidates = Object.values(state.tiles).filter(
+        (t) =>
+          !t.isCamp &&
+          !t.isBeastLair &&
+          !startKeys.has(t.key) &&
+          !isStructureTile(t) &&
+          t.biome !== 'camp' &&
+          !isObstacleBlockingMovement(t, content) &&
+          manhattanDistance(t, campPosition) >= 2 &&
+          manhattanDistance(t, beastLairPosition) >= 1
+      );
+      // Prefer mid-board walkable tiles near the center so monsters engage promptly and can block lanes
+      const ranked = withRng(state, (r) => r.shuffle(candidates)).sort((a, b) => {
+        const da = Math.abs(manhattanDistance(a, campPosition) - Math.ceil(state.height / 2));
+        const db = Math.abs(manhattanDistance(b, campPosition) - Math.ceil(state.height / 2));
+        return da - db;
+      });
+      for (let i = 0; i < Math.min(targetCount, ranked.length); i++) {
+        const tile = ranked[i];
+        const bId = tile.biome as BiomeId;
+        const pool = content.lists.monsters.filter((m) => m.biomeId === bId && !m.isAmbusher);
+        const fallbackPool = content.lists.monsters.filter((m) => m.biomeId === bId);
+        const monDef = withRng(state, (r) => r.pick(pool.length > 0 ? pool : fallbackPool));
+        tile.revealed = true;
+        tile.entered = true;
+        state.monsters.push({
+          id: allocId(state, 'ch_mon'),
+          defId: monDef.id,
+          name: monDef.name,
+          biomeId: monDef.biomeId,
+          position: { x: tile.x, y: tile.y },
+          health: csm.maxHealth,
+          maxHealth: csm.maxHealth,
+          attack: csm.attack,
+          moveSteps: csm.speed,
+          attackRange: csm.range,
+          damageTag: null,
+          slowedNextTurn: 0,
+          hidden: false,
+          ambushTriggered: false,
+          actedOnAmbushRound: null,
+          noiseTarget: null,
+          telegraphedTarget: null,
+          telegraphedDamage: 0,
+          lastMovePath: [],
+          spawnedOnRound: 1,
+          attackedByThisRound: []
+        });
+      }
+    }
+  } else {
   // Spawn starting monsters: 2 revealed small non-ambusher monsters within 4 tiles of Camp, in DIFFERENT biomes
   const targetStartCount = Math.min(content.config.startingMonstersCount, content.config.maxMonstersOnMap);
   const maxDist = content.config.startingMonsterMaxDistanceFromCamp;
@@ -1648,9 +1715,17 @@ export function moveExplorer(
     } else {
       const radius = next.chapterMode ? 2 : content.structures.watchtowerRevealRadius;
       revealTerrainAround(next, target, active.id, content, events, radius);
+      if (next.scoutTargetCoord) {
+        const st = next.tiles[coordKey(next.scoutTargetCoord)];
+        if (st && !st.revealed) {
+          st.revealed = true;
+          next.stats.tilesRevealed += 1;
+        }
+        revealTerrainAround(next, next.scoutTargetCoord, active.id, content, events, 1);
+      }
       emitEvent(next, events, 'watchtower_activated', `${active.name} climbed the Watchtower and revealed all tiles within ${radius} spaces!`, {
         actorId: active.id,
-        data: { coord: { ...target }, radius }
+        data: { coord: { ...target }, radius, scoutTargetRevealed: Boolean(next.scoutTargetCoord) }
       });
     }
   }
@@ -2213,6 +2288,18 @@ function dealDamageToEnemyTarget(
       actorId: attacker.id,
       data: { damage: totalDamage, formationBonus, remainingHealth: state.beast.health, coord: { ...state.beast.position } }
     });
+    // Phase 3D (Section 3): Any hit dealing >= 3 damage staggers the boss (skips its move next round)!
+    if (
+      state.chapterMode &&
+      state.beast.health > 0 &&
+      totalDamage >= (content.bosses.staggerDamageThreshold ?? 3)
+    ) {
+      state.beast.staggered = true;
+      emitEvent(state, events, 'boss_staggered', `${state.beast.name} staggered.`, {
+        actorId: attacker.id,
+        data: { bossName: state.beast.name, damage: totalDamage, coord: { ...state.beast.position } }
+      });
+    }
     if (state.chapterMode && totalDamage > 0) {
       tryCompleteObjective(state, 'defeat_small_monster', attacker, content, events);
     }
@@ -2282,6 +2369,7 @@ function dealDamageToEnemyTarget(
       state.stats.monstersDefeated += 1;
       let droppedArcs = 0;
       if (
+        !state.chapterMode &&
         content.config.monsterArcDropAmount > 0 &&
         withRng(state, (r) => r.next()) < content.config.monsterArcDropChance
       ) {
@@ -2291,11 +2379,19 @@ function dealDamageToEnemyTarget(
       const dropText = droppedArcs > 0 ? ` (+${droppedArcs} Arc)` : '';
       emitEvent(state, events, 'monster_defeated', `${attacker.name} defeated ${monster.name}!${dropText}`, {
         actorId: attacker.id,
-        data: { monsterId: monster.id, monsterDefId: monster.defId, arcDrop: droppedArcs, coord: { ...monster.position } }
+        data: {
+          monsterId: monster.id,
+          monsterDefId: monster.defId,
+          arcDrop: droppedArcs,
+          coord: { ...monster.position },
+          spawnedOnRound: monster.spawnedOnRound ?? 1
+        }
       });
       tryCompleteObjective(state, 'defeat_small_monster', attacker, content, events);
-      // Phase 3.5: A new monster appears only when one is defeated (never exceeding maxMonstersOnMap = 4)
-      spawnReplacementMonster(state, attacker.position, content);
+      // Phase 3.5: Legacy mode spawns replacement monster; chapterMode has fixed per-chapter monster counts!
+      if (!state.chapterMode) {
+        spawnReplacementMonster(state, attacker.position, content);
+      }
     }
   }
 }
@@ -2879,15 +2975,174 @@ export function activateWatchtower(
   }
   const radius = content.structures.watchtowerRevealRadius;
   revealTerrainAround(next, next.watchtowerPosition, active.id, content, events, radius);
+  if (next.scoutTargetCoord) {
+    const st = next.tiles[coordKey(next.scoutTargetCoord)];
+    if (st && !st.revealed) {
+      st.revealed = true;
+      next.stats.tilesRevealed += 1;
+    }
+    revealTerrainAround(next, next.scoutTargetCoord, active.id, content, events, 1);
+  }
   if (!next.watchtowerActivated) {
     next.watchtowerActivated = true;
     next.stats.watchtowerUses += 1;
   }
   emitEvent(next, events, 'watchtower_activated', `${active.name} surveyed ${radius} tiles around the Watchtower.`, {
     actorId: active.id,
-    data: { radius, coord: { ...next.watchtowerPosition } }
+    data: { radius, coord: { ...next.watchtowerPosition }, scoutTargetRevealed: Boolean(next.scoutTargetCoord) }
   });
   return { ok: true, state: next, events };
+}
+
+/** Preview Table (Section 1): Choose one of the 2-3 valid start tiles around the entrance before lock-in (free, repeatable). */
+export function selectStartTile(
+  state: GameState,
+  coord: Coord,
+  content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  const validStarts = next.validStartTiles ?? [next.campPosition];
+  if (!validStarts.some((c) => sameCoord(c, coord))) {
+    return { ok: false, state: next, events, error: 'Not a valid start tile.' };
+  }
+  next.selectedStartTile = { ...coord };
+  for (const exp of next.explorers) {
+    exp.position = { ...coord };
+  }
+  if (next.pet) {
+    next.pet.position = { ...coord };
+  }
+  const stTile = next.tiles[coordKey(coord)];
+  if (stTile) {
+    stTile.revealed = true;
+    stTile.entered = true;
+  }
+  revealTerrainAround(next, coord, undefined, content, events, 1);
+  emitEvent(next, events, 'start_tile_chosen', `Party start position set to (${coord.x}, ${coord.y}).`, {
+    data: { coord: { ...coord } }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Preview Table (Section 3): Mark any non-start tile as the gold-outlined scout target for Watchtower reveal (free before lock-in). */
+export function setScoutTarget(
+  state: GameState,
+  coord: Coord | null,
+  _content: ContentBundle = loadContent()
+): ActionResult {
+  const next = cloneState(state);
+  const events: GameEvent[] = [];
+  if (!coord) {
+    next.scoutTargetCoord = null;
+    return { ok: true, state: next, events };
+  }
+  const tile = next.tiles[coordKey(coord)];
+  if (!tile) {
+    return { ok: false, state: next, events, error: 'Scout target is out of bounds.' };
+  }
+  const validStarts = next.validStartTiles ?? [next.campPosition];
+  if (validStarts.some((c) => sameCoord(c, coord))) {
+    return { ok: false, state: next, events, error: 'Cannot mark a start tile as scout target.' };
+  }
+  next.scoutTargetCoord = { x: tile.x, y: tile.y };
+  emitEvent(next, events, 'scout_target_marked', `Scout target marked at (${tile.x}, ${tile.y}).`, {
+    data: { coord: { x: tile.x, y: tile.y } }
+  });
+  return { ok: true, state: next, events };
+}
+
+/** Preview Table (Section 2): Predicts the boss's Round 1 route from its lair toward the chosen start tile. */
+export function predictBossRound1Route(
+  state: GameState,
+  content: ContentBundle = loadContent()
+): Coord[] {
+  if (!state.beast || state.beast.health <= 0) return [];
+  const startCoord = state.selectedStartTile ?? getLivingExplorers(state)[0]?.position ?? state.campPosition;
+  const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
+  const steps = state.beast.moveSteps ?? bossDef?.moveSteps ?? content.beast.moveSteps;
+  const route: Coord[] = [{ ...state.beast.position }];
+  if (steps <= 0) return route;
+
+  let cur = { ...state.beast.position };
+  for (let i = 0; i < steps; i++) {
+    if (manhattanDistance(cur, startCoord) <= 1) break;
+    const nextStep = stepEntityToward(state, cur, startCoord, content, (c) =>
+      state.monsters.some((m) => !m.hidden && sameCoord(m.position, c))
+    );
+    if (!nextStep) break;
+    route.push({ ...nextStep });
+    cur = nextStep;
+  }
+  return route;
+}
+
+/** Phase 3D Addition (Monster Range Visible): Returns tiles a monster can reach or attack from its current tile. */
+export function getMonsterRangeTiles(
+  state: GameState,
+  monsterId: string,
+  content: ContentBundle = loadContent()
+): { direct: Coord[]; extended: Coord[] } {
+  const monster = state.monsters.find((m) => m.id === monsterId && !m.hidden);
+  if (!monster) return { direct: [], extended: [] };
+
+  const moveSteps = Math.max(
+    0,
+    (monster.moveSteps ?? getMonsterBaseMoveSteps(monster, content)) - monster.slowedNextTurn
+  );
+  const attackRange = monster.attackRange ?? 1;
+  const forbid = (c: Coord) => {
+    const t = state.tiles[coordKey(c)];
+    if (!t || t.isBeastLair || t.isCamp || isStructureTile(t)) return true;
+    if (isObstacleBlockingMovement(t, content)) return true;
+    if (state.monsters.some((m) => !m.hidden && m.id !== monster.id && sameCoord(m.position, c))) return true;
+    if (state.beast.awakened && state.beast.health > 0 && sameCoord(state.beast.position, c)) return true;
+    return false;
+  };
+
+  const directMap = new Map<string, Coord>();
+  const extendedMap = new Map<string, Coord>();
+  const originKey = coordKey(monster.position);
+
+  // 1. All tiles reachable by moving up to Speed
+  const movePositions = getMonsterStepPositions(state, monster.position, moveSteps, content, forbid);
+  for (const k of movePositions.keys()) {
+    if (k !== originKey) {
+      const t = state.tiles[k];
+      if (t) directMap.set(k, { x: t.x, y: t.y });
+    }
+  }
+
+  // 2. All tiles directly attackable from the monster's current tile (within attackRange)
+  for (const tile of Object.values(state.tiles)) {
+    const d = manhattanDistance(monster.position, tile);
+    if (d >= 1 && d <= attackRange && !isObstacleBlockingMovement(tile, content)) {
+      directMap.set(tile.key, { x: tile.x, y: tile.y });
+    }
+  }
+
+  // 3. All tiles attackable after moving up to Speed (threat envelope)
+  for (const k of movePositions.keys()) {
+    const posTile = state.tiles[k];
+    if (!posTile) continue;
+    for (const tile of Object.values(state.tiles)) {
+      const d = manhattanDistance(posTile, tile);
+      if (
+        d >= 1 &&
+        d <= attackRange &&
+        tile.key !== originKey &&
+        !directMap.has(tile.key) &&
+        !isObstacleBlockingMovement(tile, content)
+      ) {
+        extendedMap.set(tile.key, { x: tile.x, y: tile.y });
+      }
+    }
+  }
+
+  return {
+    direct: Array.from(directMap.values()),
+    extended: Array.from(extendedMap.values())
+  };
 }
 
 /** Stage 4 (Section 6): Altar — spend 2 Arcs to gain 1 random earned card from the pool (once per run per Altar). */
@@ -3389,6 +3644,7 @@ function getMonsterStepPositions(
 }
 
 function getMonsterBaseMoveSteps(monster: MonsterState, content: ContentBundle): number {
+  if (typeof monster.moveSteps === 'number') return monster.moveSteps;
   return content.monsters.get(monster.defId)?.moveSteps ?? content.config.monsterMoveSteps;
 }
 
@@ -3566,8 +3822,215 @@ export function runMonstersTurn(state: GameState, content: ContentBundle = loadC
   return { ok: true, state: next, events };
 }
 
+interface CombatTargetRef {
+  kind: 'explorer' | 'pet';
+  id: string;
+  name: string;
+  position: Coord;
+  health: number;
+}
+
+function getLivingCombatTargets(state: GameState): CombatTargetRef[] {
+  const targets: CombatTargetRef[] = getLivingExplorers(state).map((e) => ({
+    kind: 'explorer',
+    id: e.id,
+    name: e.name,
+    position: e.position,
+    health: e.health
+  }));
+  if (state.pet && !state.pet.knockedOut) {
+    targets.push({
+      kind: 'pet',
+      id: state.pet.id,
+      name: state.pet.name,
+      position: state.pet.position,
+      health: state.pet.health
+    });
+  }
+  return targets;
+}
+
+function pickNearestCombatTarget(
+  origin: Coord,
+  targets: CombatTargetRef[],
+  preferPetOnAdjTie = true
+): CombatTargetRef | null {
+  if (targets.length === 0) return null;
+  const sorted = [...targets].sort((a, b) => {
+    const da = manhattanDistance(origin, a.position);
+    const db = manhattanDistance(origin, b.position);
+    if (da !== db) return da - db;
+    // Pet on an adjacent tile draws the attack over an equidistant explorer!
+    if (preferPetOnAdjTie && da === 1 && a.kind !== b.kind) {
+      return a.kind === 'pet' ? -1 : 1;
+    }
+    return a.health - b.health || a.id.localeCompare(b.id);
+  });
+  return sorted[0];
+}
+
+function runChapterMonstersTurnInternal(state: GameState, content: ContentBundle, events: GameEvent[]): void {
+  if (state.status !== 'active') return;
+
+  // 1. Resolve any pending 1-round-ahead monster telegraphs from the previous round (hit or miss!)
+  for (const monster of state.monsters) {
+    if (monster.hidden || !monster.telegraphedTarget) continue;
+    const targetCoord = { ...monster.telegraphedTarget };
+    const dmgAmt = monster.telegraphedDamage ?? monster.attack;
+    const mRange = monster.attackRange ?? 1;
+    monster.telegraphedTarget = null;
+    monster.telegraphedDamage = 0;
+
+    // Check if pet or living explorer is still on targetCoord or within Range 1
+    const livingExp = getLivingExplorers(state).filter(
+      (e) => sameCoord(e.position, targetCoord) || manhattanDistance(e.position, monster.position) <= mRange
+    );
+    const petHit =
+      state.pet &&
+      !state.pet.knockedOut &&
+      (sameCoord(state.pet.position, targetCoord) ||
+        (livingExp.length === 0 && manhattanDistance(state.pet.position, monster.position) <= mRange));
+
+    if (petHit && state.pet && sameCoord(state.pet.position, targetCoord)) {
+      damagePet(state, dmgAmt, monster.name, events);
+      emitEvent(
+        state,
+        events,
+        'monster_attack',
+        `${monster.name} struck ${state.pet.name} for ${dmgAmt} damage!`,
+        {
+          actorId: monster.id,
+          data: {
+            monsterId: monster.id,
+            monsterName: monster.name,
+            targetPet: true,
+            damage: dmgAmt,
+            from: { ...monster.position },
+            coord: { ...state.pet.position },
+            range: mRange
+          }
+        }
+      );
+    } else if (livingExp.length > 0) {
+      const victim = livingExp[0];
+      const dealt = applyDamageToExplorer(
+        state,
+        victim,
+        dmgAmt,
+        { ignoresShield: false, source: monster.name },
+        events
+      );
+      emitEvent(
+        state,
+        events,
+        'monster_attack',
+        `${monster.name} struck ${victim.name} for ${dealt} damage!`,
+        {
+          actorId: monster.id,
+          data: {
+            monsterId: monster.id,
+            monsterName: monster.name,
+            targetExplorerId: victim.id,
+            damage: dealt,
+            from: { ...monster.position },
+            coord: { ...victim.position },
+            range: mRange
+          }
+        }
+      );
+      if (state.status !== 'active') return;
+    } else {
+      emitEvent(
+        state,
+        events,
+        'monster_attack_missed',
+        `${monster.name} swung at empty ground and missed!`,
+        {
+          actorId: monster.id,
+          data: {
+            monsterId: monster.id,
+            monsterName: monster.name,
+            from: { ...monster.position },
+            coord: targetCoord,
+            range: mRange,
+            missed: true
+          }
+        }
+      );
+    }
+  }
+
+  // 2. Each monster moves 1 tile toward the nearest explorer (never onto lair or entrance!), then telegraphs if in Range 1
+  for (const monster of state.monsters) {
+    if (monster.hidden) continue;
+    const targets = getLivingCombatTargets(state);
+    const nearest = pickNearestCombatTarget(monster.position, targets, true);
+    if (!nearest) break;
+
+    const mSpeed = Math.max(0, (monster.moveSteps ?? 1) - monster.slowedNextTurn);
+    const mRange = monster.attackRange ?? 1;
+    monster.slowedNextTurn = 0;
+    monster.lastMovePath = [{ ...monster.position }];
+
+    const forbid = (c: Coord) => {
+      const t = state.tiles[coordKey(c)];
+      if (!t || t.isBeastLair || t.isCamp || isStructureTile(t)) return true;
+      if (state.monsters.some((m) => !m.hidden && m.id !== monster.id && sameCoord(m.position, c))) return true;
+      if (state.beast.health > 0 && sameCoord(state.beast.position, c)) return true;
+      if (isTileOccupiedByExplorer(state, c)) return true;
+      return false;
+    };
+
+    if (manhattanDistance(monster.position, nearest.position) > mRange && mSpeed > 0) {
+      for (let s = 0; s < mSpeed; s++) {
+        if (manhattanDistance(monster.position, nearest.position) <= mRange) break;
+        const stepTo = stepEntityToward(state, monster.position, nearest.position, content, forbid);
+        if (!stepTo) break;
+        monster.position = { ...stepTo };
+        monster.lastMovePath.push({ ...stepTo });
+        emitEvent(
+          state,
+          events,
+          'monster_moved',
+          `${monster.name} advanced toward ${nearest.name}.`,
+          { actorId: monster.id, data: { monsterId: monster.id, to: { ...stepTo } } }
+        );
+      }
+    }
+
+    // Telegraph 1 round ahead on any target within Range 1 after moving
+    const inReach = getLivingCombatTargets(state).filter(
+      (t) => manhattanDistance(monster.position, t.position) <= mRange
+    );
+    const atkTarget = pickNearestCombatTarget(monster.position, inReach, true);
+    if (atkTarget) {
+      monster.telegraphedTarget = { ...atkTarget.position };
+      monster.telegraphedDamage = monster.attack;
+      emitEvent(
+        state,
+        events,
+        'monster_telegraph',
+        `${monster.name} telegraphs an attack on ${atkTarget.name}'s tile (${monster.attack} dmg next round).`,
+        {
+          actorId: monster.id,
+          data: {
+            monsterId: monster.id,
+            monsterName: monster.name,
+            coord: { ...atkTarget.position },
+            damage: monster.attack
+          }
+        }
+      );
+    }
+  }
+}
+
 function runMonstersTurnInternal(state: GameState, content: ContentBundle, events: GameEvent[]): void {
   if (state.status !== 'active') return;
+  if (state.chapterMode) {
+    runChapterMonstersTurnInternal(state, content, events);
+    return;
+  }
 
   for (let i = state.monsters.length - 1; i >= 0; i--) {
     const monster = state.monsters[i];
@@ -3720,15 +4183,65 @@ function resolvePendingBeastTelegraphs(
     });
   }
 
-  // Resolve telegraphed Beast strike: target takes damage unless it has moved out of range (and off the red tile)
+  // Resolve telegraphed Beast strike: target takes damage unless it moved out of range; pet draws hit if targeted!
   if (state.beast.telegraphedTarget) {
     const targetCoord = { ...state.beast.telegraphedTarget };
     const dmgAmt = state.beast.telegraphedDamage;
+    const targetKind = state.beast.telegraphedTargetKind ?? 'explorer';
     state.beast.telegraphedTarget = null;
+    state.beast.telegraphedTargetKind = null;
     state.beast.telegraphedDamage = 0;
 
     const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
     const bossRange = state.beast.attackRange ?? bossDef?.attackRange ?? 1;
+
+    // Phase 3D Addition (Pet as a Target): If pet was targeted (or sits on the telegraphed tile adjacent to boss), pet absorbs the hit!
+    const petInTarget =
+      state.pet &&
+      !state.pet.knockedOut &&
+      (sameCoord(state.pet.position, targetCoord) ||
+        (targetKind === 'pet' && manhattanDistance(state.pet.position, state.beast.position) <= bossRange));
+    const explorerOnExactTile = getLivingExplorers(state).some((e) => sameCoord(e.position, targetCoord));
+
+    if (petInTarget && state.pet && (targetKind === 'pet' || !explorerOnExactTile)) {
+      damagePet(state, dmgAmt, state.beast.name, events);
+      emitEvent(
+        state,
+        events,
+        'pet_damaged',
+        `${state.beast.name} struck ${state.pet.name} for ${dmgAmt} damage!`,
+        {
+          actorId: state.beast.id,
+          data: {
+            targetPet: true,
+            damage: dmgAmt,
+            from: { ...state.beast.position },
+            coord: { ...state.pet.position },
+            range: bossRange,
+            bossName: state.beast.name
+          }
+        }
+      );
+      emitEvent(
+        state,
+        events,
+        'beast_attack',
+        `${state.beast.name}'s telegraphed strike hit ${state.pet.name} for ${dmgAmt} damage!`,
+        {
+          actorId: state.beast.id,
+          data: {
+            targetPet: true,
+            damage: dmgAmt,
+            from: { ...state.beast.position },
+            coord: { ...state.pet.position },
+            range: bossRange,
+            bossName: state.beast.name
+          }
+        }
+      );
+      return;
+    }
+
     const victims = getLivingExplorers(state).filter((e) =>
       state.chapterMode
         ? sameCoord(e.position, targetCoord) || manhattanDistance(e.position, state.beast.position) <= bossRange
@@ -3738,9 +4251,35 @@ function resolvePendingBeastTelegraphs(
       emitEvent(
         state,
         events,
+        'boss_attack_missed',
+        `${state.beast.name}'s strike missed!`,
+        {
+          actorId: state.beast.id,
+          data: {
+            from: { ...state.beast.position },
+            coord: targetCoord,
+            range: bossRange,
+            bossName: state.beast.name,
+            missed: true
+          }
+        }
+      );
+      emitEvent(
+        state,
+        events,
         'beast_telegraph_resolved',
         `${state.beast.name}'s strike smashed empty ground!`,
-        { actorId: state.beast.id, data: { coord: targetCoord, dodged: true } }
+        {
+          actorId: state.beast.id,
+          data: {
+            from: { ...state.beast.position },
+            coord: targetCoord,
+            range: bossRange,
+            bossName: state.beast.name,
+            dodged: true,
+            missed: true
+          }
+        }
       );
     } else {
       for (const victim of victims) {
@@ -3758,12 +4297,18 @@ function resolvePendingBeastTelegraphs(
           `${state.beast.name}'s telegraphed strike hit ${victim.name} for ${dealt} damage!`,
           {
             actorId: state.beast.id,
-            data: { targetExplorerId: victim.id, damage: dealt, coord: { ...victim.position } }
+            data: {
+              targetExplorerId: victim.id,
+              damage: dealt,
+              from: { ...state.beast.position },
+              coord: { ...victim.position },
+              range: bossRange,
+              bossName: state.beast.name
+            }
           }
         );
         // Phase 3 (Ch. 1 Frost Warden): hits slow the target by 1 Speed next turn!
         if (!victim.knockedOut && state.beast.mechanic === 'slow_on_hit') {
-          const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
           const slowAmt = bossDef?.slowAmount ?? 1;
           victim.speedPenaltyNextTurn += slowAmt;
         }
@@ -3784,9 +4329,6 @@ function resolvePendingBeastTelegraphs(
             { actorId: victim.id, data: { scars: victim.scars, maxHealth: victim.maxHealth } }
           );
         }
-        if (state.pet && !state.pet.knockedOut && state.pet.ownerId === victim.id) {
-          damagePet(state, 2, state.beast.name, events);
-        }
         if (state.status !== 'active') return;
       }
     }
@@ -3804,13 +4346,8 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
   const living = getLivingExplorers(state);
   if (living.length === 0) return;
 
-  const nearest = [...living].sort(
-    (a, b) =>
-      manhattanDistance(state.beast.position, a.position) - manhattanDistance(state.beast.position, b.position) ||
-      a.health - b.health ||
-      a.id.localeCompare(b.id)
-  )[0];
-
+  const allTargets = getLivingCombatTargets(state);
+  const nearest = pickNearestCombatTarget(state.beast.position, allTargets, true)!;
   const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
 
   // Phase 3 (Ch. 2 Bone Abbot): if currently hidden in shadows, reappear on a random open tile within 2 tiles of last position!
@@ -3825,6 +4362,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
         !t.monument &&
         !isObstacleBlockingMovement(t, content) &&
         !isTileOccupiedByExplorer(state, t) &&
+        !state.monsters.some((m) => !m.hidden && sameCoord(m.position, t)) &&
         manhattanDistance(t, anchor) >= 1 &&
         manhattanDistance(t, anchor) <= radius
     );
@@ -3845,7 +4383,11 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
 
   const baseMoveSteps = state.beast.moveSteps ?? bossDef?.moveSteps ?? content.beast.moveSteps;
   const bossAttackRange = state.beast.attackRange ?? bossDef?.attackRange ?? 1;
-  const beastSteps = Math.max(0, baseMoveSteps - state.beast.slowedNextTurn);
+
+  // Phase 3D (Section 3 Stagger): A staggered boss skips its move this round, then recovers!
+  const wasStaggered = Boolean(state.beast.staggered);
+  state.beast.staggered = false;
+  const beastSteps = wasStaggered ? 0 : Math.max(0, baseMoveSteps - state.beast.slowedNextTurn);
   state.beast.slowedNextTurn = 0;
   state.beast.lastMovePath = [{ ...state.beast.position }];
 
@@ -3853,13 +4395,20 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     for (let step = 0; step < beastSteps; step++) {
       if (manhattanDistance(state.beast.position, nearest.position) <= 1) break;
       const stepTo = stepEntityToward(state, state.beast.position, nearest.position, content, (c) =>
-        state.monsters.some((m) => !m.hidden && sameCoord(m.position, c))
+        state.monsters.some((m) => !m.hidden && sameCoord(m.position, c)) ||
+        isTileOccupiedByExplorer(state, c) ||
+        Boolean(state.pet && !state.pet.knockedOut && sameCoord(state.pet.position, c))
       );
       if (stepTo) {
         const prevPos = { ...state.beast.position };
         state.beast.position = stepTo;
         state.beast.lastKnownPosition = { ...stepTo };
         state.beast.lastMovePath.push({ ...stepTo });
+        const stepTile = state.tiles[coordKey(stepTo)];
+        if (stepTile && !stepTile.revealed) {
+          stepTile.revealed = true;
+          state.stats.tilesRevealed += 1;
+        }
         if (state.stats.firstBeastMoveRound === null) {
           state.stats.firstBeastMoveRound = state.round;
         }
@@ -3877,7 +4426,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
         }
         emitEvent(state, events, 'beast_moved', `${state.beast.name} stalked closer to ${nearest.name}.`, {
           actorId: state.beast.id,
-          data: { to: { ...stepTo } }
+          data: { from: prevPos, to: { ...stepTo } }
         });
       }
     }
@@ -3906,15 +4455,11 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     }
   }
 
-  // Phase 3B (Section 1): Telegraph strike 1 round ahead on any explorer within the boss's attackRange after moving!
-  const adjTarget = getLivingExplorers(state)
-    .filter((e) => manhattanDistance(state.beast.position, e.position) <= bossAttackRange)
-    .sort(
-      (a, b) =>
-        manhattanDistance(state.beast.position, a.position) - manhattanDistance(state.beast.position, b.position) ||
-        a.health - b.health ||
-        a.id.localeCompare(b.id)
-    )[0];
+  // Phase 3B & 3D (Pet as a Target): Telegraph strike 1 round ahead on the nearest target (explorer or pet!) within bossAttackRange
+  const targetsInRange = getLivingCombatTargets(state).filter(
+    (t) => manhattanDistance(state.beast.position, t.position) <= bossAttackRange
+  );
+  const adjTarget = pickNearestCombatTarget(state.beast.position, targetsInRange, true);
 
   if (adjTarget) {
     const isHollowBeast = !state.chapterMode || state.beast.mechanic === 'hollow_beast_phases';
@@ -3923,6 +4468,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     const enrageBonus = isHollowBeast ? Math.max(0, state.round - enrageStart) * enragePerRound : 0;
     const effectiveBeastAttack = state.beast.attack + enrageBonus;
     state.beast.telegraphedTarget = { ...adjTarget.position };
+    state.beast.telegraphedTargetKind = adjTarget.kind;
     state.beast.telegraphedDamage = effectiveBeastAttack;
     emitEvent(
       state,
@@ -3931,7 +4477,12 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
       `${state.beast.name} telegraphs an attack on ${adjTarget.name}'s tile (${effectiveBeastAttack} dmg next round)!`,
       {
         actorId: state.beast.id,
-        data: { coord: { ...adjTarget.position }, damage: effectiveBeastAttack, targetExplorerId: adjTarget.id }
+        data: {
+          coord: { ...adjTarget.position },
+          damage: effectiveBeastAttack,
+          targetExplorerId: adjTarget.kind === 'explorer' ? adjTarget.id : undefined,
+          targetPet: adjTarget.kind === 'pet'
+        }
       }
     );
   }

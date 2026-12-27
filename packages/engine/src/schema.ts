@@ -1001,6 +1001,16 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     }
   }
   const rawScouting = rawBosses && isRecord(rawBosses.scouting) ? rawBosses.scouting : null;
+  const rawCsm =
+    rawBosses && isRecord(rawBosses.chapterSmallMonsters) ? rawBosses.chapterSmallMonsters : null;
+  const countsByChapter: Record<string, number> = { '1': 0, '2': 1, '3': 2, '4': 2, '5': 3 };
+  if (rawCsm && isRecord(rawCsm.countsByChapter)) {
+    for (const [k, v] of Object.entries(rawCsm.countsByChapter)) {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
+        countsByChapter[k] = v;
+      }
+    }
+  }
   const bosses: import('./types.js').BossesConfig = {
     wakeRadius: rawBosses ? assertInt(rawBosses, 'wakeRadius', 'bosses.json', 1) : 3,
     lairMinDistanceFromEntrance: rawBosses ? assertInt(rawBosses, 'lairMinDistanceFromEntrance', 'bosses.json', 2) : 4,
@@ -1009,6 +1019,18 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
       rawBosses && typeof rawBosses.marketStockSize === 'number'
         ? assertInt(rawBosses, 'marketStockSize', 'bosses.json', 1)
         : 2,
+    staggerDamageThreshold:
+      rawBosses && typeof rawBosses.staggerDamageThreshold === 'number'
+        ? assertInt(rawBosses, 'staggerDamageThreshold', 'bosses.json', 1)
+        : 3,
+    chapterSmallMonsters: {
+      countsByChapter,
+      maxHealth: rawCsm ? assertInt(rawCsm, 'maxHealth', 'bosses.json.chapterSmallMonsters', 1) : 3,
+      speed: rawCsm ? assertInt(rawCsm, 'speed', 'bosses.json.chapterSmallMonsters', 0) : 1,
+      range: rawCsm ? assertInt(rawCsm, 'range', 'bosses.json.chapterSmallMonsters', 1) : 1,
+      attack: rawCsm ? assertInt(rawCsm, 'attack', 'bosses.json.chapterSmallMonsters', 1) : 1,
+      arcDrop: rawCsm ? assertInt(rawCsm, 'arcDrop', 'bosses.json.chapterSmallMonsters', 0) : 0
+    },
     scouting: {
       arcCostPerTile: rawScouting ? assertInt(rawScouting, 'arcCostPerTile', 'bosses.json.scouting', 1) : 1,
       maxTilesPerChapter: rawScouting ? assertInt(rawScouting, 'maxTilesPerChapter', 'bosses.json.scouting', 1) : 6
