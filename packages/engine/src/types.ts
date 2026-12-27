@@ -67,6 +67,37 @@ export interface MapTemplateObstacle {
   crossing?: string;
 }
 
+export type EdgeDir = 'n' | 's' | 'e' | 'w';
+
+export interface WallEdgeDef {
+  x: number;
+  y: number;
+  dir: EdgeDir;
+}
+
+export interface HouseTemplateDef {
+  id: string;
+  name: string;
+  size: number;
+  entrance: Coord;
+  lair: Coord;
+  walls: WallEdgeDef[];
+  doors: WallEdgeDef[];
+  optionalDoors?: WallEdgeDef[];
+  structures: {
+    healing_spring?: Coord;
+    watchtower?: Coord;
+    pet_den?: Coord;
+    market?: Coord;
+  };
+  hazards?: Array<{ x: number; y: number; id: string }>;
+  doorGuardTiles?: Coord[];
+}
+
+export interface HouseTemplatesConfig {
+  chapters: Record<string, readonly HouseTemplateDef[]>;
+}
+
 export interface MapTemplateFeature {
   x: number;
   y: number;
@@ -557,6 +588,7 @@ export interface ContentBundle {
   hints: RetryHintsConfig;
   bossBook: BossBookConfig;
   bosses: BossesConfig;
+  houseTemplates: HouseTemplatesConfig;
   lists: {
     biomes: readonly BiomeDef[];
     obstacles: readonly ObstacleDef[];
@@ -617,6 +649,8 @@ export interface TileState {
   tempLavaUntilRound?: number | null;
   crackedSealMark?: boolean;
   scouted?: boolean;
+  walls?: EdgeDir[];
+  doors?: EdgeDir[];
   cliffSides: Array<'n' | 's' | 'e' | 'w'>;
   herbConsumed: boolean;
   discoveryOutcome: DiscoveryId | 'beast_lair' | null;
@@ -683,6 +717,8 @@ export interface MonsterState {
   noiseTarget: Coord | null;
   telegraphedTarget?: Coord | null;
   telegraphedDamage?: number;
+  telegraphedLine?: Coord[];
+  telegraphedStoppedByWall?: boolean;
   lastMovePath?: Coord[];
   spawnedOnRound?: number;
   attackedByThisRound: string[];
@@ -719,6 +755,8 @@ export interface BeastState {
   telegraphedTarget: Coord | null;
   telegraphedTargetKind?: 'explorer' | 'pet' | null;
   telegraphedDamage: number;
+  telegraphedLine?: Coord[];
+  telegraphedStoppedByWall?: boolean;
   telegraphedPhaseCoords: Coord[];
   attackedByThisRound: string[];
 }
@@ -880,6 +918,7 @@ export interface GameState {
   validStartTiles?: Coord[];
   selectedStartTile?: Coord | null;
   scoutTargetCoord?: Coord | null;
+  doorGuardTiles?: Coord[];
   marketPosition: Coord;
   healingSpringPosition: Coord;
   petDenPosition: Coord;

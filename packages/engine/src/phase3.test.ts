@@ -4,6 +4,10 @@ import {
   createGame,
   endTurn,
   getMonsterRangeTiles,
+  getReachableTileKeysFrom,
+  hasDoorBetweenTiles,
+  hasWallBetweenTiles,
+  isDoorwayTile,
   loadContent,
   manhattanDistance,
   moveExplorer,
@@ -13,7 +17,8 @@ import {
   runMonstersTurn,
   scoutTile,
   selectStartTile,
-  setScoutTarget
+  setScoutTarget,
+  traceStraightRangedLine
 } from './index.js';
 import { coordKey } from './map.js';
 
@@ -75,19 +80,22 @@ describe('Hollowhearth Phase 3 & 3D — Five Chapters, Boss Hunt, Stagger, Clear
         expect(allTiles.some((t) => t.feature === 'watchtower' && t.revealed)).toBe(true);
         expect(allTiles.some((t) => t.feature === 'pet_den')).toBe(ex.petDen);
 
-        // Obstacles and ice cover no more than a quarter of the tiles (<= 9 of 36)
-        const obsAndIce = allTiles.filter(
-          (t) => t.obstacle !== null || t.feature === 'frost_ridge' || t.feature === 'lava'
-        ).length;
-        expect(obsAndIce).toBeLessThanOrEqual(9);
+        // Phase 3F: zero scattered blocking obstacles — walls replace earlier obstacles!
+        const blockingObs = allTiles.filter((t) => t.obstacle !== null).length;
+        expect(blockingObs).toBe(0);
 
-        // Straight lane from entrance to lair is completely open (no obstacles or structures!)
-        expect(state.beastLairPosition.x).toBe(state.campPosition.x);
-        for (let y = state.beastLairPosition.y + 1; y < state.campPosition.y; y++) {
-          const lt = state.tiles[coordKey({ x: state.campPosition.x, y })];
-          expect(lt.obstacle).toBeNull();
-          expect(lt.feature).toBeNull();
-          expect(lt.height).toBe(0);
+        // Zero walls on entrance or boss lair tile, and every tile is reachable from entrance via open paths!
+        expect((state.tiles[coordKey(state.campPosition)].walls ?? []).length).toBe(0);
+        expect((state.tiles[coordKey(state.beastLairPosition)].walls ?? []).length).toBe(0);
+        const reach = getReachableTileKeysFrom(state.tiles, state.campPosition, state.width, state.height, content);
+        expect(reach.has(coordKey(state.beastLairPosition))).toBe(true);
+        expect(reach.size).toBe(state.width * state.height);
+
+        // No structure sits inside a doorway
+        for (const t of allTiles) {
+          if (t.feature && ['healing_spring', 'watchtower', 'pet_den', 'market'].includes(t.feature)) {
+            expect(isDoorwayTile(t)).toBe(false);
+          }
         }
       }
     }
@@ -323,6 +331,8 @@ describe('Hollowhearth Phase 3 & 3D — Five Chapters, Boss Hunt, Stagger, Clear
     for (const t of Object.values(state.tiles)) {
       t.height = 0;
       t.obstacle = null;
+      t.walls = [];
+      t.doors = [];
       t.feature = null;
       t.revealed = true;
     }
@@ -350,6 +360,8 @@ describe('Hollowhearth Phase 3 & 3D — Five Chapters, Boss Hunt, Stagger, Clear
     for (const t of Object.values(laneState.tiles)) {
       t.height = 0;
       t.crossing = null;
+      t.walls = [];
+      t.doors = [];
       t.obstacle = t.x === 2 ? null : blockingObsId;
       t.feature = null;
       t.revealed = true;
@@ -427,6 +439,76 @@ describe('Hollowhearth Phase 3 & 3D — Five Chapters, Boss Hunt, Stagger, Clear
         expect(m.position).not.toEqual(st.beastLairPosition);
         expect(m.position).not.toEqual(st.campPosition);
       }
+      const reach = getReachableTileKeysFrom(st.tiles, st.campPosition, st.width, st.height, content);
+      expect(reach.has(coordKey(st.beastLairPosition))).toBe(true);
+      expect(reach.size).toBe(100);
     }
+  });
+
+  it('Phase 3F: validates Chapter 3 house layout (E=F3, B=A6, S=F6, W=E6), edge wall blocking (move/melee/LOS), Cold Breath stopped by wall, boss routing through doors, and monster guarding doorway', () => {
+    const ch3 = createGame({ seed: 'p3f-ch3-house', explorerIds: ['emmett'], singlePlayer: true, chapter: 3 });
+
+    // 1. Exact Section 6 Chapter 3 House coordinates: E=F3(2,5), B=A6(5,0), S=F6(5,5), W=E6(5,4)
+    expect(ch3.campPosition).toEqual({ x: 2, y: 5 });
+    expect(ch3.beastLairPosition).toEqual({ x: 5, y: 0 });
+    expect(ch3.healingSpringPosition).toEqual({ x: 5, y: 5 });
+    expect(ch3.watchtowerPosition).toEqual({ x: 5, y: 4 });
+
+    // Doors at E3->D3 ((2,4)<->(2,3)), C2->B2 ((1,2)<->(1,1)), B3->B4 ((2,1)<->(3,1))
+    expect(hasDoorBetweenTiles(ch3.tiles['2,4'], ch3.tiles['2,3'])).toBe(true);
+    expect(hasDoorBetweenTiles(ch3.tiles['1,2'], ch3.tiles['1,1'])).toBe(true);
+    expect(hasDoorBetweenTiles(ch3.tiles['2,1'], ch3.tiles['3,1'])).toBe(true);
+
+    // Boss room south wall separates B4(3,1) from C4(3,2)
+    expect(hasWallBetweenTiles(ch3.tiles['3,1'], ch3.tiles['3,2'])).toBe(true);
+
+    // 2. Wall blocks movement AND melee attack across edge while both tiles stay usable!
+    const wallTest = structuredClone(ch3);
+    wallTest.monsters = [];
+    wallTest.explorers[0].position = { x: 3, y: 2 }; // C4 (just south of boss room wall)
+    wallTest.explorers[0].speedRemaining = 3;
+    wallTest.beast.position = { x: 3, y: 1 }; // B4 (just north of boss room wall)
+    const blockedMove = moveExplorer(wallTest, 'emmett', { x: 3, y: 1 }, content);
+    expect(blockedMove.ok).toBe(false);
+    const blockedMelee = basicStrike(wallTest, 'emmett', { targetBeast: true }, content);
+    expect(blockedMelee.ok).toBe(false);
+    expect(blockedMelee.error).toMatch(/wall/i);
+
+    // 3. Cold Breath / ranged straight line stops cleanly at the first wall edge!
+    const coldBreath = traceStraightRangedLine(wallTest, { x: 4, y: 0 }, { x: 4, y: 3 }, 4, content);
+    expect(coldBreath.stoppedByWall).toBe(true);
+    expect(coldBreath.reachesTarget).toBe(false);
+    expect(coldBreath.lastOpenCoord).toEqual({ x: 4, y: 1 }); // stopped at B5|C5 wall!
+
+    // Through an OPEN DOOR (B3->B4), ranged line passes cleanly!
+    const openDoorLine = traceStraightRangedLine(wallTest, { x: 2, y: 1 }, { x: 5, y: 1 }, 4, content);
+    expect(openDoorLine.stoppedByWall).toBe(false);
+    expect(openDoorLine.reachesTarget).toBe(true);
+
+    // 4. Boss moves shortest open path through open door B4->B3 (never through a wall!), emitting crossedDoor=true!
+    const doorRoute = structuredClone(ch3);
+    doorRoute.monsters = [];
+    doorRoute.beast.position = { x: 3, y: 1 }; // B4
+    doorRoute.explorers[0].position = { x: 2, y: 3 }; // D3
+    const bStep = runBeastTurn(doorRoute, content);
+    expect(bStep.events.some((e) => e.type === 'beast_moved' && e.data?.crossedDoor === true)).toBe(true);
+    expect(bStep.state.beast.position).toEqual({ x: 2, y: 2 }); // B4 -> B3 (door!) -> C3
+
+    // 5. Monster guarding doorway B3(2,1) blocks the boss from exiting the boss room until killed!
+    const guardState = structuredClone(ch3);
+    guardState.monsters = [guardState.monsters[0]];
+    guardState.monsters[0].position = { x: 2, y: 1 }; // guarding door B3!
+    guardState.monsters[0].health = 1;
+    guardState.beast.position = { x: 3, y: 1 }; // B4 inside boss room
+    guardState.explorers[0].position = { x: 2, y: 2 }; // C3 outside door
+    const blockedByGuard = runBeastTurn(guardState, content);
+    expect(blockedByGuard.state.beast.position).toEqual({ x: 3, y: 1 }); // blocked by monster in doorway!
+
+    // Kill the monster guarding B3 -> boss now walks right through the open door!
+    const killGuard = basicStrike(guardState, 'emmett', { monsterId: guardState.monsters[0].id }, content);
+    expect(killGuard.ok).toBe(true);
+    expect(killGuard.state.monsters.length).toBe(0);
+    const bossAfterKill = runBeastTurn(killGuard.state, content);
+    expect(bossAfterKill.state.beast.position).toEqual({ x: 2, y: 1 }); // stepped through opened door B3!
   });
 });

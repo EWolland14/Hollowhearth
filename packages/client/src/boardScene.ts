@@ -11,10 +11,12 @@ import {
   getMonsterThreatTiles,
   getReachableTiles,
   getValidCardTargets,
+  inspectEnemyAttackLine,
   inspectLineOfSight,
   isInStraightLine,
   manhattanDistance,
   predictBossRound1Route,
+  traceStraightRangedLine,
   type ActionTarget,
   type ContentBundle,
   type Coord,
@@ -2166,7 +2168,217 @@ export class IsometricBoardScene extends Phaser.Scene {
       }
     }
 
+    // 5. Phase 3F: Paint thin solid stone edge walls & open wooden doorways strictly back-to-front at every 360-deg angle!
+    this.paintAllWallsAndDoors(ctx, state);
+
     this.boardTex.refresh();
+  }
+
+  /** Collects every unique interior edge wall/door across the map and paints them back-to-front at any rotation angle. */
+  private paintAllWallsAndDoors(ctx: CanvasRenderingContext2D, state: GameState): void {
+    interface EdgeRenderItem {
+      kind: 'wall' | 'door';
+      a: IsoPoint;
+      b: IsoPoint;
+      midY: number;
+    }
+    const items: EdgeRenderItem[] = [];
+    const seen = new Set<string>();
+    const dirs: Array<{ dir: 'n' | 's' | 'e' | 'w'; dx: number; dy: number; c0: number; c1: number }> = [
+      { dir: 'n', dx: 0, dy: -1, c0: 0, c1: 1 },
+      { dir: 'e', dx: 1, dy: 0, c0: 1, c1: 2 },
+      { dir: 's', dx: 0, dy: 1, c0: 2, c1: 3 },
+      { dir: 'w', dx: -1, dy: 0, c0: 3, c1: 0 }
+    ];
+
+    for (const tile of Object.values(state.tiles)) {
+      const hasAny = (tile.walls && tile.walls.length > 0) || (tile.doors && tile.doors.length > 0);
+      if (!hasAny) continue;
+      const h = tile.revealed ? tile.height : 0;
+      const corners = this.tileCanvasCorners(tile.x, tile.y, h, 0);
+
+      for (const d of dirs) {
+        const isWall = tile.walls?.includes(d.dir);
+        const isDoor = tile.doors?.includes(d.dir);
+        if (!isWall && !isDoor) continue;
+        const nx = tile.x + d.dx;
+        const ny = tile.y + d.dy;
+        if (nx < 0 || nx >= state.width || ny < 0 || ny >= state.height) continue;
+
+        const k1 = `${tile.x},${tile.y}`;
+        const k2 = `${nx},${ny}`;
+        const edgeKey = k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`;
+        if (seen.has(edgeKey)) continue;
+        seen.add(edgeKey);
+
+        const a = corners[d.c0];
+        const b = corners[d.c1];
+        items.push({
+          kind: isDoor ? 'door' : 'wall',
+          a,
+          b,
+          midY: (a.y + b.y) * 0.5
+        });
+      }
+    }
+
+    items.sort((u, v) => u.midY - v.midY);
+    for (const item of items) {
+      if (item.kind === 'wall') {
+        this.paintStoneEdgeWall(ctx, item.a, item.b, 22);
+      } else {
+        this.paintOpenWoodenDoorway(ctx, item.a, item.b, 22);
+      }
+    }
+  }
+
+  /** Renders a thin, solid 3D carved stone wall along tile edge (a -> b), keeping both neighboring tiles fully usable. */
+  private paintStoneEdgeWall(
+    ctx: CanvasRenderingContext2D,
+    a: IsoPoint,
+    b: IsoPoint,
+    wallH: number
+  ): void {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.max(1, Math.hypot(dx, dy));
+    // Perpendicular thickness offset (~3.2px each side = crisp thin 6.4px stone wall)
+    const nx = (-dy / len) * 2.8;
+    const ny = (dx / len) * 2.8;
+
+    ctx.save();
+    // Subtle ground contact shadow
+    ctx.strokeStyle = 'rgba(6, 7, 12, 0.55)';
+    ctx.lineWidth = 8.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y + 2);
+    ctx.lineTo(b.x, b.y + 2);
+    ctx.stroke();
+
+    // Vertical stone wall face
+    const faceGrad = ctx.createLinearGradient(a.x, a.y - wallH, b.x, b.y);
+    faceGrad.addColorStop(0, '#827e76');
+    faceGrad.addColorStop(0.55, '#625e57');
+    faceGrad.addColorStop(1, '#474540');
+    ctx.fillStyle = faceGrad;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.lineTo(b.x, b.y - wallH);
+    ctx.lineTo(a.x, a.y - wallH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#14171f';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Carved ashlar stone course lines along the face
+    ctx.strokeStyle = 'rgba(20, 22, 28, 0.48)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y - wallH * 0.48);
+    ctx.lineTo(b.x, b.y - wallH * 0.48);
+    for (const f of [0.32, 0.68]) {
+      const mx = a.x + dx * f;
+      const my = a.y + dy * f;
+      ctx.moveTo(mx, my);
+      ctx.lineTo(mx, my - wallH * 0.48);
+    }
+    const midX = a.x + dx * 0.5;
+    const midY = a.y + dy * 0.5;
+    ctx.moveTo(midX, midY - wallH * 0.48);
+    ctx.lineTo(midX, midY - wallH);
+    ctx.stroke();
+
+    // Crisp beveled stone top cap so walls pop cleanly from every camera angle!
+    ctx.fillStyle = '#bab3a4';
+    ctx.beginPath();
+    ctx.moveTo(a.x - nx, a.y - wallH - ny);
+    ctx.lineTo(b.x - nx, b.y - wallH - ny);
+    ctx.lineTo(b.x + nx, b.y - wallH + ny);
+    ctx.lineTo(a.x + nx, a.y - wallH + ny);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#1d2029';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Renders an unmistakable open wooden doorway gap in a wall: stone stubs, oak threshold, jamb posts, and wooden lintel. */
+  private paintOpenWoodenDoorway(
+    ctx: CanvasRenderingContext2D,
+    a: IsoPoint,
+    b: IsoPoint,
+    wallH: number
+  ): void {
+    const lerpPt = (t: number): IsoPoint => ({
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t
+    });
+
+    const pLeftStubEnd = lerpPt(0.20);
+    const pRightStubStart = lerpPt(0.80);
+
+    // 1. Short stone wall stubs on each side connecting cleanly into neighboring walls
+    this.paintStoneEdgeWall(ctx, a, pLeftStubEnd, wallH);
+    this.paintStoneEdgeWall(ctx, pRightStubStart, b, wallH);
+
+    // 2. Warm oak wooden threshold plank flush on the floor across the open gap
+    ctx.save();
+    ctx.strokeStyle = '#24140a';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'butt';
+    ctx.beginPath();
+    ctx.moveTo(pLeftStubEnd.x, pLeftStubEnd.y);
+    ctx.lineTo(pRightStubStart.x, pRightStubStart.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#9c6a38';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(pLeftStubEnd.x, pLeftStubEnd.y);
+    ctx.lineTo(pRightStubStart.x, pRightStubStart.y);
+    ctx.stroke();
+
+    // 3. Two carved timber door jamb posts framing the open gap
+    const postH = wallH + 4;
+    for (const post of [pLeftStubEnd, pRightStubStart]) {
+      ctx.fillStyle = '#8b5a2b';
+      ctx.strokeStyle = '#24140a';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(post.x - 3, post.y - postH, 6, postH);
+      ctx.strokeRect(post.x - 3, post.y - postH, 6, postH);
+      ctx.fillStyle = '#cf9658';
+      ctx.fillRect(post.x - 1.5, post.y - postH + 1, 2, postH - 2);
+    }
+
+    // 4. Slim carved wooden lintel beam bridging the top of the open doorway
+    const l1 = { x: pLeftStubEnd.x, y: pLeftStubEnd.y - postH };
+    const l2 = { x: pRightStubStart.x, y: pRightStubStart.y - postH };
+    ctx.strokeStyle = '#24140a';
+    ctx.lineWidth = 7.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(l1.x, l1.y);
+    ctx.lineTo(l2.x, l2.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#b97f42';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(l1.x, l1.y);
+    ctx.lineTo(l2.x, l2.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#f0c482';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(l1.x, l1.y - 1.3);
+    ctx.lineTo(l2.x, l2.y - 1.3);
+    ctx.stroke();
+    ctx.restore();
   }
 
   private tileCanvasCorners(
@@ -4502,13 +4714,83 @@ export class IsometricBoardScene extends Phaser.Scene {
       drawHighlight(state.emberTideWarningCoord, 0xff6b2b, 0.98, 3.4, 0.28);
     }
 
-    // Stage 4 (Section 2) & Phase 3D: RED Boss & Monster Telegraphs on target tiles!
-    if (state.beast.telegraphedTarget) {
-      drawHighlight(state.beast.telegraphedTarget, 0xff3b2f, 1.0, 3.8, 0.44);
+    // Stage 4 (Section 2) & Phase 3F (Section 3): Full-line Boss & Monster Telegraphs (showing wall stop if blocked!)
+    if (state.beast.telegraphedTarget || (state.beast.telegraphedLine && state.beast.telegraphedLine.length >= 2)) {
+      const line = state.beast.telegraphedLine ?? [];
+      const stoppedByWall = Boolean(state.beast.telegraphedStoppedByWall);
+      const isColdBreath = state.beast.bossId === 'frost_warden';
+      const lineColor = isColdBreath && stoppedByWall ? 0x56ccf2 : 0xff3b2f;
+
+      if (line.length >= 2) {
+        for (let i = 1; i < line.length; i++) {
+          const isEnd = i === line.length - 1;
+          drawHighlight(line[i], lineColor, isEnd ? 1.0 : 0.78, isEnd ? 3.8 : 2.2, isEnd ? 0.38 : 0.18);
+        }
+        const pts = line.map((c) => {
+          const t = state.tiles[coordKey(c)];
+          return this.project(c.x, c.y, t?.revealed ? t.height : 0);
+        });
+        // Extend beam slightly to the exact wall edge if stopped by a wall!
+        if (stoppedByWall && state.beast.telegraphedTarget) {
+          const lastC = line[line.length - 1];
+          const dx = Math.sign(state.beast.telegraphedTarget.x - lastC.x);
+          const dy = Math.sign(state.beast.telegraphedTarget.y - lastC.y);
+          if (Math.abs(dx) + Math.abs(dy) === 1) {
+            const wallSideC = { x: lastC.x + dx * 0.48, y: lastC.y + dy * 0.48 };
+            const wPt = this.project(wallSideC.x, wallSideC.y, 0);
+            pts.push(wPt);
+          }
+        }
+        this.highlightGfx.lineStyle(5.5, lineColor, 0.85);
+        this.highlightGfx.beginPath();
+        this.highlightGfx.moveTo(pts[0].x, pts[0].y - 12);
+        for (let i = 1; i < pts.length; i++) {
+          this.highlightGfx.lineTo(pts[i].x, pts[i].y - 12);
+        }
+        this.highlightGfx.strokePath();
+
+        this.highlightGfx.lineStyle(2.0, 0xfff3d6, 0.92);
+        this.highlightGfx.beginPath();
+        this.highlightGfx.moveTo(pts[0].x, pts[0].y - 12);
+        for (let i = 1; i < pts.length; i++) {
+          this.highlightGfx.lineTo(pts[i].x, pts[i].y - 12);
+        }
+        this.highlightGfx.strokePath();
+
+        // Crisp impact stop spark right on the stone wall edge!
+        if (stoppedByWall) {
+          const tip = pts[pts.length - 1];
+          this.highlightGfx.fillStyle(0xffffff, 0.95);
+          this.highlightGfx.fillCircle(tip.x, tip.y - 12, 7);
+          this.highlightGfx.lineStyle(3.2, lineColor, 1);
+          this.highlightGfx.strokeCircle(tip.x, tip.y - 12, 13);
+          this.highlightGfx.beginPath();
+          this.highlightGfx.moveTo(tip.x - 10, tip.y - 22);
+          this.highlightGfx.lineTo(tip.x + 10, tip.y - 2);
+          this.highlightGfx.moveTo(tip.x + 10, tip.y - 22);
+          this.highlightGfx.lineTo(tip.x - 10, tip.y - 2);
+          this.highlightGfx.strokePath();
+        }
+      } else if (state.beast.telegraphedTarget) {
+        drawHighlight(state.beast.telegraphedTarget, lineColor, 1.0, 3.8, 0.44);
+      }
     }
     for (const m of state.monsters) {
       if (!m.hidden && m.telegraphedTarget) {
         drawHighlight(m.telegraphedTarget, 0xff3b2f, 0.96, 3.4, 0.36);
+        if (m.telegraphedLine && m.telegraphedLine.length >= 2) {
+          const pts = m.telegraphedLine.map((c) => {
+            const t = state.tiles[coordKey(c)];
+            return this.project(c.x, c.y, t?.revealed ? t.height : 0);
+          });
+          this.highlightGfx.lineStyle(3.2, 0xff5a4f, 0.78);
+          this.highlightGfx.beginPath();
+          this.highlightGfx.moveTo(pts[0].x, pts[0].y - 8);
+          for (let i = 1; i < pts.length; i++) {
+            this.highlightGfx.lineTo(pts[i].x, pts[i].y - 8);
+          }
+          this.highlightGfx.strokePath();
+        }
       }
     }
     for (const pc of state.beast.telegraphedPhaseCoords ?? []) {
@@ -4590,7 +4872,7 @@ export class IsometricBoardScene extends Phaser.Scene {
           : 0;
       for (const tile of Object.values(state.tiles)) {
         const d = manhattanDistance(tile, state.beast.position);
-        if (d >= 1 && d <= bossRange) {
+        if (d >= 1 && d <= bossRange && inspectEnemyAttackLine(state, state.beast.position, tile, bossRange, content).ok) {
           drawHighlight(tile, 0xe04826, 0.86, 2.6, 0.16);
         } else if (roarRange > bossRange && d > bossRange && d <= roarRange) {
           drawHighlight(tile, 0xe6b95c, 0.56, 1.8, 0.08);
@@ -4728,9 +5010,21 @@ export class IsometricBoardScene extends Phaser.Scene {
       if (fireSpr) fireSpr.setDepth(Math.round(campIso.y + 1950));
     }
 
-    // Phase 3B & 3D: Readable Board — NO names, structure labels, or stat text shown on the board by default!
-    // Only tiles, units, structures, thin HP bars above bosses & small monsters, and telegraphed red-tile damage badges appear on the board.
-    if (state.beast.telegraphedTarget && state.beast.telegraphedDamage > 0) {
+    // Phase 3B, 3D & 3F: Readable Board — NO names, structure labels, or stat text shown on the board by default!
+    // Only tiles, walls/doors, units, structures, thin HP bars, and telegraphed attack labels appear on the board.
+    if (state.beast.telegraphedStoppedByWall && state.beast.telegraphedLine && state.beast.telegraphedLine.length >= 1) {
+      const lastC = state.beast.telegraphedLine[state.beast.telegraphedLine.length - 1];
+      const tt = state.tiles[coordKey(lastC)];
+      const iso = this.project(lastC.x, lastC.y, tt?.height ?? 0);
+      const labelTitle =
+        state.beast.bossId === 'frost_warden'
+          ? 'COLD BREATH · STOPPED BY WALL'
+          : `${state.beast.name.toUpperCase()} · STOPPED BY WALL`;
+      addLabel(iso.x, iso.y - 24, labelTitle, {
+        color: '#e0f6ff',
+        plateBg: 'rgba(18, 42, 68, 0.92)'
+      });
+    } else if (state.beast.telegraphedTarget && state.beast.telegraphedDamage > 0) {
       const tt = state.tiles[coordKey(state.beast.telegraphedTarget)];
       const iso = this.project(state.beast.telegraphedTarget.x, state.beast.telegraphedTarget.y, tt?.height ?? 0);
       addLabel(iso.x, iso.y - 10, `${state.beast.name.toUpperCase()} -${state.beast.telegraphedDamage} DMG`, {

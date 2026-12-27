@@ -9,6 +9,9 @@ import {
   getCardinalNeighbors,
   getReachableTiles,
   hasBowLineOfSight,
+  hasDoorBetweenTiles,
+  hasWallBetweenTiles,
+  inspectEnemyAttackLine,
   inspectLineOfSight,
   isInStraightLine,
   isObstacleBlockingMovement,
@@ -16,7 +19,8 @@ import {
   isTileOccupiedByEnemy,
   isTileOccupiedByExplorer,
   manhattanDistance,
-  sameCoord
+  sameCoord,
+  traceStraightRangedLine
 } from './map.js';
 import { SeededRng } from './rng.js';
 import type {
@@ -50,6 +54,8 @@ function cloneState(state: GameState): GameState {
     const t = state.tiles[k];
     tiles[k] = {
       ...t,
+      walls: t.walls ? t.walls.slice() : undefined,
+      doors: t.doors ? t.doors.slice() : undefined,
       cliffSides: (t.cliffSides ?? []).slice(),
       monument: t.monument ? { ...t.monument, position: { ...t.monument.position } } : null
     };
@@ -60,6 +66,7 @@ function cloneState(state: GameState): GameState {
     validStartTiles: state.validStartTiles ? state.validStartTiles.map((c) => ({ ...c })) : undefined,
     selectedStartTile: state.selectedStartTile ? { ...state.selectedStartTile } : null,
     scoutTargetCoord: state.scoutTargetCoord ? { ...state.scoutTargetCoord } : null,
+    doorGuardTiles: state.doorGuardTiles ? state.doorGuardTiles.map((c) => ({ ...c })) : undefined,
     marketPosition: { ...state.marketPosition },
     healingSpringPosition: { ...state.healingSpringPosition },
     petDenPosition: { ...state.petDenPosition },
@@ -83,6 +90,7 @@ function cloneState(state: GameState): GameState {
       position: { ...m.position },
       noiseTarget: m.noiseTarget ? { ...m.noiseTarget } : null,
       telegraphedTarget: m.telegraphedTarget ? { ...m.telegraphedTarget } : null,
+      telegraphedLine: m.telegraphedLine ? m.telegraphedLine.map((c) => ({ ...c })) : undefined,
       lastMovePath: m.lastMovePath ? m.lastMovePath.map((c) => ({ ...c })) : undefined,
       attackedByThisRound: (m.attackedByThisRound ?? []).slice()
     })),
@@ -93,6 +101,7 @@ function cloneState(state: GameState): GameState {
       lastKnownPosition: state.beast.lastKnownPosition ? { ...state.beast.lastKnownPosition } : null,
       defeatedAtPosition: state.beast.defeatedAtPosition ? { ...state.beast.defeatedAtPosition } : null,
       telegraphedTarget: state.beast.telegraphedTarget ? { ...state.beast.telegraphedTarget } : null,
+      telegraphedLine: state.beast.telegraphedLine ? state.beast.telegraphedLine.map((c) => ({ ...c })) : [],
       telegraphedPhaseCoords: (state.beast.telegraphedPhaseCoords ?? []).map((c) => ({ ...c })),
       attackedByThisRound: (state.beast.attackedByThisRound ?? []).slice()
     },
@@ -901,6 +910,7 @@ export function createGame(options: {
     tiles,
     campPosition,
     validStartTiles,
+    doorGuardTiles,
     marketPosition,
     healingSpringPosition,
     petDenPosition,
@@ -997,6 +1007,7 @@ export function createGame(options: {
     validStartTiles: validStartTiles ? validStartTiles.map((c) => ({ ...c })) : [{ ...campPosition }],
     selectedStartTile: { ...campPosition },
     scoutTargetCoord: null,
+    doorGuardTiles: doorGuardTiles ? doorGuardTiles.map((c) => ({ ...c })) : [],
     marketPosition,
     healingSpringPosition,
     petDenPosition,
@@ -1147,31 +1158,49 @@ export function createGame(options: {
 
   state.marketStock = rollMarketStock(state, content);
 
-  // Phase 3D: Chapter small monsters (Ch 1: 0, Ch 2: 1, Ch 3: 2, Ch 4: 2, Ch 5: 3) — 3 HP, Speed 1, Range 1, Hits 1, 0 Arc drop!
+  // Phase 3D & 3F: Chapter small monsters (Ch 1: 0, Ch 2: 1, Ch 3: 2, Ch 4: 2, Ch 5: 3) — prefer guarding doorways!
   if (chapterMode && chapterNum !== undefined) {
     const csm = content.bosses.chapterSmallMonsters;
     const targetCount = csm.countsByChapter[String(chapterNum)] ?? 0;
     if (targetCount > 0) {
       const startKeys = new Set((state.validStartTiles ?? [campPosition]).map(coordKey));
-      const candidates = Object.values(state.tiles).filter(
+      const isValidMobSpawn = (t: TileState | undefined): t is TileState =>
+        Boolean(
+          t &&
+            !t.isCamp &&
+            !t.isBeastLair &&
+            !startKeys.has(t.key) &&
+            !isStructureTile(t) &&
+            t.biome !== 'camp' &&
+            !isObstacleBlockingMovement(t, content) &&
+            !state.monsters.some((m) => sameCoord(m.position, t))
+        );
+
+      const prioritized: TileState[] = [];
+      const seenKeys = new Set<string>();
+      for (const dg of state.doorGuardTiles ?? []) {
+        const t = state.tiles[coordKey(dg)];
+        if (isValidMobSpawn(t) && !seenKeys.has(t.key)) {
+          prioritized.push(t);
+          seenKeys.add(t.key);
+        }
+      }
+      const fallbackCandidates = Object.values(state.tiles).filter(
         (t) =>
-          !t.isCamp &&
-          !t.isBeastLair &&
-          !startKeys.has(t.key) &&
-          !isStructureTile(t) &&
-          t.biome !== 'camp' &&
-          !isObstacleBlockingMovement(t, content) &&
+          isValidMobSpawn(t) &&
+          !seenKeys.has(t.key) &&
           manhattanDistance(t, campPosition) >= 2 &&
           manhattanDistance(t, beastLairPosition) >= 1
       );
-      // Prefer mid-board walkable tiles near the center so monsters engage promptly and can block lanes
-      const ranked = withRng(state, (r) => r.shuffle(candidates)).sort((a, b) => {
+      const rankedFallback = withRng(state, (r) => r.shuffle(fallbackCandidates)).sort((a, b) => {
         const da = Math.abs(manhattanDistance(a, campPosition) - Math.ceil(state.height / 2));
         const db = Math.abs(manhattanDistance(b, campPosition) - Math.ceil(state.height / 2));
         return da - db;
       });
-      for (let i = 0; i < Math.min(targetCount, ranked.length); i++) {
-        const tile = ranked[i];
+      const spawnOrder = [...prioritized, ...rankedFallback];
+
+      for (let i = 0; i < Math.min(targetCount, spawnOrder.length); i++) {
+        const tile = spawnOrder[i];
         const bId = tile.biome as BiomeId;
         const pool = content.lists.monsters.filter((m) => m.biomeId === bId && !m.isAmbusher);
         const fallbackPool = content.lists.monsters.filter((m) => m.biomeId === bId);
@@ -1197,6 +1226,8 @@ export function createGame(options: {
           noiseTarget: null,
           telegraphedTarget: null,
           telegraphedDamage: 0,
+          telegraphedLine: [],
+          telegraphedStoppedByWall: false,
           lastMovePath: [],
           spawnedOnRound: 1,
           attackedByThisRound: []
@@ -2500,8 +2531,22 @@ function isValidEnemyTarget(
   }
 
   const effectiveRange = cardDef.range + upg.rangeBonus;
-  if (manhattanDistance(explorer.position, targetPos) > effectiveRange) {
+  const dist = manhattanDistance(explorer.position, targetPos);
+  if (dist > effectiveRange) {
     return { ok: false, error: `No target in range (max ${effectiveRange}).` };
+  }
+  // Phase 3F (Section 3): Melee attacks reach ONLY across an open edge (walls block melee!)
+  if (dist === 1) {
+    const expTile = state.tiles[coordKey(explorer.position)];
+    const tgtTile = state.tiles[coordKey(targetPos)];
+    if (expTile && tgtTile && hasWallBetweenTiles(expTile, tgtTile)) {
+      return { ok: false, error: 'A stone wall blocks melee attacks across that edge.' };
+    }
+  } else if (dist > 1) {
+    const los = inspectEnemyAttackLine(state, explorer.position, targetPos, effectiveRange, content);
+    if (!los.ok) {
+      return { ok: false, error: 'A stone wall blocks that attack.' };
+    }
   }
   return { ok: true };
 }
@@ -2566,15 +2611,25 @@ export function playCard(
       healTargetExplorer = active;
     }
   } else if (cardDef.targeting === 'all_adjacent_enemies') {
+    const activeTile = next.tiles[coordKey(active.position)];
+    const openAdj = (pos: Coord) => {
+      const d = manhattanDistance(active.position, pos);
+      if (d > cardDef.range) return false;
+      if (d === 1 && activeTile) {
+        const tt = next.tiles[coordKey(pos)];
+        if (tt && hasWallBetweenTiles(activeTile, tt)) return false;
+      }
+      return true;
+    };
     if (
       next.beast.awakened &&
       next.beast.health > 0 &&
-      manhattanDistance(active.position, next.beast.position) <= cardDef.range
+      openAdj(next.beast.position)
     ) {
       aoeEnemyTargets.push({ targetBeast: true });
     }
     for (const m of next.monsters) {
-      if (!m.hidden && manhattanDistance(active.position, m.position) <= cardDef.range) {
+      if (!m.hidden && openAdj(m.position)) {
         aoeEnemyTargets.push({ monsterId: m.id });
       }
     }
@@ -3113,15 +3168,20 @@ export function getMonsterRangeTiles(
     }
   }
 
-  // 2. All tiles directly attackable from the monster's current tile (within attackRange)
+  // 2. All tiles directly attackable from the monster's current tile (within attackRange, respecting walls!)
   for (const tile of Object.values(state.tiles)) {
     const d = manhattanDistance(monster.position, tile);
-    if (d >= 1 && d <= attackRange && !isObstacleBlockingMovement(tile, content)) {
+    if (
+      d >= 1 &&
+      d <= attackRange &&
+      !isObstacleBlockingMovement(tile, content) &&
+      inspectEnemyAttackLine(state, monster.position, tile, attackRange, content).ok
+    ) {
       directMap.set(tile.key, { x: tile.x, y: tile.y });
     }
   }
 
-  // 3. All tiles attackable after moving up to Speed (threat envelope)
+  // 3. All tiles attackable after moving up to Speed (threat envelope, respecting walls!)
   for (const k of movePositions.keys()) {
     const posTile = state.tiles[k];
     if (!posTile) continue;
@@ -3132,7 +3192,8 @@ export function getMonsterRangeTiles(
         d <= attackRange &&
         tile.key !== originKey &&
         !directMap.has(tile.key) &&
-        !isObstacleBlockingMovement(tile, content)
+        !isObstacleBlockingMovement(tile, content) &&
+        inspectEnemyAttackLine(state, posTile, tile, attackRange, content).ok
       ) {
         extendedMap.set(tile.key, { x: tile.x, y: tile.y });
       }
@@ -3583,17 +3644,46 @@ function stepEntityToward(
   content: ContentBundle,
   forbidTile: (c: Coord) => boolean
 ): Coord | null {
-  if (manhattanDistance(from, goal) <= 1) return null;
+  const fromTile = state.tiles[coordKey(from)];
+  const goalTile = state.tiles[coordKey(goal)];
+  // Already adjacent across an OPEN edge (not separated by a wall!)
+  if (
+    fromTile &&
+    goalTile &&
+    manhattanDistance(from, goal) <= 1 &&
+    !hasWallBetweenTiles(fromTile, goalTile)
+  ) {
+    return null;
+  }
+
   const visited = new Set<string>([coordKey(from)]);
-  const queue: Array<{ coord: Coord; firstStep: Coord | null }> = [{ coord: from, firstStep: null }];
+  const queue: Array<{ coord: Coord; firstStep: Coord | null; steps: number }> = [
+    { coord: from, firstStep: null, steps: 0 }
+  ];
+  let bestFallbackStep: Coord | null = null;
+  let bestFallbackDist = manhattanDistance(from, goal);
 
   while (queue.length > 0) {
     const cur = queue.shift()!;
-    if (cur.firstStep && manhattanDistance(cur.coord, goal) <= 1) {
-      return cur.firstStep;
-    }
     const curTile = state.tiles[coordKey(cur.coord)];
     if (!curTile) continue;
+
+    if (
+      cur.firstStep &&
+      goalTile &&
+      manhattanDistance(cur.coord, goal) <= 1 &&
+      !hasWallBetweenTiles(curTile, goalTile)
+    ) {
+      return cur.firstStep;
+    }
+
+    if (cur.firstStep) {
+      const d = manhattanDistance(cur.coord, goal);
+      if (d < bestFallbackDist) {
+        bestFallbackDist = d;
+        bestFallbackStep = cur.firstStep;
+      }
+    }
 
     const neighbors = getCardinalNeighbors(cur.coord, state.width, state.height).sort(
       (a, b) => manhattanDistance(a, goal) - manhattanDistance(b, goal) || a.x - b.x || a.y - b.y
@@ -3605,10 +3695,10 @@ function stepEntityToward(
       if (!nextTile) continue;
       if (!canStepBetweenTiles(curTile, nextTile, content).ok) continue;
       visited.add(nk);
-      queue.push({ coord: n, firstStep: cur.firstStep ?? n });
+      queue.push({ coord: n, firstStep: cur.firstStep ?? n, steps: cur.steps + 1 });
     }
   }
-  return null;
+  return bestFallbackStep;
 }
 
 /** Finds all tiles a monster can stand on within `maxSteps` legal cardinal steps (for targeting & intent preview). */
@@ -3872,7 +3962,7 @@ function pickNearestCombatTarget(
 function runChapterMonstersTurnInternal(state: GameState, content: ContentBundle, events: GameEvent[]): void {
   if (state.status !== 'active') return;
 
-  // 1. Resolve any pending 1-round-ahead monster telegraphs from the previous round (hit or miss!)
+  // 1. Resolve any pending 1-round-ahead monster telegraphs from the previous round (respecting stone walls!)
   for (const monster of state.monsters) {
     if (monster.hidden || !monster.telegraphedTarget) continue;
     const targetCoord = { ...monster.telegraphedTarget };
@@ -3880,14 +3970,19 @@ function runChapterMonstersTurnInternal(state: GameState, content: ContentBundle
     const mRange = monster.attackRange ?? 1;
     monster.telegraphedTarget = null;
     monster.telegraphedDamage = 0;
+    monster.telegraphedLine = [];
+    monster.telegraphedStoppedByWall = false;
 
-    // Check if pet or living explorer is still on targetCoord or within Range 1
+    const canHitPos = (pos: Coord) =>
+      inspectEnemyAttackLine(state, monster.position, pos, mRange, content).ok;
+
     const livingExp = getLivingExplorers(state).filter(
-      (e) => sameCoord(e.position, targetCoord) || manhattanDistance(e.position, monster.position) <= mRange
+      (e) => canHitPos(e.position) && (sameCoord(e.position, targetCoord) || manhattanDistance(e.position, monster.position) <= mRange)
     );
     const petHit =
       state.pet &&
       !state.pet.knockedOut &&
+      canHitPos(state.pet.position) &&
       (sameCoord(state.pet.position, targetCoord) ||
         (livingExp.length === 0 && manhattanDistance(state.pet.position, monster.position) <= mRange));
 
@@ -3981,9 +4076,10 @@ function runChapterMonstersTurnInternal(state: GameState, content: ContentBundle
       return false;
     };
 
-    if (manhattanDistance(monster.position, nearest.position) > mRange && mSpeed > 0) {
+    const alreadyInOpenReach = inspectEnemyAttackLine(state, monster.position, nearest.position, mRange, content).ok;
+    if (!alreadyInOpenReach && mSpeed > 0) {
       for (let s = 0; s < mSpeed; s++) {
-        if (manhattanDistance(monster.position, nearest.position) <= mRange) break;
+        if (inspectEnemyAttackLine(state, monster.position, nearest.position, mRange, content).ok) break;
         const stepTo = stepEntityToward(state, monster.position, nearest.position, content, forbid);
         if (!stepTo) break;
         monster.position = { ...stepTo };
@@ -3998,14 +4094,17 @@ function runChapterMonstersTurnInternal(state: GameState, content: ContentBundle
       }
     }
 
-    // Telegraph 1 round ahead on any target within Range 1 after moving
+    // Telegraph 1 round ahead on any target within Range 1 across an OPEN edge (walls block melee!)
     const inReach = getLivingCombatTargets(state).filter(
-      (t) => manhattanDistance(monster.position, t.position) <= mRange
+      (t) => inspectEnemyAttackLine(state, monster.position, t.position, mRange, content).ok
     );
     const atkTarget = pickNearestCombatTarget(monster.position, inReach, true);
     if (atkTarget) {
+      const atkLine = inspectEnemyAttackLine(state, monster.position, atkTarget.position, mRange, content);
       monster.telegraphedTarget = { ...atkTarget.position };
       monster.telegraphedDamage = monster.attack;
+      monster.telegraphedLine = atkLine.lineCoords;
+      monster.telegraphedStoppedByWall = false;
       emitEvent(
         state,
         events,
@@ -4017,6 +4116,7 @@ function runChapterMonstersTurnInternal(state: GameState, content: ContentBundle
             monsterId: monster.id,
             monsterName: monster.name,
             coord: { ...atkTarget.position },
+            line: atkLine.lineCoords,
             damage: monster.attack
           }
         }
@@ -4183,25 +4283,33 @@ function resolvePendingBeastTelegraphs(
     });
   }
 
-  // Resolve telegraphed Beast strike: target takes damage unless it moved out of range; pet draws hit if targeted!
+  // Resolve telegraphed Beast strike: target takes damage unless moved out of range OR behind a wall!
   if (state.beast.telegraphedTarget) {
     const targetCoord = { ...state.beast.telegraphedTarget };
     const dmgAmt = state.beast.telegraphedDamage;
     const targetKind = state.beast.telegraphedTargetKind ?? 'explorer';
+    const wasStoppedByWall = Boolean(state.beast.telegraphedStoppedByWall);
     state.beast.telegraphedTarget = null;
     state.beast.telegraphedTargetKind = null;
     state.beast.telegraphedDamage = 0;
+    state.beast.telegraphedLine = [];
+    state.beast.telegraphedStoppedByWall = false;
 
     const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
     const bossRange = state.beast.attackRange ?? bossDef?.attackRange ?? 1;
+    const bossCanSee = (pos: Coord) =>
+      !wasStoppedByWall && inspectEnemyAttackLine(state, state.beast.position, pos, bossRange, content).ok;
 
-    // Phase 3D Addition (Pet as a Target): If pet was targeted (or sits on the telegraphed tile adjacent to boss), pet absorbs the hit!
+    // Phase 3D Addition (Pet as a Target): If pet was targeted (or sits on the telegraphed tile with open LOS), pet absorbs the hit!
     const petInTarget =
       state.pet &&
       !state.pet.knockedOut &&
+      bossCanSee(state.pet.position) &&
       (sameCoord(state.pet.position, targetCoord) ||
         (targetKind === 'pet' && manhattanDistance(state.pet.position, state.beast.position) <= bossRange));
-    const explorerOnExactTile = getLivingExplorers(state).some((e) => sameCoord(e.position, targetCoord));
+    const explorerOnExactTile = getLivingExplorers(state).some(
+      (e) => sameCoord(e.position, targetCoord) && bossCanSee(e.position)
+    );
 
     if (petInTarget && state.pet && (targetKind === 'pet' || !explorerOnExactTile)) {
       damagePet(state, dmgAmt, state.beast.name, events);
@@ -4244,7 +4352,7 @@ function resolvePendingBeastTelegraphs(
 
     const victims = getLivingExplorers(state).filter((e) =>
       state.chapterMode
-        ? sameCoord(e.position, targetCoord) || manhattanDistance(e.position, state.beast.position) <= bossRange
+        ? bossCanSee(e.position) && (sameCoord(e.position, targetCoord) || manhattanDistance(e.position, state.beast.position) <= bossRange)
         : sameCoord(e.position, targetCoord)
     );
     if (victims.length === 0) {
@@ -4391,9 +4499,19 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
   state.beast.slowedNextTurn = 0;
   state.beast.lastMovePath = [{ ...state.beast.position }];
 
-  if (!justReappeared && manhattanDistance(state.beast.position, nearest.position) > 1 && beastSteps > 0) {
+  const bossAlreadyAdjOpen = (() => {
+    const bt = state.tiles[coordKey(state.beast.position)];
+    const nt = state.tiles[coordKey(nearest.position)];
+    return Boolean(bt && nt && manhattanDistance(state.beast.position, nearest.position) <= 1 && !hasWallBetweenTiles(bt, nt));
+  })();
+
+  if (!justReappeared && !bossAlreadyAdjOpen && beastSteps > 0) {
     for (let step = 0; step < beastSteps; step++) {
-      if (manhattanDistance(state.beast.position, nearest.position) <= 1) break;
+      const curBt = state.tiles[coordKey(state.beast.position)];
+      const curNt = state.tiles[coordKey(nearest.position)];
+      if (curBt && curNt && manhattanDistance(state.beast.position, nearest.position) <= 1 && !hasWallBetweenTiles(curBt, curNt)) {
+        break;
+      }
       const stepTo = stepEntityToward(state, state.beast.position, nearest.position, content, (c) =>
         state.monsters.some((m) => !m.hidden && sameCoord(m.position, c)) ||
         isTileOccupiedByExplorer(state, c) ||
@@ -4401,12 +4519,14 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
       );
       if (stepTo) {
         const prevPos = { ...state.beast.position };
+        const prevTile = state.tiles[coordKey(prevPos)];
+        const nextTile = state.tiles[coordKey(stepTo)];
+        const crossedDoor = Boolean(prevTile && nextTile && hasDoorBetweenTiles(prevTile, nextTile));
         state.beast.position = stepTo;
         state.beast.lastKnownPosition = { ...stepTo };
         state.beast.lastMovePath.push({ ...stepTo });
-        const stepTile = state.tiles[coordKey(stepTo)];
-        if (stepTile && !stepTile.revealed) {
-          stepTile.revealed = true;
+        if (nextTile && !nextTile.revealed) {
+          nextTile.revealed = true;
           state.stats.tilesRevealed += 1;
         }
         if (state.stats.firstBeastMoveRound === null) {
@@ -4426,7 +4546,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
         }
         emitEvent(state, events, 'beast_moved', `${state.beast.name} stalked closer to ${nearest.name}.`, {
           actorId: state.beast.id,
-          data: { from: prevPos, to: { ...stepTo } }
+          data: { from: prevPos, to: { ...stepTo }, crossedDoor }
         });
       }
     }
@@ -4455,9 +4575,9 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     }
   }
 
-  // Phase 3B & 3D (Pet as a Target): Telegraph strike 1 round ahead on the nearest target (explorer or pet!) within bossAttackRange
-  const targetsInRange = getLivingCombatTargets(state).filter(
-    (t) => manhattanDistance(state.beast.position, t.position) <= bossAttackRange
+  // Phase 3B, 3D & 3F: Telegraph strike 1 round ahead on the nearest target within bossAttackRange with clear LOS (no wall blocking!)
+  const targetsInRange = getLivingCombatTargets(state).filter((t) =>
+    inspectEnemyAttackLine(state, state.beast.position, t.position, bossAttackRange, content).ok
   );
   const adjTarget = pickNearestCombatTarget(state.beast.position, targetsInRange, true);
 
@@ -4467,9 +4587,12 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     const enragePerRound = bossDef?.enrageDamagePerRound ?? content.config.beastEnrageDamagePerRound;
     const enrageBonus = isHollowBeast ? Math.max(0, state.round - enrageStart) * enragePerRound : 0;
     const effectiveBeastAttack = state.beast.attack + enrageBonus;
+    const lineCheck = inspectEnemyAttackLine(state, state.beast.position, adjTarget.position, bossAttackRange, content);
     state.beast.telegraphedTarget = { ...adjTarget.position };
     state.beast.telegraphedTargetKind = adjTarget.kind;
     state.beast.telegraphedDamage = effectiveBeastAttack;
+    state.beast.telegraphedLine = lineCheck.lineCoords;
+    state.beast.telegraphedStoppedByWall = false;
     emitEvent(
       state,
       events,
@@ -4479,6 +4602,7 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
         actorId: state.beast.id,
         data: {
           coord: { ...adjTarget.position },
+          line: lineCheck.lineCoords,
           damage: effectiveBeastAttack,
           targetExplorerId: adjTarget.kind === 'explorer' ? adjTarget.id : undefined,
           targetPet: adjTarget.kind === 'pet'

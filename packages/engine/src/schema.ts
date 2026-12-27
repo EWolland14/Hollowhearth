@@ -123,6 +123,7 @@ export interface RawContentInput {
   hints?: unknown;
   bossBook?: unknown;
   bosses?: unknown;
+  houseTemplates?: unknown;
 }
 
 export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
@@ -1085,6 +1086,64 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
         pages: []
       };
 
+  // 23. Validate maps/house_templates.json (Phase 3F: edge-based walls, rooms, and doors per chapter)
+  const validDirs = new Set(['n', 's', 'e', 'w']);
+  const parseEdges = (arr: unknown, ctx: string): import('./types.js').WallEdgeDef[] => {
+    if (!Array.isArray(arr)) return [];
+    return arr.map((e, i) => {
+      if (!isRecord(e)) throw new Error(`${ctx}[${i}]: must be an object`);
+      const dir = assertNonEmptyString(e, 'dir', `${ctx}[${i}]`);
+      if (!validDirs.has(dir)) throw new Error(`${ctx}[${i}]: invalid dir "${dir}"`);
+      return {
+        x: assertInt(e, 'x', `${ctx}[${i}]`, 0),
+        y: assertInt(e, 'y', `${ctx}[${i}]`, 0),
+        dir: dir as import('./types.js').EdgeDir
+      };
+    });
+  };
+  const parseCoord = (obj: unknown, ctx: string): import('./types.js').Coord => {
+    if (!isRecord(obj)) throw new Error(`${ctx}: must be a coord object`);
+    return { x: assertInt(obj, 'x', ctx, 0), y: assertInt(obj, 'y', ctx, 0) };
+  };
+  const houseChapters: Record<string, import('./types.js').HouseTemplateDef[]> = {};
+  if (isRecord(raw.houseTemplates) && isRecord(raw.houseTemplates.chapters)) {
+    for (const [chKey, list] of Object.entries(raw.houseTemplates.chapters)) {
+      if (!Array.isArray(list)) continue;
+      houseChapters[chKey] = list.map((tpl, idx) => {
+        const ctx = `maps/house_templates.json.chapters.${chKey}[${idx}]`;
+        if (!isRecord(tpl)) throw new Error(`${ctx}: must be an object`);
+        const structs: import('./types.js').HouseTemplateDef['structures'] = {};
+        if (isRecord(tpl.structures)) {
+          if (tpl.structures.healing_spring) structs.healing_spring = parseCoord(tpl.structures.healing_spring, `${ctx}.structures.healing_spring`);
+          if (tpl.structures.watchtower) structs.watchtower = parseCoord(tpl.structures.watchtower, `${ctx}.structures.watchtower`);
+          if (tpl.structures.pet_den) structs.pet_den = parseCoord(tpl.structures.pet_den, `${ctx}.structures.pet_den`);
+          if (tpl.structures.market) structs.market = parseCoord(tpl.structures.market, `${ctx}.structures.market`);
+        }
+        return {
+          id: assertNonEmptyString(tpl, 'id', ctx),
+          name: assertNonEmptyString(tpl, 'name', ctx),
+          size: assertInt(tpl, 'size', ctx, 4),
+          entrance: parseCoord(tpl.entrance, `${ctx}.entrance`),
+          lair: parseCoord(tpl.lair, `${ctx}.lair`),
+          walls: parseEdges(tpl.walls, `${ctx}.walls`),
+          doors: parseEdges(tpl.doors, `${ctx}.doors`),
+          optionalDoors: parseEdges(tpl.optionalDoors, `${ctx}.optionalDoors`),
+          structures: structs,
+          hazards: Array.isArray(tpl.hazards)
+            ? tpl.hazards.map((h, hi) => {
+                if (!isRecord(h)) throw new Error(`${ctx}.hazards[${hi}] must be an object`);
+                return { x: assertInt(h, 'x', `${ctx}.hazards[${hi}]`, 0), y: assertInt(h, 'y', `${ctx}.hazards[${hi}]`, 0), id: assertNonEmptyString(h, 'id', `${ctx}.hazards[${hi}]`) };
+              })
+            : [],
+          doorGuardTiles: Array.isArray(tpl.doorGuardTiles)
+            ? tpl.doorGuardTiles.map((c, ci) => parseCoord(c, `${ctx}.doorGuardTiles[${ci}]`))
+            : []
+        };
+      });
+    }
+  }
+  const houseTemplates: import('./types.js').HouseTemplatesConfig = { chapters: houseChapters };
+
   return {
     config,
     biomes,
@@ -1110,6 +1169,7 @@ export function validateAndBuildContent(raw: RawContentInput): ContentBundle {
     hints,
     bossBook,
     bosses,
+    houseTemplates,
     lists: {
       biomes: biomeList,
       obstacles: obstacleList,

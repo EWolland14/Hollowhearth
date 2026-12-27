@@ -39,7 +39,8 @@ try {
     modifiers: readJson('modifiers.json'),
     hints: readJson('hints.json'),
     bossBook: readJson('boss_book.json'),
-    bosses: readJson('bosses.json')
+    bosses: readJson('bosses.json'),
+    houseTemplates: readJson('maps/house_templates.json')
   });
   let templateCount = 0;
   for (const list of bundle.mapTemplates.values()) templateCount += list.length;

@@ -35,6 +35,7 @@ import {
   selectRetryHint,
   selectStartTile,
   setScoutTarget,
+  traceStraightRangedLine,
   unequipGearSlot,
   upgradeCardAtMarket,
   useAltar,
@@ -773,6 +774,15 @@ class HollowhearthApp {
       }) => this.boardScene.playEnemyAttackFx(opts),
       showStaggerBannerForTest: (bossName?: string) => {
         this.showStaggerBanner(bossName ?? this.state.beast.name, 12000);
+      },
+      showWallStoppedTelegraphForTest: (targetCoord: Coord, maxRange = 4) => {
+        const tr = traceStraightRangedLine(this.state, this.state.beast.position, targetCoord, maxRange, this.content);
+        this.state.beast.telegraphedTarget = { ...targetCoord };
+        this.state.beast.telegraphedDamage = this.state.beast.attack;
+        this.state.beast.telegraphedLine = tr.lineCoords;
+        this.state.beast.telegraphedStoppedByWall = tr.stoppedByWall;
+        this.syncAll();
+        return tr;
       },
       revealAllTilesForTest: () => {
         for (const t of Object.values(this.state.tiles)) {

@@ -22,6 +22,7 @@ import modifiersJson from '../../../content/modifiers.json' with { type: 'json' 
 import hintsJson from '../../../content/hints.json' with { type: 'json' };
 import bossBookJson from '../../../content/boss_book.json' with { type: 'json' };
 import bossesJson from '../../../content/bosses.json' with { type: 'json' };
+import houseTemplatesJson from '../../../content/maps/house_templates.json' with { type: 'json' };
 import { validateAndBuildContent } from './schema.js';
 import type { ContentBundle } from './types.js';
 
@@ -51,7 +52,8 @@ export function loadContent(): ContentBundle {
       modifiers: modifiersJson,
       hints: hintsJson,
       bossBook: bossBookJson,
-      bosses: bossesJson
+      bosses: bossesJson,
+      houseTemplates: houseTemplatesJson
     });
   }
   return cachedBundle;
