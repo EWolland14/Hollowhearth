@@ -4714,17 +4714,37 @@ export class IsometricBoardScene extends Phaser.Scene {
       drawHighlight(state.emberTideWarningCoord, 0xff6b2b, 0.98, 3.4, 0.28);
     }
 
-    // Stage 4 (Section 2) & Phase 3F (Section 3): Full-line Boss & Monster Telegraphs (showing wall stop if blocked!)
-    if (state.beast.telegraphedTarget || (state.beast.telegraphedLine && state.beast.telegraphedLine.length >= 2)) {
+    // Stage 4 (Section 2), Phase 3F & Phase 3G: Multi-tile shaped Boss Telegraphs (Corridor Beams, Sweeps, Cross Blasts, 3x3 Slams) & wall-stop!
+    const bossZone = state.beast.telegraphedZone ?? [];
+    if (
+      state.beast.telegraphedTarget ||
+      bossZone.length > 0 ||
+      (state.beast.telegraphedLine && state.beast.telegraphedLine.length >= 2)
+    ) {
       const line = state.beast.telegraphedLine ?? [];
       const stoppedByWall = Boolean(state.beast.telegraphedStoppedByWall);
-      const isColdBreath = state.beast.bossId === 'frost_warden';
-      const lineColor = isColdBreath && stoppedByWall ? 0x56ccf2 : 0xff3b2f;
+      const isColdBreath =
+        state.beast.bossId === 'frost_warden' &&
+        (stoppedByWall || state.beast.telegraphedPatternName === 'COLD BREATH');
+      const lineColor = isColdBreath ? 0x56ccf2 : 0xff3b2f;
 
-      if (line.length >= 2) {
-        for (let i = 1; i < line.length; i++) {
-          const isEnd = i === line.length - 1;
-          drawHighlight(line[i], lineColor, isEnd ? 1.0 : 0.78, isEnd ? 3.8 : 2.2, isEnd ? 0.38 : 0.18);
+      // Paint EVERY tile in the shaped multi-tile danger zone first so sweeps/crosses/3x3 slams read immediately!
+      if (bossZone.length > 0) {
+        for (const zc of bossZone) {
+          const isPrimary =
+            state.beast.telegraphedTarget &&
+            zc.x === state.beast.telegraphedTarget.x &&
+            zc.y === state.beast.telegraphedTarget.y;
+          drawHighlight(zc, lineColor, isPrimary ? 1.0 : 0.88, isPrimary ? 3.8 : 2.8, isPrimary ? 0.40 : 0.28);
+        }
+      }
+
+      if (line.length >= 2 && (stoppedByWall || bossZone.length <= 1 || state.beast.lastAttackPattern === 'line')) {
+        if (bossZone.length === 0) {
+          for (let i = 1; i < line.length; i++) {
+            const isEnd = i === line.length - 1;
+            drawHighlight(line[i], lineColor, isEnd ? 1.0 : 0.78, isEnd ? 3.8 : 2.2, isEnd ? 0.38 : 0.18);
+          }
         }
         const pts = line.map((c) => {
           const t = state.tiles[coordKey(c)];
@@ -4771,7 +4791,7 @@ export class IsometricBoardScene extends Phaser.Scene {
           this.highlightGfx.lineTo(tip.x - 10, tip.y - 2);
           this.highlightGfx.strokePath();
         }
-      } else if (state.beast.telegraphedTarget) {
+      } else if (bossZone.length === 0 && state.beast.telegraphedTarget) {
         drawHighlight(state.beast.telegraphedTarget, lineColor, 1.0, 3.8, 0.44);
       }
     }
@@ -5027,9 +5047,11 @@ export class IsometricBoardScene extends Phaser.Scene {
     } else if (state.beast.telegraphedTarget && state.beast.telegraphedDamage > 0) {
       const tt = state.tiles[coordKey(state.beast.telegraphedTarget)];
       const iso = this.project(state.beast.telegraphedTarget.x, state.beast.telegraphedTarget.y, tt?.height ?? 0);
-      addLabel(iso.x, iso.y - 10, `${state.beast.name.toUpperCase()} -${state.beast.telegraphedDamage} DMG`, {
-        color: '#ffffff',
-        plateBg: 'rgba(168, 20, 18, 0.90)'
+      const patTitle = state.beast.telegraphedPatternName ?? state.beast.name.toUpperCase();
+      const isIce = state.beast.bossId === 'frost_warden' && patTitle === 'COLD BREATH';
+      addLabel(iso.x, iso.y - 12, `${patTitle} · -${state.beast.telegraphedDamage} DMG`, {
+        color: isIce ? '#e4f8ff' : '#ffffff',
+        plateBg: isIce ? 'rgba(18, 56, 86, 0.92)' : 'rgba(168, 20, 18, 0.92)'
       });
     }
 
@@ -5115,7 +5137,7 @@ export class IsometricBoardScene extends Phaser.Scene {
       const barW = 62;
       const barH = 5;
       const bx = iso.x - barW / 2;
-      const by = iso.y - 78;
+      const by = iso.y - 80;
       const pct = Math.max(0, Math.min(1, state.beast.health / Math.max(1, state.beast.maxHealth)));
       this.tokenGfx.fillStyle(0x160a0d, 0.92);
       this.tokenGfx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
@@ -5123,6 +5145,31 @@ export class IsometricBoardScene extends Phaser.Scene {
       this.tokenGfx.fillRect(bx, by, Math.round(barW * pct), barH);
       this.tokenGfx.lineStyle(1, 0xe6b95c, 0.85);
       this.tokenGfx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
+
+      // Phase 3G: Thin amber Stagger Gauge right beneath the Boss HP bar + Fury ember pips!
+      if (state.chapterMode && (state.beast.staggerThreshold ?? 0) > 0) {
+        const sThresh = Math.max(1, state.beast.staggerThreshold ?? 6);
+        const sProg = Math.max(0, Math.min(sThresh, state.beast.staggerProgress ?? 0));
+        const sPct = sProg / sThresh;
+        const sy = by + barH + 3;
+        const sBarH = 3.5;
+        this.tokenGfx.fillStyle(0x120f08, 0.9);
+        this.tokenGfx.fillRect(bx - 1, sy - 0.5, barW + 2, sBarH + 1);
+        this.tokenGfx.fillStyle(state.beast.staggered ? 0xffe885 : 0xe8a838, 1);
+        this.tokenGfx.fillRect(bx, sy, Math.round(barW * (state.beast.staggered ? 1 : sPct)), sBarH);
+        this.tokenGfx.lineStyle(0.8, 0x8f7342, 0.8);
+        this.tokenGfx.strokeRect(bx - 1, sy - 0.5, barW + 2, sBarH + 1);
+
+        const fury = state.beast.furyStacks ?? 0;
+        for (let fi = 0; fi < fury; fi++) {
+          const fx = bx + barW + 6 + fi * 6;
+          const fy = by + 3;
+          this.tokenGfx.fillStyle(0xff6b2b, 1);
+          this.tokenGfx.fillCircle(fx, fy, 2.6);
+          this.tokenGfx.lineStyle(0.8, 0xffe5b8, 0.9);
+          this.tokenGfx.strokeCircle(fx, fy, 2.6);
+        }
+      }
     }
 
     // Companion Pet
@@ -5278,10 +5325,14 @@ export class IsometricBoardScene extends Phaser.Scene {
       const roarRng = this.state.beast.roarRange ?? bossDef?.roarRange;
       const rangeStr = roarRng ? `${rng} (Roar ${roarRng})` : `${rng}`;
       const mechanicLine = this.state.beast.mechanicSummary ?? bossDef?.mechanicSummary ?? 'Guards its lair.';
+      const staggerLine = this.state.chapterMode
+        ? `Stagger ${this.state.beast.staggerProgress ?? 0}/${this.state.beast.staggerThreshold ?? 6}${(this.state.beast.furyStacks ?? 0) > 0 ? ` | Fury ${this.state.beast.furyStacks}/2 (+${this.state.beast.furyStacks} dmg${(this.state.beast.furyStacks ?? 0) >= 2 ? ', +1 spd' : ''})` : ''}`
+        : null;
       return {
         title: this.state.beast.name,
         lines: [
           `HP ${this.state.beast.health}/${this.state.beast.maxHealth} | Speed ${spd} | Range ${rangeStr} | Hits ${this.state.beast.attack}`,
+          ...(staggerLine ? [staggerLine] : []),
           mechanicLine
         ],
         clientX,
@@ -5307,11 +5358,12 @@ export class IsometricBoardScene extends Phaser.Scene {
     const exp = this.state.explorers.find((e) => e.position.x === tile.x && e.position.y === tile.y);
     if (exp) {
       const lines = [`HP ${exp.health}/${exp.maxHealth} | Speed ${exp.speedRemaining} | Arcs ${exp.arcs}`];
-      if (
-        this.state.beast.telegraphedTarget &&
-        this.state.beast.telegraphedTarget.x === tile.x &&
-        this.state.beast.telegraphedTarget.y === tile.y
-      ) {
+      const inDangerZone =
+        (this.state.beast.telegraphedZone ?? []).some((zc) => zc.x === tile.x && zc.y === tile.y) ||
+        (this.state.beast.telegraphedTarget &&
+          this.state.beast.telegraphedTarget.x === tile.x &&
+          this.state.beast.telegraphedTarget.y === tile.y);
+      if (inDangerZone) {
         lines.push(`${this.state.beast.name} telegraph: ${this.state.beast.telegraphedDamage} damage`);
       }
       for (const tm of this.state.monsters) {

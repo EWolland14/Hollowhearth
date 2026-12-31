@@ -102,6 +102,7 @@ function cloneState(state: GameState): GameState {
       defeatedAtPosition: state.beast.defeatedAtPosition ? { ...state.beast.defeatedAtPosition } : null,
       telegraphedTarget: state.beast.telegraphedTarget ? { ...state.beast.telegraphedTarget } : null,
       telegraphedLine: state.beast.telegraphedLine ? state.beast.telegraphedLine.map((c) => ({ ...c })) : [],
+      telegraphedZone: state.beast.telegraphedZone ? state.beast.telegraphedZone.map((c) => ({ ...c })) : [],
       telegraphedPhaseCoords: (state.beast.telegraphedPhaseCoords ?? []).map((c) => ({ ...c })),
       attackedByThisRound: (state.beast.attackedByThisRound ?? []).slice()
     },
@@ -385,9 +386,10 @@ function isObjectiveOpen(state: GameState, id: ObjectiveId): boolean {
 
 /** Assigns one open round objective with seeded RNG, never repeating two rounds in a row. */
 function assignRoundObjective(state: GameState, content: ContentBundle, events: GameEvent[]): void {
-  // Exclude multiplayer-only objectives (e.g. revive_explorer) permanently in single player
+  // Exclude multiplayer-only objectives (e.g. revive_explorer) permanently in single player.
+  // In Chapter Mode, also exclude passive "survive_round" freebie so players earn bonus Arcs through active combat.
   const modeAllowed = content.lists.objectives.filter(
-    (o) => !(state.isSinglePlayer && o.multiplayerOnly)
+    (o) => !(state.isSinglePlayer && o.multiplayerOnly) && !(state.chapterMode && o.id === 'survive_round')
   );
   if (modeAllowed.length === 0) return;
 
@@ -556,24 +558,51 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
   const explorer = getActiveExplorer(state);
   if (!explorer || explorer.knockedOut) return;
 
-  // 1. Gain start-of-turn Arcs (+1 base, +Lucky Coin relic, +Vent tile, +1 per adjacent owned Monument; max 10)
-  let turnArcs = content.config.arcsPerTurn + getRelicPassiveBonus(explorer, 'turn_start_arcs', content);
+  // 1. Start-of-turn Arcs
+  // In Chapter Mode: tight per-turn energy budget! Refresh to 3 Arcs (+1 max carry-over if you saved Arcs, capped at 4 at turn start).
+  // In Legacy Mode: +1 Arc per turn up to maxArcs (10).
   const currentTile = state.tiles[coordKey(explorer.position)];
   const featureDef = currentTile?.feature ? content.features.get(currentTile.feature) : undefined;
-  if (featureDef?.startOfTurnArcs) {
-    turnArcs += featureDef.startOfTurnArcs;
-    emitEvent(state, events, 'terrain_effect', `${explorer.name} gathered +${featureDef.startOfTurnArcs} Arc from ${featureDef.name}.`, {
-      actorId: explorer.id,
-      data: { feature: featureDef.id, arcs: featureDef.startOfTurnArcs }
-    });
-  }
+  let gainedBaseArcs = 0;
+  let turnArcs = 0;
 
-  const gainedBaseArcs = addArcs(state, explorer, turnArcs, content, false);
-  if (turnArcs > 0 && gainedBaseArcs < turnArcs) {
-    emitEvent(state, events, 'arcs_full', 'Arcs full', {
-      actorId: explorer.id,
-      data: { cap: content.config.maxArcs }
-    });
+  if (state.chapterMode) {
+    const isInitialRound1Start = state.round === 1 && state.events.length <= 3;
+    if (isInitialRound1Start) {
+      // Keep starting/carried Arcs available for Room View Prep & Scouting; combat cap enforced on Turn 2+
+      gainedBaseArcs = 0;
+    } else {
+      const carry = Math.min(1, Math.max(0, explorer.arcs));
+      let budget = 3 + carry + getRelicPassiveBonus(explorer, 'turn_start_arcs', content);
+      if (featureDef?.startOfTurnArcs) {
+        budget += featureDef.startOfTurnArcs;
+        emitEvent(state, events, 'terrain_effect', `${explorer.name} gathered +${featureDef.startOfTurnArcs} Arc from ${featureDef.name}.`, {
+          actorId: explorer.id,
+          data: { feature: featureDef.id, arcs: featureDef.startOfTurnArcs }
+        });
+      }
+      const nextArcs = Math.min(4, budget);
+      gainedBaseArcs = Math.max(0, nextArcs - explorer.arcs);
+      explorer.arcs = nextArcs;
+      state.stats.arcsEarnedTotal += gainedBaseArcs;
+    }
+  } else {
+    turnArcs = content.config.arcsPerTurn + getRelicPassiveBonus(explorer, 'turn_start_arcs', content);
+    if (featureDef?.startOfTurnArcs) {
+      turnArcs += featureDef.startOfTurnArcs;
+      emitEvent(state, events, 'terrain_effect', `${explorer.name} gathered +${featureDef.startOfTurnArcs} Arc from ${featureDef.name}.`, {
+        actorId: explorer.id,
+        data: { feature: featureDef.id, arcs: featureDef.startOfTurnArcs }
+      });
+    }
+
+    gainedBaseArcs = addArcs(state, explorer, turnArcs, content, false);
+    if (turnArcs > 0 && gainedBaseArcs < turnArcs) {
+      emitEvent(state, events, 'arcs_full', 'Arcs full', {
+        actorId: explorer.id,
+        data: { cap: content.config.maxArcs }
+      });
+    }
   }
 
   // Adjacent owned Monuments grant +1 Arc each (never to another explorer)
@@ -706,8 +735,9 @@ function startTurnInternal(state: GameState, content: ContentBundle, events: Gam
   explorer.stance = 'standard';
   explorer.movedThisTurn = false;
 
-  // 7. Draw 2 earned cards (hand limit 6; extra cards discarded)
-  drawCardsInternal(state, explorer, content.config.drawPerTurn, content, events);
+  // 7. Draw cards for the turn (Chapter Mode: draw 3 from curated deck; Legacy Mode: draw 2 earned cards)
+  const drawCount = state.chapterMode ? 3 : content.config.drawPerTurn;
+  drawCardsInternal(state, explorer, drawCount, content, events);
 }
 
 function rollMarketStock(state: GameState, content: ContentBundle): MarketStockItem[] {
@@ -923,20 +953,35 @@ export function createGame(options: {
     return `${prefix}_${nextEntityId}`;
   };
 
+  const CHAPTER_STARTER_DECKS: Record<string, string[]> = {
+    aldric: ['shield_bash', 'holy_ward', 'heavy_strike', 'shield', 'speed_tonic', 'rally'],
+    kestrel: ['quick_step', 'hunters_mark', 'bow_shot', 'shield', 'speed_tonic', 'rally'],
+    seraphine: ['twin_strike', 'whirlwind_blades', 'heavy_strike', 'shield', 'speed_tonic', 'rally'],
+    noemie: ['mend', 'natures_grace', 'thornbark_strike', 'shield', 'heal', 'speed_tonic'],
+    dorvan: ['stone_strike', 'iron_stance', 'heavy_strike', 'shield', 'speed_tonic', 'rally'],
+    emmett: ['piercing_shot', 'snare_arrow', 'bow_shot', 'shield', 'speed_tonic', 'rally']
+  };
+
   const carryById = new Map((options.carryOverExplorers ?? []).map((c) => [c.id, c]));
   const explorers: ExplorerState[] = requestedIds.map((id) => {
     const def = content.explorers.get(id);
     if (!def) throw new Error(`Unknown explorer id: "${id}"`);
     const carry = carryById.get(id);
-    const reusableHand: CardInstance[] = def.reusableCardIds.map((cardId) => ({
-      instanceId: makeId('reusable'),
-      cardId
-    }));
     const earnedIds = carry ? carry.earnedCardIds.slice() : [];
-    const carriedDeck: CardInstance[] = earnedIds.map((cardId) => ({
-      instanceId: makeId('earned'),
+    const reusableHand: CardInstance[] = chapterMode
+      ? []
+      : def.reusableCardIds.map((cardId) => ({
+          instanceId: makeId('reusable'),
+          cardId
+        }));
+    const starterDeckIds = chapterMode
+      ? [...(CHAPTER_STARTER_DECKS[def.id] ?? [...def.reusableCardIds, 'shield', 'speed_tonic', 'rally']), ...earnedIds]
+      : earnedIds;
+    const rawDeck: CardInstance[] = starterDeckIds.map((cardId) => ({
+      instanceId: makeId(def.reusableCardIds.includes(cardId) ? 'sig' : 'earned'),
       cardId
     }));
+    const carriedDeck: CardInstance[] = chapterMode ? rng.shuffle(rawDeck) : rawDeck;
     const maxHp = carry ? carry.maxHealth : def.maxHealth;
     const hp = carry ? Math.max(1, Math.min(maxHp, carry.health)) : def.maxHealth;
     return {
@@ -1036,6 +1081,11 @@ export function createGame(options: {
           mechanicSummary: chapterBossDef.mechanicSummary,
           lastMovePath: [],
           staggered: false,
+          staggerProgress: 0,
+          staggerThreshold: chapterNum === 1 ? 6 : chapterNum === 2 ? 7 : chapterNum === 3 ? 8 : chapterNum === 4 ? 8 : 10,
+          exposedBonusDamage: 0,
+          furyStacks: 0,
+          lastAttackPattern: null,
           awakened: true,
           awakenedOnRound: 1,
           hiddenByShadow: false,
@@ -1049,6 +1099,10 @@ export function createGame(options: {
           telegraphedTarget: null,
           telegraphedTargetKind: null,
           telegraphedDamage: 0,
+          telegraphedLine: [],
+          telegraphedZone: [],
+          telegraphedPatternName: null,
+          telegraphedStoppedByWall: false,
           telegraphedPhaseCoords: [],
           attackedByThisRound: []
         }
@@ -2314,22 +2368,59 @@ function dealDamageToEnemyTarget(
       });
     }
 
+    // Consume Exposed bonus (+1 damage after a Stagger Break!)
+    const exposedBonus = state.chapterMode && (state.beast.exposedBonusDamage ?? 0) > 0
+      ? (state.beast.exposedBonusDamage ?? 0)
+      : 0;
+    if (exposedBonus > 0) {
+      totalDamage += exposedBonus;
+      state.beast.exposedBonusDamage = 0;
+    }
+
     state.beast.health = Math.max(0, state.beast.health - totalDamage);
     emitEvent(state, events, 'beast_damaged', `${attacker.name} dealt ${totalDamage} damage to ${state.beast.name} (${sourceName}).`, {
       actorId: attacker.id,
-      data: { damage: totalDamage, formationBonus, remainingHealth: state.beast.health, coord: { ...state.beast.position } }
+      data: { damage: totalDamage, formationBonus, exposedBonus, remainingHealth: state.beast.health, coord: { ...state.beast.position } }
     });
-    // Phase 3D (Section 3): Any hit dealing >= 3 damage staggers the boss (skips its move next round)!
-    if (
-      state.chapterMode &&
-      state.beast.health > 0 &&
-      totalDamage >= (content.bosses.staggerDamageThreshold ?? 3)
-    ) {
-      state.beast.staggered = true;
-      emitEvent(state, events, 'boss_staggered', `${state.beast.name} staggered.`, {
-        actorId: attacker.id,
-        data: { bossName: state.beast.name, damage: totalDamage, coord: { ...state.beast.position } }
-      });
+    // Phase 3G: Real Stagger Gauge (replaces infinite 3+ dmg stunlock)!
+    // Filling the boss's Stagger Gauge interrupts its active telegraph, skips its move next round,
+    // exposes it (+1 next hit), grants +1 Arc, and raises the next threshold by +2.
+    if (state.chapterMode && state.beast.health > 0 && totalDamage > 0) {
+      const thresh = state.beast.staggerThreshold ?? 6;
+      const nextProg = (state.beast.staggerProgress ?? 0) + totalDamage;
+      if (nextProg >= thresh) {
+        state.beast.staggerProgress = 0;
+        state.beast.staggerThreshold = thresh + 2;
+        state.beast.staggered = true;
+        state.beast.exposedBonusDamage = 1;
+        // Interrupt any active boss telegraph!
+        const interrupted = Boolean(state.beast.telegraphedTarget || (state.beast.telegraphedZone && state.beast.telegraphedZone.length > 0));
+        state.beast.telegraphedTarget = null;
+        state.beast.telegraphedTargetKind = null;
+        state.beast.telegraphedDamage = 0;
+        state.beast.telegraphedLine = [];
+        state.beast.telegraphedZone = [];
+        state.beast.telegraphedPatternName = null;
+        state.beast.telegraphedStoppedByWall = false;
+        // Reward Stagger Break with +1 Arc (capped at 5 in chapter combat)
+        if (attacker.arcs < 5) {
+          attacker.arcs += 1;
+          state.stats.arcsEarnedTotal += 1;
+        }
+        emitEvent(state, events, 'boss_staggered', `${state.beast.name} staggered.`, {
+          actorId: attacker.id,
+          data: {
+            bossName: state.beast.name,
+            damage: totalDamage,
+            interrupted,
+            arcBonus: 1,
+            nextThreshold: state.beast.staggerThreshold,
+            coord: { ...state.beast.position }
+          }
+        });
+      } else {
+        state.beast.staggerProgress = nextProg;
+      }
     }
     if (state.chapterMode && totalDamage > 0) {
       tryCompleteObjective(state, 'defeat_small_monster', attacker, content, events);
@@ -2429,11 +2520,12 @@ function dealDamageToEnemyTarget(
 
 function tryPushEnemyBack(
   state: GameState,
-  attackerPos: Coord,
+  attacker: ExplorerState,
   target: ActionTarget,
   content: ContentBundle,
   events: GameEvent[]
 ): void {
+  const attackerPos = attacker.position;
   const pushFrom = target.targetBeast
     ? state.beast.health > 0
       ? state.beast.position
@@ -2448,7 +2540,28 @@ function tryPushEnemyBack(
   const dest: Coord = { x: pushFrom.x + dx, y: pushFrom.y + dy };
   const fromTile = state.tiles[coordKey(pushFrom)];
   const destTile = state.tiles[coordKey(dest)];
-  if (!fromTile || !destTile) return;
+  if (!fromTile) return;
+
+  // Phase 3G: Wall Slam! Pushing an enemy into a stone wall edge or map dropoff deals +2 bonus damage (+2 Stagger on boss)!
+  const hitWallOrEdge =
+    !destTile ||
+    hasWallBetweenTiles(fromTile, destTile) ||
+    isObstacleBlockingMovement(destTile, content);
+
+  if (hitWallOrEdge) {
+    if (state.chapterMode) {
+      emitEvent(state, events, 'wall_slam', `Wall Slam! +2 bonus damage!`, {
+        actorId: attacker.id,
+        data: { coord: { ...pushFrom }, damage: 2, targetBeast: Boolean(target.targetBeast), monsterId: target.monsterId }
+      });
+      if (target.targetBeast && state.beast.health > 0) {
+        state.beast.staggerProgress = (state.beast.staggerProgress ?? 0) + 2;
+      }
+      dealDamageToEnemyTarget(state, attacker, target, 2, 'Wall Slam', content, events, false);
+    }
+    return;
+  }
+
   if (isTileOccupiedByEnemy(state, dest) || isTileOccupiedByExplorer(state, dest)) return;
   if (!canStepBetweenTiles(fromTile, destTile, content).ok) return;
 
@@ -2663,7 +2776,8 @@ export function playCard(
   }
 
   active.arcs -= cardDef.arcCost;
-  if (!cardDef.reusable) {
+  // Phase 3G: In Chapter Mode, every played card enters Discard (no infinite card spamming in one turn!).
+  if (next.chapterMode || !cardDef.reusable) {
     active.hand.splice(handIdx, 1);
     active.discard.push(cardInst);
   }
@@ -2708,8 +2822,10 @@ export function playCard(
       dealDamageToEnemyTarget(next, active, target, perHitDamage, cardDef.name, content, events, h === 0);
     }
 
-    if (eff.knockback && next.status === 'active') {
-      tryPushEnemyBack(next, active.position, target, content, events);
+    const appliesChapterPush =
+      next.chapterMode && (cardDef.id === 'shield_bash' || cardDef.id === 'heavy_strike');
+    if ((eff.knockback || appliesChapterPush) && next.status === 'active') {
+      tryPushEnemyBack(next, active, target, content, events);
     }
   }
 
@@ -4259,59 +4375,272 @@ export function runBeastTurn(state: GameState, content: ContentBundle = loadCont
   return { ok: true, state: next, events };
 }
 
+/**
+ * Phase 3G: Computes a wall-respecting multi-tile shaped telegraph pattern for each chapter boss
+ * so bosses threaten corridors, sweeps, crosses, and 3x3 slams instead of 1 easily dodged square!
+ */
+function computeChapterBossTelegraph(
+  state: GameState,
+  bossPos: Coord,
+  targetPos: Coord,
+  baseDamage: number,
+  content: ContentBundle
+): {
+  zone: Coord[];
+  line: Coord[];
+  patternName: string;
+  patternKind: 'area' | 'line';
+  damage: number;
+  stoppedByWall: boolean;
+} | null {
+  const ch = state.chapter ?? 5;
+  const dist = manhattanDistance(bossPos, targetPos);
+  const aligned = bossPos.x === targetPos.x || bossPos.y === targetPos.y;
+  const furyBonus = state.beast.furyStacks ?? 0;
+  const effectiveDamage = baseDamage + furyBonus;
+  const lastPat = state.beast.lastAttackPattern ?? null;
+
+  const dedup = (coords: Coord[]): Coord[] => {
+    const seen = new Set<string>();
+    const out: Coord[] = [];
+    for (const c of coords) {
+      if (c.x < 0 || c.y < 0 || c.x >= state.width || c.y >= state.height) continue;
+      const k = coordKey(c);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ x: c.x, y: c.y });
+    }
+    return out;
+  };
+
+  const buildLinePattern = (name: string, maxRange: number, dmg: number) => {
+    if (!aligned || dist === 0 || dist > maxRange) return null;
+    const dx = Math.sign(targetPos.x - bossPos.x);
+    const dy = Math.sign(targetPos.y - bossPos.y);
+    const farTarget: Coord = {
+      x: Math.max(0, Math.min(state.width - 1, bossPos.x + dx * maxRange)),
+      y: Math.max(0, Math.min(state.height - 1, bossPos.y + dy * maxRange))
+    };
+    const tr = traceStraightRangedLine(state, bossPos, farTarget, maxRange, content);
+    const zone = tr.lineCoords.slice(1); // all tiles in front of boss up to wall/maxRange
+    if (zone.length === 0) return null;
+    const reachesExplorer = zone.some((c) => sameCoord(c, targetPos));
+    if (!reachesExplorer) return null;
+    return {
+      zone: dedup(zone),
+      line: tr.lineCoords,
+      patternName: name,
+      patternKind: 'line' as const,
+      damage: dmg,
+      stoppedByWall: false
+    };
+  };
+
+  const buildCrossPattern = (name: string, maxRange: number, dmg: number) => {
+    if (dist > maxRange) return null;
+    const los = inspectEnemyAttackLine(state, bossPos, targetPos, maxRange, content);
+    if (!los.ok) return null;
+    const centerTile = state.tiles[coordKey(targetPos)];
+    const zone: Coord[] = [{ ...targetPos }];
+    for (const nb of getCardinalNeighbors(targetPos, state.width, state.height)) {
+      if (sameCoord(nb, bossPos)) continue;
+      const nt = state.tiles[coordKey(nb)];
+      if (centerTile && nt && !hasWallBetweenTiles(centerTile, nt)) {
+        zone.push(nb);
+      }
+    }
+    return {
+      zone: dedup(zone),
+      line: los.lineCoords,
+      patternName: name,
+      patternKind: 'area' as const,
+      damage: dmg,
+      stoppedByWall: false
+    };
+  };
+
+  const buildFrontalSweep = (name: string, dmg: number) => {
+    if (dist > 2) return null;
+    const adx = targetPos.x - bossPos.x;
+    const ady = targetPos.y - bossPos.y;
+    const dx = Math.abs(adx) >= Math.abs(ady) ? Math.sign(adx) : 0;
+    const dy = dx === 0 ? Math.sign(ady) : 0;
+    if (dx === 0 && dy === 0) return null;
+    const front: Coord = { x: bossPos.x + dx, y: bossPos.y + dy };
+    const bossTile = state.tiles[coordKey(bossPos)];
+    const frontTile = state.tiles[coordKey(front)];
+    if (!bossTile || !frontTile || hasWallBetweenTiles(bossTile, frontTile)) return null;
+    const zone: Coord[] = [front];
+    // Flanking tiles beside front tile (not across walls)
+    const px = dy;
+    const py = dx;
+    for (const s of [-1, 1]) {
+      const flank: Coord = { x: front.x + px * s, y: front.y + py * s };
+      const ft = state.tiles[coordKey(flank)];
+      if (ft && !hasWallBetweenTiles(frontTile, ft)) {
+        zone.push(flank);
+      }
+    }
+    // Also add 2nd tile forward if open (deep T-sweep when target is 2 tiles away)
+    const deep: Coord = { x: front.x + dx, y: front.y + dy };
+    const dt = state.tiles[coordKey(deep)];
+    if (dt && !hasWallBetweenTiles(frontTile, dt)) {
+      zone.push(deep);
+    }
+    if (!zone.some((c) => sameCoord(c, targetPos))) return null;
+    return {
+      zone: dedup(zone),
+      line: [bossPos, front],
+      patternName: name,
+      patternKind: 'area' as const,
+      damage: dmg,
+      stoppedByWall: false
+    };
+  };
+
+  const build3x3Slam = (name: string, dmg: number) => {
+    const cheb = Math.max(Math.abs(targetPos.x - bossPos.x), Math.abs(targetPos.y - bossPos.y));
+    if (cheb > 1) return null;
+    const bossTile = state.tiles[coordKey(bossPos)];
+    if (!bossTile) return null;
+    const zone: Coord[] = [];
+    // Cardinal neighbors open from boss
+    const openCardinals = new Set<string>();
+    for (const nb of getCardinalNeighbors(bossPos, state.width, state.height)) {
+      const nt = state.tiles[coordKey(nb)];
+      if (nt && !hasWallBetweenTiles(bossTile, nt)) {
+        zone.push(nb);
+        openCardinals.add(coordKey(nb));
+      }
+    }
+    // Diagonal neighbors reachable around an open cardinal corner without crossing walls
+    for (const ddx of [-1, 1]) {
+      for (const ddy of [-1, 1]) {
+        const diag: Coord = { x: bossPos.x + ddx, y: bossPos.y + ddy };
+        const diagT = state.tiles[coordKey(diag)];
+        if (!diagT) continue;
+        const c1 = state.tiles[coordKey({ x: bossPos.x + ddx, y: bossPos.y })];
+        const c2 = state.tiles[coordKey({ x: bossPos.x, y: bossPos.y + ddy })];
+        const openViaC1 = c1 && openCardinals.has(c1.key) && !hasWallBetweenTiles(c1, diagT);
+        const openViaC2 = c2 && openCardinals.has(c2.key) && !hasWallBetweenTiles(c2, diagT);
+        if (openViaC1 || openViaC2) {
+          zone.push(diag);
+        }
+      }
+    }
+    if (!zone.some((c) => sameCoord(c, targetPos))) return null;
+    return {
+      zone: dedup(zone),
+      line: [bossPos, targetPos],
+      patternName: name,
+      patternKind: 'area' as const,
+      damage: dmg,
+      stoppedByWall: false
+    };
+  };
+
+  if (ch === 1) {
+    // Frost Warden: alternates Glacial Cleave (close frontal sweep) & Cold Breath (4-tile corridor beam)
+    const linePat = buildLinePattern('COLD BREATH', 4, effectiveDamage + 1);
+    const areaPat = buildFrontalSweep('GLACIAL CLEAVE', effectiveDamage);
+    if (lastPat === 'area' && linePat) return linePat;
+    return areaPat ?? linePat;
+  }
+  if (ch === 2) {
+    // Bone Abbot: Sanctum Cross (5-tile + blast, range 3) & Shadow Bolt (4-tile corridor line)
+    const crossPat = buildCrossPattern('SANCTUM CROSS', 3, effectiveDamage);
+    const linePat = buildLinePattern('SHADOW BOLT', 4, effectiveDamage);
+    if (lastPat === 'area' && linePat) return linePat;
+    return crossPat ?? linePat;
+  }
+  if (ch === 3) {
+    // Magma Tyrant: Cinder Slam (3x3 lava blast) & Magma Surge (4-tile corridor lava beam)
+    const slamPat = build3x3Slam('CINDER SLAM', effectiveDamage);
+    const linePat = buildLinePattern('MAGMA SURGE', 4, effectiveDamage);
+    if (lastPat === 'area' && linePat) return linePat;
+    return slamPat ?? linePat;
+  }
+  if (ch === 4) {
+    // Thorn Mother: Briar Burst (5-tile + blast, range 2) & Thorn Volley (3-tile doorway lash)
+    const crossPat = buildCrossPattern('BRIAR BURST', 2, effectiveDamage);
+    const linePat = buildLinePattern('THORN VOLLEY', 3, Math.max(2, effectiveDamage - 1));
+    if (lastPat === 'area' && linePat) return linePat;
+    return crossPat ?? linePat;
+  }
+  // Chapter 5 The Hollow Beast: Rending Sweep (3x3 slam) & Void Breath (5-tile corridor beam)
+  const slamPat = build3x3Slam('RENDING SWEEP', effectiveDamage);
+  const linePat = buildLinePattern('VOID BREATH', 5, Math.max(4, effectiveDamage - 2));
+  if (lastPat === 'area' && linePat) return linePat;
+  return slamPat ?? linePat;
+}
+
 function resolvePendingBeastTelegraphs(
   state: GameState,
   content: ContentBundle,
   events: GameEvent[]
 ): void {
-  if (state.status !== 'active' || state.beast.health <= 0) return;
-
-  // Resolve telegraphed Phase 60 cracks at start of next round
+  // Resolve Beast phase-crack tiles if any
   if (state.beast.telegraphedPhaseCoords && state.beast.telegraphedPhaseCoords.length > 0) {
-    const resolvedCoords: Coord[] = [];
-    for (const c of state.beast.telegraphedPhaseCoords) {
+    const resolvedCoords = state.beast.telegraphedPhaseCoords.slice();
+    state.beast.telegraphedPhaseCoords = [];
+    for (const c of resolvedCoords) {
       const t = state.tiles[coordKey(c)];
       if (t) {
         t.cracked = true;
-        resolvedCoords.push({ x: c.x, y: c.y });
+        t.revealed = true;
       }
     }
-    state.beast.telegraphedPhaseCoords = [];
     emitEvent(state, events, 'beast_telegraph_resolved', 'The ground shattered beneath the Beast!', {
       actorId: state.beast.id,
       data: { crackedCoords: resolvedCoords }
     });
   }
 
-  // Resolve telegraphed Beast strike: target takes damage unless moved out of range OR behind a wall!
-  if (state.beast.telegraphedTarget) {
-    const targetCoord = { ...state.beast.telegraphedTarget };
+  // Resolve telegraphed Beast strike across its full shaped telegraphedZone (or single tile in legacy mode)!
+  if (state.beast.telegraphedTarget || (state.beast.telegraphedZone && state.beast.telegraphedZone.length > 0)) {
+    const targetCoord = state.beast.telegraphedTarget
+      ? { ...state.beast.telegraphedTarget }
+      : { ...state.beast.telegraphedZone![0] };
+    const zoneCoords =
+      state.beast.telegraphedZone && state.beast.telegraphedZone.length > 0
+        ? state.beast.telegraphedZone.map((c) => ({ ...c }))
+        : [targetCoord];
+    const zoneKeys = new Set(zoneCoords.map(coordKey));
     const dmgAmt = state.beast.telegraphedDamage;
     const targetKind = state.beast.telegraphedTargetKind ?? 'explorer';
+    const patternName = state.beast.telegraphedPatternName ?? null;
     const wasStoppedByWall = Boolean(state.beast.telegraphedStoppedByWall);
     state.beast.telegraphedTarget = null;
     state.beast.telegraphedTargetKind = null;
     state.beast.telegraphedDamage = 0;
     state.beast.telegraphedLine = [];
+    state.beast.telegraphedZone = [];
+    state.beast.telegraphedPatternName = null;
     state.beast.telegraphedStoppedByWall = false;
 
     const bossDef = state.beast.bossId ? content.bosses.bosses.get(state.beast.bossId) : undefined;
     const bossRange = state.beast.attackRange ?? bossDef?.attackRange ?? 1;
-    const bossCanSee = (pos: Coord) =>
-      !wasStoppedByWall && inspectEnemyAttackLine(state, state.beast.position, pos, bossRange, content).ok;
 
-    // Phase 3D Addition (Pet as a Target): If pet was targeted (or sits on the telegraphed tile with open LOS), pet absorbs the hit!
-    const petInTarget =
-      state.pet &&
-      !state.pet.knockedOut &&
-      bossCanSee(state.pet.position) &&
-      (sameCoord(state.pet.position, targetCoord) ||
-        (targetKind === 'pet' && manhattanDistance(state.pet.position, state.beast.position) <= bossRange));
-    const explorerOnExactTile = getLivingExplorers(state).some(
-      (e) => sameCoord(e.position, targetCoord) && bossCanSee(e.position)
-    );
+    // Magma Tyrant Cinder Slam scorches cardinal adjacent tiles into 1-round lava on resolution!
+    if (state.chapterMode && state.beast.mechanic === 'lava_trail' && patternName === 'CINDER SLAM') {
+      const bossTile = state.tiles[coordKey(state.beast.position)];
+      for (const nb of getCardinalNeighbors(state.beast.position, state.width, state.height)) {
+        const nt = state.tiles[coordKey(nb)];
+        if (bossTile && nt && !nt.isCamp && !hasWallBetweenTiles(bossTile, nt)) {
+          nt.tempLavaUntilRound = state.round + (bossDef?.lavaDurationRounds ?? 1);
+          nt.revealed = true;
+        }
+      }
+    }
 
-    if (petInTarget && state.pet && (targetKind === 'pet' || !explorerOnExactTile)) {
+    const inDangerZone = (pos: Coord) => !wasStoppedByWall && zoneKeys.has(coordKey(pos));
+
+    // Companion Pet absorbs hit if standing inside the danger zone and targeted (or no explorer is in the zone)
+    const petInZone = Boolean(state.pet && !state.pet.knockedOut && inDangerZone(state.pet.position));
+    const victims = getLivingExplorers(state).filter((e) => inDangerZone(e.position));
+
+    if (petInZone && state.pet && (targetKind === 'pet' || victims.length === 0)) {
+      state.beast.furyStacks = 0;
       damagePet(state, dmgAmt, state.beast.name, events);
       emitEvent(
         state,
@@ -4326,7 +4655,8 @@ function resolvePendingBeastTelegraphs(
             from: { ...state.beast.position },
             coord: { ...state.pet.position },
             range: bossRange,
-            bossName: state.beast.name
+            bossName: state.beast.name,
+            patternName
           }
         }
       );
@@ -4334,7 +4664,7 @@ function resolvePendingBeastTelegraphs(
         state,
         events,
         'beast_attack',
-        `${state.beast.name}'s telegraphed strike hit ${state.pet.name} for ${dmgAmt} damage!`,
+        `${state.beast.name}'s ${patternName ?? 'telegraphed strike'} hit ${state.pet.name} for ${dmgAmt} damage!`,
         {
           actorId: state.beast.id,
           data: {
@@ -4343,24 +4673,32 @@ function resolvePendingBeastTelegraphs(
             from: { ...state.beast.position },
             coord: { ...state.pet.position },
             range: bossRange,
-            bossName: state.beast.name
+            bossName: state.beast.name,
+            patternName
           }
         }
       );
       return;
     }
 
-    const victims = getLivingExplorers(state).filter((e) =>
-      state.chapterMode
-        ? bossCanSee(e.position) && (sameCoord(e.position, targetCoord) || manhattanDistance(e.position, state.beast.position) <= bossRange)
-        : sameCoord(e.position, targetCoord)
-    );
     if (victims.length === 0) {
+      // Phase 3G: Fury Escalation! Dodging a heavy telegraph builds +1 Fury (max 2: +1 dmg/stack, +1 Speed at 2!)
+      if (state.chapterMode) {
+        const nextFury = Math.min(2, (state.beast.furyStacks ?? 0) + 1);
+        state.beast.furyStacks = nextFury;
+        emitEvent(
+          state,
+          events,
+          'boss_fury_gained',
+          `${state.beast.name} grows furious! (Fury ${nextFury}/2: +${nextFury} dmg${nextFury >= 2 ? ', +1 Speed' : ''})`,
+          { actorId: state.beast.id, data: { furyStacks: nextFury, bossName: state.beast.name } }
+        );
+      }
       emitEvent(
         state,
         events,
         'boss_attack_missed',
-        `${state.beast.name}'s strike missed!`,
+        `${state.beast.name}'s ${patternName ?? 'strike'} missed!`,
         {
           actorId: state.beast.id,
           data: {
@@ -4368,6 +4706,7 @@ function resolvePendingBeastTelegraphs(
             coord: targetCoord,
             range: bossRange,
             bossName: state.beast.name,
+            patternName,
             missed: true
           }
         }
@@ -4376,7 +4715,7 @@ function resolvePendingBeastTelegraphs(
         state,
         events,
         'beast_telegraph_resolved',
-        `${state.beast.name}'s strike smashed empty ground!`,
+        `${state.beast.name}'s ${patternName ?? 'strike'} smashed empty ground!`,
         {
           actorId: state.beast.id,
           data: {
@@ -4384,12 +4723,14 @@ function resolvePendingBeastTelegraphs(
             coord: targetCoord,
             range: bossRange,
             bossName: state.beast.name,
+            patternName,
             dodged: true,
             missed: true
           }
         }
       );
     } else {
+      state.beast.furyStacks = 0;
       for (const victim of victims) {
         const dealt = applyDamageToExplorer(
           state,
@@ -4402,7 +4743,7 @@ function resolvePendingBeastTelegraphs(
           state,
           events,
           'beast_attack',
-          `${state.beast.name}'s telegraphed strike hit ${victim.name} for ${dealt} damage!`,
+          `${state.beast.name}'s ${patternName ?? 'telegraphed strike'} hit ${victim.name} for ${dealt} damage!`,
           {
             actorId: state.beast.id,
             data: {
@@ -4411,16 +4752,17 @@ function resolvePendingBeastTelegraphs(
               from: { ...state.beast.position },
               coord: { ...victim.position },
               range: bossRange,
-              bossName: state.beast.name
+              bossName: state.beast.name,
+              patternName
             }
           }
         );
-        // Phase 3 (Ch. 1 Frost Warden): hits slow the target by 1 Speed next turn!
+        // Ch. 1 Frost Warden: hits slow the target by 1 Speed next turn!
         if (!victim.knockedOut && state.beast.mechanic === 'slow_on_hit') {
           const slowAmt = bossDef?.slowAmount ?? 1;
           victim.speedPenaltyNextTurn += slowAmt;
         }
-        // Phase 4.3: Scars — if the Beast deals >= 6 damage in a single hit, lower max Health by 1 (never below 6)
+        // Scars — if the Beast deals >= 6 damage in a single hit, lower max Health by 1 (never below 6)
         if (dealt >= content.config.scarDamageThreshold) {
           victim.scars += 1;
           state.stats.scarsTaken += 1;
@@ -4492,10 +4834,12 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
   const baseMoveSteps = state.beast.moveSteps ?? bossDef?.moveSteps ?? content.beast.moveSteps;
   const bossAttackRange = state.beast.attackRange ?? bossDef?.attackRange ?? 1;
 
-  // Phase 3D (Section 3 Stagger): A staggered boss skips its move this round, then recovers!
+  // Phase 3G: Staggered boss skips its move (and quick swipe) this round, then recovers!
+  // Fury >= 2 grants +1 chase Speed so endlessly running away makes the boss faster!
   const wasStaggered = Boolean(state.beast.staggered);
   state.beast.staggered = false;
-  const beastSteps = wasStaggered ? 0 : Math.max(0, baseMoveSteps - state.beast.slowedNextTurn);
+  const furySpeedBonus = state.chapterMode && (state.beast.furyStacks ?? 0) >= 2 && baseMoveSteps > 0 ? 1 : 0;
+  const beastSteps = wasStaggered ? 0 : Math.max(0, baseMoveSteps + furySpeedBonus - state.beast.slowedNextTurn);
   state.beast.slowedNextTurn = 0;
   state.beast.lastMovePath = [{ ...state.beast.position }];
 
@@ -4575,40 +4919,153 @@ function runBeastTurnInternal(state: GameState, content: ContentBundle, events: 
     }
   }
 
-  // Phase 3B, 3D & 3F: Telegraph strike 1 round ahead on the nearest target within bossAttackRange with clear LOS (no wall blocking!)
-  const targetsInRange = getLivingCombatTargets(state).filter((t) =>
-    inspectEnemyAttackLine(state, state.beast.position, t.position, bossAttackRange, content).ok
-  );
-  const adjTarget = pickNearestCombatTarget(state.beast.position, targetsInRange, true);
-
-  if (adjTarget) {
-    const isHollowBeast = !state.chapterMode || state.beast.mechanic === 'hollow_beast_phases';
-    const enrageStart = bossDef?.enrageAfterRound ?? content.config.beastEnrageStartRound;
-    const enragePerRound = bossDef?.enrageDamagePerRound ?? content.config.beastEnrageDamagePerRound;
-    const enrageBonus = isHollowBeast ? Math.max(0, state.round - enrageStart) * enragePerRound : 0;
-    const effectiveBeastAttack = state.beast.attack + enrageBonus;
-    const lineCheck = inspectEnemyAttackLine(state, state.beast.position, adjTarget.position, bossAttackRange, content);
-    state.beast.telegraphedTarget = { ...adjTarget.position };
-    state.beast.telegraphedTargetKind = adjTarget.kind;
-    state.beast.telegraphedDamage = effectiveBeastAttack;
-    state.beast.telegraphedLine = lineCheck.lineCoords;
-    state.beast.telegraphedStoppedByWall = false;
-    emitEvent(
-      state,
-      events,
-      'beast_telegraph',
-      `${state.beast.name} telegraphs an attack on ${adjTarget.name}'s tile (${effectiveBeastAttack} dmg next round)!`,
-      {
-        actorId: state.beast.id,
-        data: {
-          coord: { ...adjTarget.position },
-          line: lineCheck.lineCoords,
-          damage: effectiveBeastAttack,
-          targetExplorerId: adjTarget.kind === 'explorer' ? adjTarget.id : undefined,
-          targetPet: adjTarget.kind === 'pet'
+  // Phase 3G: Close-Quarters Quick Swipe (immediate punishment for standing adjacent without Shield/Brace!)
+  if (state.chapterMode && !wasStaggered && state.status === 'active') {
+    const bossTileNow = state.tiles[coordKey(state.beast.position)];
+    const adjOpenTargets = getLivingCombatTargets(state).filter((t) => {
+      if (manhattanDistance(state.beast.position, t.position) !== 1) return false;
+      const tt = state.tiles[coordKey(t.position)];
+      return Boolean(bossTileNow && tt && !hasWallBetweenTiles(bossTileNow, tt));
+    });
+    const swipeVictim = pickNearestCombatTarget(state.beast.position, adjOpenTargets, true);
+    if (swipeVictim) {
+      const swipeDmg = (state.chapter ?? 1) <= 2 ? 1 : 2;
+      if (swipeVictim.kind === 'pet' && state.pet && !state.pet.knockedOut) {
+        damagePet(state, swipeDmg, `${state.beast.name} Swipe`, events);
+        emitEvent(
+          state,
+          events,
+          'boss_quick_swipe',
+          `${state.beast.name} swiped ${state.pet.name} for ${swipeDmg} damage!`,
+          {
+            actorId: state.beast.id,
+            data: {
+              targetPet: true,
+              damage: swipeDmg,
+              from: { ...state.beast.position },
+              coord: { ...state.pet.position },
+              range: 1,
+              bossName: state.beast.name
+            }
+          }
+        );
+      } else if (swipeVictim.kind === 'explorer') {
+        const expVictim = state.explorers.find((e) => e.id === swipeVictim.id && !e.knockedOut);
+        if (expVictim) {
+          const dealt = applyDamageToExplorer(
+            state,
+            expVictim,
+            swipeDmg,
+            { ignoresShield: false, source: `${state.beast.name} Swipe` },
+            events
+          );
+          emitEvent(
+            state,
+            events,
+            'boss_quick_swipe',
+            dealt > 0
+              ? `${state.beast.name} swiped ${expVictim.name} for ${dealt} damage!`
+              : `${expVictim.name}'s Shield blocked ${state.beast.name}'s swipe!`,
+            {
+              actorId: state.beast.id,
+              data: {
+                targetExplorerId: expVictim.id,
+                damage: dealt,
+                blocked: dealt === 0,
+                from: { ...state.beast.position },
+                coord: { ...expVictim.position },
+                range: 1,
+                bossName: state.beast.name
+              }
+            }
+          );
         }
       }
+      if (state.status !== 'active') return;
+    }
+  }
+
+  // Phase 3G: Telegraph a multi-tile shaped attack (Corridor Beam, Frontal Cleave, Cross Blast, or 3x3 Slam)!
+  const isHollowBeast = !state.chapterMode || state.beast.mechanic === 'hollow_beast_phases';
+  const enrageStart = bossDef?.enrageAfterRound ?? content.config.beastEnrageStartRound;
+  const enragePerRound = bossDef?.enrageDamagePerRound ?? content.config.beastEnrageDamagePerRound;
+  const enrageBonus = isHollowBeast ? Math.max(0, state.round - enrageStart) * enragePerRound : 0;
+  const effectiveBeastAttack = state.beast.attack + enrageBonus;
+
+  if (state.chapterMode) {
+    const sortedTargets = getLivingCombatTargets(state).sort(
+      (a, b) => manhattanDistance(state.beast.position, a.position) - manhattanDistance(state.beast.position, b.position)
     );
+    let chosenTarget: CombatTargetRef | null = null;
+    let chosenPattern: ReturnType<typeof computeChapterBossTelegraph> = null;
+    for (const cand of sortedTargets) {
+      const pat = computeChapterBossTelegraph(state, state.beast.position, cand.position, effectiveBeastAttack, content);
+      if (pat) {
+        chosenTarget = cand;
+        chosenPattern = pat;
+        break;
+      }
+    }
+    if (chosenTarget && chosenPattern) {
+      state.beast.telegraphedTarget = { ...chosenTarget.position };
+      state.beast.telegraphedTargetKind = chosenTarget.kind;
+      state.beast.telegraphedDamage = chosenPattern.damage;
+      state.beast.telegraphedLine = chosenPattern.line;
+      state.beast.telegraphedZone = chosenPattern.zone;
+      state.beast.telegraphedPatternName = chosenPattern.patternName;
+      state.beast.telegraphedStoppedByWall = chosenPattern.stoppedByWall;
+      state.beast.lastAttackPattern = chosenPattern.patternKind;
+      emitEvent(
+        state,
+        events,
+        'beast_telegraph',
+        `${state.beast.name} telegraphs ${chosenPattern.patternName} (${chosenPattern.damage} dmg across ${chosenPattern.zone.length} tiles)!`,
+        {
+          actorId: state.beast.id,
+          data: {
+            coord: { ...chosenTarget.position },
+            line: chosenPattern.line,
+            zone: chosenPattern.zone,
+            patternName: chosenPattern.patternName,
+            damage: chosenPattern.damage,
+            targetExplorerId: chosenTarget.kind === 'explorer' ? chosenTarget.id : undefined,
+            targetPet: chosenTarget.kind === 'pet'
+          }
+        }
+      );
+    }
+  } else {
+    const targetsInRange = getLivingCombatTargets(state).filter((t) =>
+      inspectEnemyAttackLine(state, state.beast.position, t.position, bossAttackRange, content).ok
+    );
+    const adjTarget = pickNearestCombatTarget(state.beast.position, targetsInRange, true);
+
+    if (adjTarget) {
+      const lineCheck = inspectEnemyAttackLine(state, state.beast.position, adjTarget.position, bossAttackRange, content);
+      state.beast.telegraphedTarget = { ...adjTarget.position };
+      state.beast.telegraphedTargetKind = adjTarget.kind;
+      state.beast.telegraphedDamage = effectiveBeastAttack;
+      state.beast.telegraphedLine = lineCheck.lineCoords;
+      state.beast.telegraphedZone = [{ ...adjTarget.position }];
+      state.beast.telegraphedPatternName = null;
+      state.beast.telegraphedStoppedByWall = false;
+      emitEvent(
+        state,
+        events,
+        'beast_telegraph',
+        `${state.beast.name} telegraphs an attack on ${adjTarget.name}'s tile (${effectiveBeastAttack} dmg next round)!`,
+        {
+          actorId: state.beast.id,
+          data: {
+            coord: { ...adjTarget.position },
+            line: lineCheck.lineCoords,
+            damage: effectiveBeastAttack,
+            targetExplorerId: adjTarget.kind === 'explorer' ? adjTarget.id : undefined,
+            targetPet: adjTarget.kind === 'pet'
+          }
+        }
+      );
+    }
   }
 
   // Roar applies ONLY to The Hollow Beast (<= 20 HP), targeting explorers within roarRange (3 tiles)
@@ -4651,6 +5108,10 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
 
   const finishing = getActiveExplorer(next);
   if (finishing) {
+    // Phase 3G: Discard unplayed hand cards at end of turn in Chapter Mode so each turn draws a fresh 3-card hand!
+    if (next.chapterMode && finishing.hand.length > 0) {
+      finishing.discard.push(...finishing.hand.splice(0, finishing.hand.length));
+    }
     // Record stance usage
     next.stats.stanceUses[finishing.stance] = (next.stats.stanceUses[finishing.stance] ?? 0) + 1;
 
@@ -4735,15 +5196,17 @@ export function endTurn(state: GameState, content: ContentBundle = loadContent()
         }
       }
     }
-    // Phase 3B (Ch. 4 Thorn Mother): roots an explorer in Range 2 at the start of the round (cannot move next turn!)
+    // Phase 3B & 3G (Ch. 4 Thorn Mother): roots an explorer in Range 2 with open LOS (never through walls, never 2 turns in a row!)
     const thornRange = next.beast.attackRange ?? 2;
     if (
       !finishing.knockedOut &&
+      !finishing.rootedThisTurn &&
       next.status === 'active' &&
       next.beast.awakened &&
       next.beast.health > 0 &&
       next.beast.mechanic === 'root_adjacent_end_turn' &&
-      manhattanDistance(finishing.position, next.beast.position) <= thornRange
+      manhattanDistance(finishing.position, next.beast.position) <= thornRange &&
+      inspectEnemyAttackLine(next, next.beast.position, finishing.position, thornRange, content).ok
     ) {
       finishing.rootedNextTurn = true;
       emitEvent(

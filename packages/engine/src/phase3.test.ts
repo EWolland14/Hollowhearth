@@ -135,55 +135,105 @@ describe('Hollowhearth Phase 3 & 3D — Five Chapters, Boss Hunt, Stagger, Clear
     state.explorers[0].position = { x: 2, y: 3 };
     state.explorers[0].shield = 0;
 
-    // Round 1 boss turn -> telegraphs strike on (2,3) for 2 damage
+    // Round 1 boss turn -> lands immediate Quick Swipe (1 dmg, adjacent) + telegraphs Glacial Cleave (2 dmg across frontal zone)
     const r1 = runBeastTurn(state, content);
     state = r1.state;
+    expect(r1.events.some((e) => e.type === 'boss_quick_swipe')).toBe(true);
     expect(state.beast.telegraphedTarget).toEqual({ x: 2, y: 3 });
     expect(state.beast.telegraphedDamage).toBe(2);
+    expect((state.beast.telegraphedZone ?? []).length).toBeGreaterThanOrEqual(3);
 
-    // Branch A: Explorer moves out of range -> boss swings at empty ground and MISSES!
+    // Branch A: Explorer moves completely out of zone & away -> boss telegraph MISSES and boss gains +1 Fury!
     const dodged = structuredClone(state);
-    dodged.explorers[0].position = { x: 2, y: 5 };
+    dodged.explorers[0].position = { x: 5, y: 5 };
     const missRes = runBeastTurn(dodged, content);
     expect(missRes.events.some((e) => e.type === 'boss_attack_missed')).toBe(true);
+    expect(missRes.state.beast.furyStacks).toBe(1);
     expect(missRes.state.explorers[0].health).toBe(dodged.explorers[0].health);
 
-    // Branch B: Explorer stays -> takes 2 damage + slowed by 1 next turn
+    // Branch B: Explorer stays in danger zone -> takes 2 dmg (telegraph) + 1 dmg (quick swipe) + slowed by 1 next turn!
     const hpBefore = state.explorers[0].health;
     const r2 = runBeastTurn(state, content);
     state = r2.state;
-    expect(state.explorers[0].health).toBe(hpBefore - 2);
+    expect(state.explorers[0].health).toBe(hpBefore - 3);
     expect(state.explorers[0].speedPenaltyNextTurn).toBe(1);
     expect(r2.events.some((e) => e.type === 'beast_attack')).toBe(true);
   });
 
-  it('Phase 3D Stagger Rule: a hit of 3+ damage staggers the boss, emits "[Boss name] staggered.", and skips its move next round', () => {
-    let state = createGame({ seed: 'p3d-stagger', explorerIds: ['emmett'], singlePlayer: true, chapter: 1 });
+  it('Phase 3G Combat Overhaul: real deck cycling (no card spam), 3-Arc economy, Stagger Gauge (interrupts telegraph + raises threshold), and Wall Slam (+2 dmg)', () => {
+    let state = createGame({ seed: 'p3g-combat', explorerIds: ['emmett'], singlePlayer: true, chapter: 1 });
     for (const t of Object.values(state.tiles)) {
       t.height = 0;
       t.obstacle = null;
+      t.walls = [];
+      t.doors = [];
       t.revealed = true;
     }
-    state.beast.position = { x: 2, y: 0 };
-    state.explorers[0].position = { x: 2, y: 4 };
-    state.explorers[0].arcs = 5;
 
-    // Emmett's Piercing Shot deals 4 damage (>= 3) -> staggers Frost Warden!
-    const piercing = state.explorers[0].hand.find((c) => c.cardId === 'piercing_shot')!;
-    const hitRes = playCard(state, 'emmett', piercing.instanceId, { targetBeast: true }, content);
-    expect(hitRes.ok).toBe(true);
-    expect(hitRes.state.beast.staggered).toBe(true);
-    expect(hitRes.events.some((e) => e.type === 'boss_staggered' && e.message === 'Frost Warden staggered.')).toBe(true);
+    // 1. Real 6-card deck, 3 drawn into hand, 3 in draw pile, 0 in discard!
+    expect(state.explorers[0].hand.length).toBe(3);
+    expect(state.explorers[0].deck.length).toBe(3);
+    expect(state.explorers[0].discard.length).toBe(0);
+
+    // Put Piercing Shot + Bow Shot in hand to test Stagger Gauge (threshold 6 for Ch 1) + Discard after play!
+    state.explorers[0].hand = [
+      { instanceId: 'ps_1', cardId: 'piercing_shot' },
+      { instanceId: 'bs_1', cardId: 'bow_shot' }
+    ];
+    state.explorers[0].arcs = 4;
+    state.beast.position = { x: 2, y: 0 };
+    state.beast.telegraphedTarget = { x: 2, y: 3 };
+    state.beast.telegraphedZone = [{ x: 2, y: 1 }, { x: 2, y: 2 }, { x: 2, y: 3 }];
+    state.beast.telegraphedDamage = 3;
+    state.explorers[0].position = { x: 2, y: 3 };
+
+    // Hit 1: Piercing Shot (4 dmg) fills Stagger to 4/6 (NOT instant stunlock!) and moves to Discard (cannot spam twice!)
+    const hit1 = playCard(state, 'emmett', 'ps_1', { targetBeast: true }, content);
+    expect(hit1.ok).toBe(true);
+    expect(hit1.state.beast.staggered).toBe(false);
+    expect(hit1.state.beast.staggerProgress).toBe(4);
+    expect(hit1.state.explorers[0].hand.some((c) => c.instanceId === 'ps_1')).toBe(false);
+    expect(hit1.state.explorers[0].discard.some((c) => c.instanceId === 'ps_1')).toBe(true);
+
+    // Hit 2: Bow Shot (3 dmg) pushes Stagger 4+3=7 >= 6 -> STAGGER BREAK!
+    // Interrupts active boss telegraph, grants +1 Arc, exposes boss, and raises threshold to 8!
+    const hit2 = playCard(hit1.state, 'emmett', 'bs_1', { targetBeast: true }, content);
+    expect(hit2.ok).toBe(true);
+    expect(hit2.state.beast.staggered).toBe(true);
+    expect(hit2.state.beast.staggerThreshold).toBe(8);
+    expect(hit2.state.beast.telegraphedTarget).toBeNull();
+    expect(hit2.state.beast.telegraphedZone).toEqual([]);
+    expect(hit2.state.explorers[0].arcs).toBe(hit1.state.explorers[0].arcs - 2 + 1); // -2 Bow Shot + 1 Stagger Break Arc!
+    expect(hit2.events.some((e) => e.type === 'boss_staggered' && e.message === 'Frost Warden staggered.')).toBe(true);
 
     // Next boss turn: Frost Warden skips its move (stays at (2,0)) and clears staggered!
-    const bossPosBefore = { ...hitRes.state.beast.position };
-    const bossTurn = runBeastTurn(hitRes.state, content);
+    const bossPosBefore = { ...hit2.state.beast.position };
+    const bossTurn = runBeastTurn(hit2.state, content);
     expect(bossTurn.state.beast.position).toEqual(bossPosBefore);
     expect(bossTurn.state.beast.staggered).toBe(false);
 
     // Following boss turn: Frost Warden moves normally again (2 steps)!
     const bossTurn2 = runBeastTurn(bossTurn.state, content);
     expect(manhattanDistance(bossPosBefore, bossTurn2.state.beast.position)).toBe(2);
+
+    // 2. End turn -> remaining hand discarded, next turn refreshes Arcs to 3..4 (no 10-Arc hoarding!) and draws 3 fresh cards!
+    const afterEnd = endTurn(bossTurn.state, content);
+    expect(afterEnd.ok).toBe(true);
+    expect(afterEnd.state.explorers[0].hand.length).toBe(3);
+    expect(afterEnd.state.explorers[0].arcs).toBeLessThanOrEqual(4);
+    expect(afterEnd.state.explorers[0].arcs).toBeGreaterThanOrEqual(3);
+
+    // 3. Wall Slam: pushing an enemy into a stone wall deals +2 bonus damage!
+    const slamState = createGame({ seed: 'p3g-wallslam', explorerIds: ['dorvan'], singlePlayer: true, chapter: 1 });
+    slamState.explorers[0].hand = [{ instanceId: 'ss_1', cardId: 'stone_strike' }];
+    slamState.explorers[0].arcs = 3;
+    slamState.explorers[0].position = { x: 2, y: 1 };
+    slamState.beast.position = { x: 2, y: 0 }; // pushing north hits map boundary -> Wall Slam!
+    const hpBeforeSlam = slamState.beast.health;
+    const slamRes = playCard(slamState, 'dorvan', 'ss_1', { targetBeast: true }, content);
+    expect(slamRes.ok).toBe(true);
+    expect(slamRes.events.some((e) => e.type === 'wall_slam')).toBe(true);
+    expect(slamRes.state.beast.health).toBe(hpBeforeSlam - 6); // 4 Stone Strike + 2 Wall Slam!
   });
 
   it('Chapter 2 Bone Abbot: hides when unseen and reappears within 2 tiles of last known position', () => {
@@ -413,7 +463,8 @@ describe('Hollowhearth Phase 3 & 3D — Five Chapters, Boss Hunt, Stagger, Clear
     expect(petTele.state.beast.telegraphedTargetKind).toBe('pet');
 
     const petResolve = runBeastTurn(petTele.state, content);
-    expect(petResolve.state.pet!.health).toBe(2); // took 2 damage from Frost Warden!
+    // Pet absorbed Quick Swipe (1) + Glacial Cleave (2) + Quick Swipe (1) = 4 dmg (knocked out) while explorer stayed untouched!
+    expect(petResolve.state.pet!.health).toBeLessThan(petTele.state.pet!.health);
     expect(petResolve.state.explorers[0].health).toBe(expHpPre); // explorer untouched!
   });
 

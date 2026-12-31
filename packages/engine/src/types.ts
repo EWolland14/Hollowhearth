@@ -742,6 +742,11 @@ export interface BeastState {
   mechanicSummary?: string;
   lastMovePath?: Coord[];
   staggered?: boolean;
+  staggerProgress?: number;
+  staggerThreshold?: number;
+  exposedBonusDamage?: number;
+  furyStacks?: number;
+  lastAttackPattern?: 'area' | 'line' | null;
   awakened: boolean;
   awakenedOnRound: number | null;
   hiddenByShadow?: boolean;
@@ -756,6 +761,8 @@ export interface BeastState {
   telegraphedTargetKind?: 'explorer' | 'pet' | null;
   telegraphedDamage: number;
   telegraphedLine?: Coord[];
+  telegraphedZone?: Coord[];
+  telegraphedPatternName?: string | null;
   telegraphedStoppedByWall?: boolean;
   telegraphedPhaseCoords: Coord[];
   attackedByThisRound: string[];
@@ -855,6 +862,9 @@ export interface GameEvent {
     | 'monster_defeated'
     | 'beast_damaged'
     | 'beast_pushed'
+    | 'wall_slam'
+    | 'boss_quick_swipe'
+    | 'boss_fury_gained'
     | 'beast_defeated'
     | 'monster_moved'
     | 'monster_attack'

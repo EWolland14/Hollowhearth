@@ -13,7 +13,7 @@
       "hits": 1,
       "shield": 2
     },
-    "description": "Deal 2 damage to an adjacent target and gain 2 Shield."
+    "description": "Deal 2 damage, gain 2 Shield, and push target 1 tile (+2 Wall Slam into stone)."
   },
   {
     "id": "holy_ward",
@@ -149,7 +149,7 @@
       "hits": 1,
       "knockback": 1
     },
-    "description": "Deal 4 damage to an adjacent target and push it back 1 tile."
+    "description": "Deal 4 damage and push target 1 tile (+2 Wall Slam into stone)."
   },
   {
     "id": "iron_stance",
@@ -211,7 +211,7 @@
       "damage": 6,
       "hits": 1
     },
-    "description": "Deal 6 damage to an adjacent target."
+    "description": "Deal 6 damage and push target 1 tile (+2 Wall Slam into stone)."
   },
   {
     "id": "bow_shot",

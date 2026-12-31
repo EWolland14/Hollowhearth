@@ -1107,8 +1107,14 @@ class HollowhearthApp {
         this.boardScene.setPreviewMode(false);
         this.boardScene.setRotationAllowed(true);
         this.viewPhase = 'table';
+        // Phase 3G: Enter Round 1 combat with a clean 3..4 Arc tactical budget (never starved by Prep, never hoarding 10!)
+        if (this.state?.chapterMode) {
+          for (const e of this.state.explorers) {
+            e.arcs = Math.min(4, Math.max(3, e.arcs));
+          }
+        }
         this.hudFadeIn = true;
-        this.renderGameHud();
+        this.syncAll();
         window.setTimeout(() => {
           this.hudFadeIn = false;
         }, 600);
@@ -1356,8 +1362,30 @@ class HollowhearthApp {
         const coord = ev.data?.coord as Coord | undefined;
         this.showStaggerBanner(bossName);
         if (coord) {
-          this.boardScene.spawnFloatingLabel(coord, 'STAGGERED', '#ffe285', 80);
+          this.boardScene.spawnFloatingLabel(coord, 'STAGGERED! +1 ARC', '#ffe285', 84);
         }
+      } else if (ev.type === 'wall_slam') {
+        this.sound.play('hit');
+        const coord = ev.data?.coord as Coord | undefined;
+        if (coord) {
+          this.boardScene.spawnFloatingLabel(coord, 'WALL SLAM! +2', '#ffd166', 76);
+        }
+      } else if (ev.type === 'boss_quick_swipe') {
+        const blocked = Boolean(ev.data?.blocked);
+        this.sound.play(blocked ? 'miss_or_block' : 'hit');
+        const coord = ev.data?.coord as Coord | undefined;
+        const dmg = Number(ev.data?.damage ?? 0);
+        if (coord) {
+          this.boardScene.spawnFloatingLabel(
+            coord,
+            blocked ? 'SWIPE BLOCKED!' : `SWIPE -${dmg}`,
+            blocked ? '#7ce8ff' : '#ff8a80',
+            74
+          );
+        }
+      } else if (ev.type === 'boss_fury_gained') {
+        const fury = Number(ev.data?.furyStacks ?? 1);
+        this.boardScene.spawnFloatingLabel(this.state.beast.position, `FURY ${fury}/2`, '#ff8c42', 88);
       } else if (ev.type === 'beast_moved') {
         this.sound.play('monster_move');
         if (!animatedBossMove && this.state.beast.lastMovePath && this.state.beast.lastMovePath.length >= 2) {
@@ -2161,7 +2189,13 @@ class HollowhearthApp {
         upgraded: upg.powerBonus > 0 || upg.rangeBonus > 0,
         description: def.description,
         stats: buildCardStats(def, upg),
-        tag: def.reusable ? 'REUSABLE' : 'EARNED',
+        tag: this.state.chapterMode
+          ? def.reusable
+            ? 'SIGNATURE'
+            : 'TACTICAL'
+          : def.reusable
+            ? 'REUSABLE'
+            : 'EARNED',
         disabled: !canAfford,
         unaffordable: !canAfford,
         disabledReason: !canAfford ? 'Not enough Arcs' : undefined
@@ -2829,8 +2863,12 @@ class HollowhearthApp {
       })
       .join('');
 
+    const deckSummaryHtml = this.state.chapterMode
+      ? `<span class="legend-item" id="deck-pile-pill" style="color:#e6c47a;font-weight:700;letter-spacing:0.05em;">DRAW ${active.deck.length} &middot; DISCARD ${active.discard.length}</span>`
+      : '';
     const legendHtml = `
       <div class="card-icon-legend" aria-label="Card Icon Legend">
+        ${deckSummaryHtml}
         <span class="legend-item">${iconArcCoin('stat-icon arcs')}<span>Arc cost</span></span>
         <span class="legend-item">${iconStatMini('sword')}<span>Damage</span></span>
         <span class="legend-item">${iconStatMini('range')}<span>Range</span></span>
